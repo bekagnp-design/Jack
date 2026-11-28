@@ -12,6 +12,12 @@
 //   6. stepItems (move/expire/hit), pickupBoxes
 //   7. timers (shield/spin/boost/slow/itemCooldown) decrement
 //   8. ranking (state.positions), race end check
+//
+// Online puppets (kart.puppet = 'human' | 'bot', see puppet.js and NETCODE.md): karts
+// driven by another client. step() skips their input/physics/checkpoints (the net layer
+// writes their pose and reported lap/progress via setPuppetState before each step), they
+// push the local kart softly (kart.js collidePuppet), and local items never hit them.
+// Single-player races have no puppets, so every puppet branch below is skipped.
 
 import {
   COUNTDOWN_TICKS,
@@ -151,6 +157,7 @@ export function step(state, playerInput) {
 
   // ---- karts ---------------------------------------------------------------
   for (const kart of state.karts) {
+    if (kart.puppet) continue; // externally driven (puppet.js)
     const input = kart.isPlayer && !kart.finished ? playerInput || NO_INPUT : botInput(state, kart);
     kart.input = input;
     kart.lookBack = !!input.lookBack;
@@ -169,6 +176,10 @@ export function step(state, playerInput) {
     kart.trackIndex = p.i;
     kart.s = p.s;
     kart.lateral = p.lateral;
+    if (kart.puppet) {
+      puppetProgress(state, kart);
+      continue;
+    }
     if (!kart.finished && updateCheckpoint(track, kart, p.s) === 'lap') {
       kart.lapTicks.push(state.tick);
       if (kart.lap > state.laps && !kart.finished) {
@@ -203,9 +214,31 @@ export function step(state, playerInput) {
   // ---- ranking / end -------------------------------------------------------
   rankKarts(state);
   const allDone = state.finishedCount === state.karts.length;
-  const grace = state.playerFinishTick >= 0 && state.tick - state.playerFinishTick >= RACE_END_GRACE_TICKS;
+  const grace =
+    state.playerFinishTick >= 0 &&
+    state.tick - state.playerFinishTick >= RACE_END_GRACE_TICKS &&
+    !waitingForHumans(state);
   if (allDone || grace || state.tick >= MAX_RACE_TICKS) finishRace(state);
   return state;
+}
+
+/**
+ * Puppet laps / finish come from the owning client (setPuppetState / setPuppetFinished):
+ * count a reported finish once, keep the reported progress for the ranking.
+ */
+function puppetProgress(state, kart) {
+  if (kart.finished && !kart._finSeen) {
+    kart._finSeen = true;
+    state.finishedCount++;
+    state.events.push({ type: 'finish', kartId: kart.id, rank: state.finishedCount, tick: kart.finishTick });
+  }
+  if (kart.finished) kart.progress = raceProgress(state.track, state.laps + 1, 0) + (MAX_RACE_TICKS - kart.finishTick);
+}
+
+/** Online: the grace timer after the local player's finish waits for connected humans. */
+function waitingForHumans(state) {
+  for (const k of state.karts) if (k.puppet === 'human' && !k.finished && !k.puppetGone) return true;
+  return false;
 }
 
 const NO_INPUT = Object.freeze({ left: false, right: false, useItem: false, lookBack: false });
@@ -274,6 +307,7 @@ export function makeResult(state) {
       const d = k.lapTicks[i] - k.lapTicks[i - 1];
       if (best < 0 || d < best) best = d;
     }
+    if (k.puppet && k.bestLapTicks > 0) best = k.bestLapTicks; // reported by its client
     return {
       id,
       name: k.name,
@@ -421,6 +455,7 @@ export function snapshot(state) {
       boostTicks: k.boostTicks,
       slowTicks: k.slowTicks,
       isPlayer: k.isPlayer,
+      puppet: k.puppet || false,
       livery: k.livery,
     })),
     items: state.items.map((it) => ({ ...it })),

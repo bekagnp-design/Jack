@@ -736,8 +736,64 @@ export function collideKarts(state) {
   const n = ks.length < KART_COUNT * 4 ? ks.length : KART_COUNT * 4;
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
+      // online puppets (externally driven, see sim/puppet.js) only push the local kart
+      if (ks[i].puppet || ks[j].puppet) {
+        if (ks[i].puppet && ks[j].puppet) continue;
+        const imp = ks[i].puppet ? collidePuppet(ks[j], ks[i]) : collidePuppet(ks[i], ks[j]);
+        if (imp > 0.3) state.events.push({ type: 'collide', a: ks[i].id, b: ks[j].id, impulse: q(imp) });
+        continue;
+      }
       const imp = collidePair(ks[i], ks[j]);
       if (imp > 0.3) state.events.push({ type: 'collide', a: ks[i].id, b: ks[j].id, impulse: q(imp) });
     }
   }
+}
+
+/** How much of the overlap a puppet contact resolves per tick (soft: remote positions jitter). */
+const PUPPET_PUSH = 0.5;
+
+/**
+ * Soft contact between a simulated kart and a puppet (a kart driven by another client).
+ * Only `kart` is moved: the puppet acts like a heavy, slightly yielding body, so a lagging
+ * remote position never launches anyone. Same circle collider as collidePair.
+ * @returns {number} closing speed (m/s), 0 if no contact
+ */
+export function collidePuppet(kart, puppet) {
+  const R = KART_COLLIDE_RADIUS;
+  const dx = puppet.x - kart.x;
+  const dz = puppet.z - kart.z;
+  const d2 = dx * dx + dz * dz;
+  if (d2 >= 4 * R * R) return 0;
+  const dy = (puppet.y || 0) - (kart.y || 0);
+  if (dy > 0.6 || dy < -0.6) return 0;
+  let nx;
+  let nz;
+  let d;
+  if (d2 < 1e-12) {
+    nx = -sin(kart.heading);
+    nz = cos(kart.heading);
+    d = 0;
+  } else {
+    d = Math.sqrt(d2);
+    nx = dx / d;
+    nz = dz / d;
+  }
+  const pen = 2 * R - d;
+  kart.x -= nx * pen * PUPPET_PUSH;
+  kart.z -= nz * pen * PUPPET_PUSH;
+  const rvx = (puppet.vx || 0) - kart.vx;
+  const rvz = (puppet.vz || 0) - kart.vz;
+  const vn = rvx * nx + rvz * nz;
+  let closing = 0;
+  if (vn < 0) {
+    closing = -vn;
+    // half the impulse an equal-mass hit would give, applied to the local kart only
+    const jn = (-(1 + RESTITUTION) * vn) / 2;
+    kart.vx -= jn * nx;
+    kart.vz -= jn * nz;
+  }
+  kart.speed = kart.vx * cos(kart.heading) + kart.vz * sin(kart.heading);
+  quantizeKart(kart);
+  kart._ps = kart.speed;
+  return closing;
 }

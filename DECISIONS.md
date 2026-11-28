@@ -15,3 +15,13 @@
 - Kart customization: colour + coin logo sticker + race number (later sold as Stars cosmetics).
 - Sound: realistic engine (pitch by RPM), tyre squeal, crashes + energetic background music (can be muted).
 - Later (not MVP): events with TON meme-coin entry fees, 90% burned; requires deterministic replay verification on the server, so the simulation is deterministic from seed + input log.
+
+## Round 3 (founder feedback after playing)
+- Follow Crazy Chicken Kart 2 closely in feel and features (original art only).
+- Controls: manual GAS and BRAKE buttons (brake becomes reverse at standstill); no auto-accelerate.
+- RESET button: when stuck/flipped/off track, the kart is lifted and dropped from above onto the track (as in Crazy Kart), with a short time cost.
+- Each hero has its own SKILL (separate from pickup items) on its own button with a cooldown.
+- New pickup: throwable BALL (bounces along the track, knocks karts).
+- Meme-coin heroes must be more recognisable and much better looking; every detail generated with care.
+- All texts must be clearly readable on a phone; visuals must look clean.
+- Online with friends in real time (Supabase project "burn-earn", ref zdtphgtnzpvwdcizzctt, URL https://zdtphgtnzpvwdcizzctt.supabase.co, publishable key sb_publishable_p9NMHekieYIjvGCwcvzg4g_-aau_5uj).

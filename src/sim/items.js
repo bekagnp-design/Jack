@@ -51,7 +51,7 @@ export function pickupBoxes(state) {
   for (const box of state.boxes) {
     if (box.activeAtTick > state.tick) continue;
     for (const k of state.karts) {
-      if (k.finished) continue;
+      if (k.finished || k.puppet) continue; // puppets: their own client reports pickups
       const dx = k.x - box.x;
       const dz = k.z - box.z;
       if (dx * dx + dz * dz > r2) continue;
@@ -211,24 +211,33 @@ export function useItem(state, kart, backward = false) {
  * Apply a hit to a kart (respects shield). Returns true if it landed.
  * @param {'rocket'|'oil'|'bomb'} cause
  */
-export function hitKart(state, kart, cause, by) {
+export function hitKart(state, kart, cause, by, itemId) {
   if (kart.finished) return false;
+  // puppets (online: karts simulated by another client) are hit only by their own client,
+  // which broadcasts the result (see NETCODE.md); src/sim/puppet.js applies it here
+  if (kart.puppet) return false;
   if (kart.shieldTicks > 0) {
     kart.shieldTicks = 0;
-    state.events.push({ type: 'shield_block', kartId: kart.id, cause });
+    state.events.push(withItem({ type: 'shield_block', kartId: kart.id, cause }, itemId));
     return false;
   }
   if (cause === 'oil') {
     kart.spinTicks = Math.max(kart.spinTicks, OIL_SPIN_TICKS);
     scaleVel(kart, 0.75);
-    state.events.push({ type: 'oil_spin', kartId: kart.id, by });
+    state.events.push(withItem({ type: 'oil_spin', kartId: kart.id, by }, itemId));
   } else {
     kart.spinTicks = Math.max(kart.spinTicks, HIT_SPIN);
     kart.boostTicks = 0;
     scaleVel(kart, cause === 'bomb' ? 0.35 : 0.3);
-    state.events.push({ type: 'hit', kartId: kart.id, by, cause });
+    state.events.push(withItem({ type: 'hit', kartId: kart.id, by, cause }, itemId));
   }
   return true;
+}
+
+/** Events name the world item that caused them (item = WorldItem.id) when known. */
+function withItem(e, itemId) {
+  if (itemId !== undefined) e.item = itemId;
+  return e;
 }
 
 function scaleVel(kart, f) {
@@ -284,11 +293,11 @@ function stepRocket(state, it) {
   if (sf.surface === 'wall') return false;
   if (it.armTicks > 0) return true;
   for (const k of state.karts) {
-    if (k.id === it.owner || k.finished) continue;
+    if (k.id === it.owner || k.finished || k.puppet) continue;
     const dx = k.x - it.x;
     const dz = k.z - it.z;
     if (dx * dx + dz * dz > ROCKET_HIT_R * ROCKET_HIT_R) continue;
-    hitKart(state, k, 'rocket', it.owner);
+    hitKart(state, k, 'rocket', it.owner, it.id);
     return false;
   }
   return true;
@@ -296,13 +305,13 @@ function stepRocket(state, it) {
 
 function stepOil(state, it) {
   for (const k of state.karts) {
-    if (k.finished) continue;
+    if (k.finished || k.puppet) continue;
     if (k.id === it.owner && it.armTicks > 0) continue;
     if (k.spinTicks > 0) continue; // already spinning: slides through
     const dx = k.x - it.x;
     const dz = k.z - it.z;
     if (dx * dx + dz * dz > OIL_HIT_R * OIL_HIT_R) continue;
-    hitKart(state, k, 'oil', it.owner);
+    hitKart(state, k, 'oil', it.owner, it.id);
     return false;
   }
   return true;
@@ -314,7 +323,7 @@ function stepBomb(state, it) {
     return false;
   }
   for (const k of state.karts) {
-    if (k.finished) continue;
+    if (k.finished || k.puppet) continue;
     if (k.id === it.owner && it.armTicks > 0) continue;
     const dx = k.x - it.x;
     const dz = k.z - it.z;
@@ -326,13 +335,13 @@ function stepBomb(state, it) {
 }
 const _sf = {};
 
-function explode(state, it) {
-  state.events.push({ type: 'bomb_explode', x: it.x, z: it.z, owner: it.owner });
+export function explode(state, it) {
+  state.events.push({ type: 'bomb_explode', x: it.x, z: it.z, owner: it.owner, item: it.id });
   for (const k of state.karts) {
     const dx = k.x - it.x;
     const dz = k.z - it.z;
     // the dropper is immune while the bomb is still arming (someone ran into it at once)
     if (k.id === it.owner && it.armTicks > 0) continue;
-    if (dx * dx + dz * dz <= BOMB_RADIUS * BOMB_RADIUS) hitKart(state, k, 'bomb', it.owner);
+    if (dx * dx + dz * dz <= BOMB_RADIUS * BOMB_RADIUS) hitKart(state, k, 'bomb', it.owner, it.id);
   }
 }

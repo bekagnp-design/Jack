@@ -1,0 +1,136 @@
+// Remote kart smoothing (see NETCODE.md "Puppets"). Pure, clock-free: everything is in
+// RACE TICKS (the shared race clock, 60 per second from the common start time), so no
+// per-peer clock offset is needed once the race runs.
+//
+//   const buf = createPuppetBuffer();
+//   buf.push(msg.tick, state)        // every received state (15 Hz; out of order is fine)
+//   const s = buf.sample(race.tick)  // before each local step: pose ~DELAY_TICKS behind,
+//                                    // extrapolated over gaps, smoothed / snapped on jumps
+//   setPuppetState(kart, s)          // sim/puppet.js
+//
+// Received ticks are 16-bit on the wire: unwrapTick() maps them near the local tick.
+
+import { lerpAngle, wrapAngle } from '../sim/math.js';
+
+export const DELAY_TICKS = 6; // render remote karts ~100 ms in the past
+export const MAX_EXTRAP_TICKS = 15; // then hold (250 ms of extrapolation at most)
+export const SNAP_DIST = 6; // m: larger corrections jump instead of blending
+export const BLEND = 0.25; // per tick share of a small correction
+export const BUFFER_SIZE = 12;
+
+/** Restore a 16-bit wire tick to the full tick closest to `ref`. */
+export function unwrapTick(t16, ref) {
+  const base = ref - (ref & 0xffff);
+  let t = base + (t16 & 0xffff);
+  if (t - ref > 0x8000) t -= 0x10000;
+  else if (ref - t > 0x8000) t += 0x10000;
+  return t;
+}
+
+/**
+ * @param {{delay?:number, maxExtrap?:number, snapDist?:number, blend?:number}} [opts]
+ */
+export function createPuppetBuffer(opts = {}) {
+  const delay = opts.delay ?? DELAY_TICKS;
+  const maxExtrap = opts.maxExtrap ?? MAX_EXTRAP_TICKS;
+  const snapDist = opts.snapDist ?? SNAP_DIST;
+  const blend = opts.blend ?? BLEND;
+  /** @type {{tick:number, s:Object}[]} sorted by tick */
+  const buf = [];
+  let shown = null;
+  let lastRecv = -Infinity;
+
+  function push(tick, s) {
+    if (!Number.isFinite(tick)) return;
+    let i = buf.length;
+    while (i > 0 && buf[i - 1].tick > tick) i--;
+    if (i > 0 && buf[i - 1].tick === tick) buf[i - 1] = { tick, s };
+    else buf.splice(i, 0, { tick, s });
+    while (buf.length > BUFFER_SIZE) buf.shift();
+    if (tick > lastRecv) lastRecv = tick;
+  }
+
+  /** Raw target pose at render tick t (no smoothing). */
+  function target(t) {
+    if (buf.length === 0) return null;
+    if (t <= buf[0].tick) return { ...buf[0].s };
+    for (let i = buf.length - 1; i > 0; i--) {
+      const a = buf[i - 1];
+      const b = buf[i];
+      if (t >= a.tick && t <= b.tick) {
+        const u = b.tick === a.tick ? 1 : (t - a.tick) / (b.tick - a.tick);
+        return mix(a.s, b.s, u);
+      }
+    }
+    // past the newest sample: extrapolate along heading at the reported speed
+    const n = buf[buf.length - 1];
+    const dt = Math.min(t - n.tick, maxExtrap) / 60;
+    const out = { ...n.s };
+    out.x = n.s.x + Math.cos(n.s.heading) * n.s.speed * dt;
+    out.z = n.s.z + Math.sin(n.s.heading) * n.s.speed * dt;
+    out.progress = n.s.progress + n.s.speed * dt;
+    return out;
+  }
+
+  /** Smoothed pose to show at local tick `now` (null until the first state). */
+  function sample(now) {
+    const t = target(now - delay);
+    if (!t) return null;
+    if (!shown) {
+      shown = t;
+      return { ...t };
+    }
+    // move with the target's own motion (measured on the current buffer, so a fresh sample
+    // that corrects the extrapolation does not count as motion), then blend out the error
+    const p = target(now - delay - 1);
+    let x = shown.x + (t.x - p.x);
+    let z = shown.z + (t.z - p.z);
+    const ex = t.x - x;
+    const ez = t.z - z;
+    if (ex * ex + ez * ez > snapDist * snapDist) {
+      x = t.x;
+      z = t.z;
+    } else {
+      x += ex * blend;
+      z += ez * blend;
+    }
+    shown = { ...t, x, z };
+    return { ...shown };
+  }
+
+  return {
+    push,
+    sample,
+    target,
+    /** ticks since the newest received state (for "connection lost" icons / timeouts) */
+    age(now) {
+      return now - lastRecv;
+    },
+    newest() {
+      return buf.length ? { tick: buf[buf.length - 1].tick, ...buf[buf.length - 1].s } : null;
+    },
+    size: () => buf.length,
+    reset() {
+      buf.length = 0;
+      shown = null;
+      lastRecv = -Infinity;
+    },
+  };
+}
+
+function mix(a, b, u) {
+  return {
+    ...b,
+    x: a.x + (b.x - a.x) * u,
+    z: a.z + (b.z - a.z) * u,
+    y: a.y + (b.y - a.y) * u,
+    heading: wrapAngle(lerpAngle(a.heading, b.heading, u)),
+    speed: a.speed + (b.speed - a.speed) * u,
+    steer: (a.steer || 0) + ((b.steer || 0) - (a.steer || 0)) * u,
+    slip: (a.slip || 0) + ((b.slip || 0) - (a.slip || 0)) * u,
+    progress: a.progress + (b.progress - a.progress) * u,
+    lap: u < 1 ? a.lap : b.lap,
+    item: u < 1 ? a.item : b.item,
+    flags: u < 1 ? a.flags : b.flags,
+  };
+}
