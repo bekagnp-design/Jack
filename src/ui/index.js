@@ -1,0 +1,868 @@
+// UI (DOM overlay): title menu, garage, settings, leaderboard (stub), HUD with touch
+// controls, countdown / toasts / wrong-way / final-lap, minimap, pause, results,
+// rotate-device prompt, Telegram WebApp integration. Georgian + English.
+//
+// CONTRACT (ARCHITECTURE.md "UI contract"), plus optional extras:
+//   createUI(root, handlers) -> {
+//     showMenu(), showGarage(), showHud(), hideAll(),
+//     updateHud(snapshot, playerId),        // call once per rendered frame
+//     showResults(result),                  // RaceResult from sim/race.js makeResult
+//     getInput() -> {left, right, useItem}  // polled once per sim tick; useItem = edge
+//     getLivery(), setLivery(l),
+//     // extras
+//     showSettings(), showLeaderboard(),
+//     setTrack(track)        // enables the minimap + heading-based wrong-way warning
+//     event(e, playerId)     // forward EVERY sim event (haptics/flash). If never called,
+//                            // updateHud() reads snapshot.events (last tick only).
+//     setPreview(fn)         // garage 3D preview hook, see handlers.preview
+//     getSettings(), setLanguage('ka'|'en'), getLanguage(), toast(text), haptic(kind), dispose()
+//   }
+//   handlers: { onStart(livery), onRestart(), onMenu(), onToggleMusic(on), onToggleSfx(on),
+//     onQuality?(level), onLanguage?(lang), onPause?(paused), onLiveryChange?(livery),
+//     track?, preview?(hostElement, livery) -> {update(livery), dispose()} | void }
+//   If no preview is given (or it throws / returns nothing), a flat 2D kart card is shown.
+
+import './ui.css';
+import { COINS, coinById } from '../sim/liveries.js';
+import { sampleAt } from '../sim/track.js';
+import { t, ordinal, detectLang } from './i18n.js';
+import {
+  GARAGE_COLORS,
+  formatTime,
+  raceClockTicks,
+  finishToRaceTicks,
+  countdownLabel,
+  sanitizeSettings,
+  sanitizeLivery,
+  wrapNumber,
+  leaderboardStub,
+  createWrongWay,
+} from './format.js';
+import { ITEM_ICONS, FLAME_LOGO, coinSticker, kartCard } from './icons.js';
+import { initTelegram, haptic as rawHaptic, tgLanguageCode, tgUserName } from './telegram.js';
+import { createControls } from './controls.js';
+import { createMinimap } from './minimap.js';
+
+const K_LIVERY = 'be.livery';
+const K_SETTINGS = 'be.settings';
+const K_STATS = 'be.stats';
+const ITEM_ORDER = ['rocket', 'oil', 'turbo', 'shield', 'bomb'];
+const SPEED_MAX_KMH = 120;
+
+const load = (k) => {
+  try {
+    return JSON.parse(localStorage.getItem(k) || 'null');
+  } catch {
+    return null;
+  }
+};
+const save = (k, v) => {
+  try {
+    localStorage.setItem(k, JSON.stringify(v));
+  } catch {}
+};
+
+export function createUI(root, handlers = {}) {
+  let settings = sanitizeSettings(load(K_SETTINGS));
+  let livery = sanitizeLivery(load(K_LIVERY));
+  let stats = { races: 0, wins: 0, bestTicks: 0, bestLapTicks: 0, ...(load(K_STATS) || {}) };
+  let lang = detectLang({
+    saved: settings.lang,
+    tgLanguageCode: tgLanguageCode(),
+    navigatorLanguage: typeof navigator !== 'undefined' ? navigator.language : null,
+  });
+  let previewFn = handlers.preview || null;
+  let previewInst = null;
+  let track = handlers.track || null;
+  let screen = null; // 'menu' | 'garage' | 'settings' | 'leaderboard' | 'hud' | 'results' | null
+  let lastResult = null;
+  let paused = false;
+  let externalEvents = false;
+
+  const tgc = initTelegram(document.documentElement);
+  const tr = (key, vars) => t(lang, key, vars);
+  const haptic = (kind) => settings.haptics && rawHaptic(kind);
+
+  // ---------------------------------------------------------------- DOM
+  const wrap = document.createElement('div');
+  wrap.className = 'be-ui';
+  wrap.innerHTML = TEMPLATE;
+  root.append(wrap);
+  const $ = (r) => wrap.querySelector(`[data-r="${r}"]`);
+  const screens = {
+    menu: $('menu'),
+    garage: $('garage'),
+    settings: $('settings'),
+    leaderboard: $('leaderboard'),
+    hud: $('hud'),
+    results: $('results'),
+  };
+  $('flame').innerHTML = FLAME_LOGO;
+
+  const textCache = new WeakMap();
+  const setText = (node, v) => {
+    v = String(v);
+    if (textCache.get(node) !== v) {
+      textCache.set(node, v);
+      node.textContent = v;
+    }
+  };
+
+  // ------------------------------------------------------------ i18n
+  function applyLang() {
+    document.documentElement.lang = lang;
+    wrap.dataset.lang = lang;
+    for (const n of wrap.querySelectorAll('[data-t]')) n.textContent = tr(n.dataset.t);
+    for (const n of wrap.querySelectorAll('[data-lang-btn]')) n.classList.toggle('is-on', n.dataset.langBtn === lang);
+    renderItemName();
+    if (screen === 'leaderboard') renderLeaderboard();
+    if (screen === 'results' && lastResult) renderResults(lastResult);
+    if (screen === 'garage') renderGarage();
+  }
+  function setLanguage(l) {
+    if (l !== 'ka' && l !== 'en') return;
+    lang = l;
+    settings.lang = l;
+    save(K_SETTINGS, settings);
+    applyLang();
+    handlers.onLanguage?.(l);
+  }
+
+  // --------------------------------------------------------- screens
+  function show(name) {
+    if (screen === 'garage' && name !== 'garage') closePreview();
+    screen = name;
+    for (const [k, el] of Object.entries(screens)) el.classList.toggle('is-on', k === name);
+    wrap.dataset.screen = name || 'none';
+    const back = { garage: showMenu, settings: showMenu, leaderboard: showMenu, results: () => handlers.onMenu ? handlers.onMenu() : showMenu() }[name];
+    tgc.setBack(back || null);
+    if (name !== 'hud') {
+      controls.reset();
+      setPausedOverlay(false);
+    }
+  }
+  function showMenu() {
+    show('menu');
+  }
+  function showGarage() {
+    show('garage');
+    renderGarage();
+    openPreview();
+  }
+  function showSettings() {
+    show('settings');
+    renderSettings();
+  }
+  function showLeaderboard() {
+    show('leaderboard');
+    renderLeaderboard();
+  }
+  function showHud() {
+    show('hud');
+    resetHudState();
+  }
+  function hideAll() {
+    show(null);
+  }
+
+  // ----------------------------------------------------------- menu / actions
+  const actions = {
+    play: () => {
+      tgc.requestBrowserFullscreen();
+      handlers.onStart?.(livery);
+    },
+    garage: showGarage,
+    settings: showSettings,
+    leaderboard: showLeaderboard,
+    back: showMenu,
+    lang: (el) => setLanguage(el.dataset.langBtn),
+    langToggle: () => setLanguage(lang === 'ka' ? 'en' : 'ka'),
+    color: (el) => updateLivery({ color: el.dataset.v }),
+    coin: (el) => updateLivery({ coin: el.dataset.v }),
+    toggle: (el) => {
+      const k = el.dataset.k;
+      settings[k] = !settings[k];
+      save(K_SETTINGS, settings);
+      if (k === 'music') handlers.onToggleMusic?.(settings.music);
+      if (k === 'sfx') handlers.onToggleSfx?.(settings.sfx);
+      if (k === 'haptics' && settings.haptics) rawHaptic('medium');
+      renderSettings();
+    },
+    quality: (el) => {
+      settings.quality = el.dataset.v;
+      save(K_SETTINGS, settings);
+      handlers.onQuality?.(settings.quality);
+      renderSettings();
+    },
+    controls: (el) => {
+      settings.controls = el.dataset.v;
+      save(K_SETTINGS, settings);
+      renderSettings();
+      applyControlsLayout();
+    },
+    pause: () => setPaused(!paused),
+    resume: () => setPaused(false),
+    retry: () => {
+      setPausedOverlay(false);
+      handlers.onRestart?.();
+    },
+    menu: () => {
+      setPausedOverlay(false);
+      if (handlers.onMenu) handlers.onMenu();
+      else showMenu();
+    },
+    resultsGarage: () => showGarage(),
+  };
+  wrap.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-a]');
+    if (!el || !wrap.contains(el)) return;
+    const fn = actions[el.dataset.a];
+    if (fn) {
+      haptic('select');
+      fn(el);
+    }
+  });
+
+  // --------------------------------------------------------- garage
+  const colorsEl = $('colors');
+  colorsEl.innerHTML = GARAGE_COLORS.map(
+    (c) => `<button class="be-swatch" data-a="color" data-v="${c}" style="--c:${c}" aria-label="${c}"></button>`
+  ).join('');
+  const coinsEl = $('coins');
+  coinsEl.innerHTML = COINS.map(
+    (c) => `<button class="be-coinbtn" data-a="coin" data-v="${c.id}" aria-label="${c.name}">${coinSticker(c.id)}</button>`
+  ).join('');
+
+  function updateLivery(patch, { silent } = {}) {
+    livery = sanitizeLivery({ ...livery, ...patch });
+    save(K_LIVERY, livery);
+    if (!silent) handlers.onLiveryChange?.(livery);
+    if (screen === 'garage') renderGarage();
+  }
+  function renderGarage() {
+    for (const b of colorsEl.children) b.classList.toggle('is-on', b.dataset.v.toLowerCase() === livery.color.toLowerCase());
+    for (const b of coinsEl.children) b.classList.toggle('is-on', b.dataset.v === livery.coin);
+    setText($('num'), livery.number);
+    $('numRange').value = String(livery.number);
+    setText($('coinName'), `${coinById(livery.coin).name} ${coinById(livery.coin).ticker}`);
+    if (previewInst) {
+      try {
+        previewInst.update?.(livery);
+      } catch {}
+    } else {
+      $('previewCard').innerHTML = kartCard(livery);
+    }
+  }
+  function openPreview() {
+    const host = $('previewHost');
+    closePreview();
+    if (previewFn) {
+      try {
+        previewInst = previewFn(host, livery) || null;
+      } catch (err) {
+        console.warn('[ui] preview failed', err);
+        previewInst = null;
+      }
+    }
+    $('preview').classList.toggle('has-3d', !!previewInst);
+    renderGarage();
+  }
+  function closePreview() {
+    if (previewInst) {
+      try {
+        previewInst.dispose?.();
+      } catch {}
+    }
+    previewInst = null;
+    $('previewHost').innerHTML = '';
+  }
+  // number stepper: tap = +-1, hold = auto-repeat (accelerating); slider for big jumps
+  let repeatTimer = 0;
+  const stopRepeat = () => {
+    clearTimeout(repeatTimer);
+    repeatTimer = 0;
+  };
+  for (const b of wrap.querySelectorAll('[data-step]')) {
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      const d = Number(b.dataset.step);
+      let delay = 380;
+      const tick = () => {
+        updateLivery({ number: wrapNumber(livery.number + d) });
+        haptic('select');
+        delay = Math.max(45, delay * 0.75);
+        repeatTimer = setTimeout(tick, delay);
+      };
+      stopRepeat();
+      tick();
+    });
+    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(ev, stopRepeat);
+  }
+  $('numRange').addEventListener('input', (e) => updateLivery({ number: Number(e.target.value) }));
+
+  // -------------------------------------------------------- settings
+  function renderSettings() {
+    for (const b of wrap.querySelectorAll('[data-a="toggle"]')) {
+      const on = !!settings[b.dataset.k];
+      b.classList.toggle('is-on', on);
+      b.querySelector('.be-tog-label').textContent = on ? tr('on') : tr('off');
+    }
+    for (const b of wrap.querySelectorAll('[data-a="quality"]')) b.classList.toggle('is-on', b.dataset.v === settings.quality);
+    for (const b of wrap.querySelectorAll('[data-a="controls"]')) b.classList.toggle('is-on', b.dataset.v === settings.controls);
+  }
+
+  // ----------------------------------------------------- leaderboard
+  function renderLeaderboard() {
+    const rows = leaderboardStub({ bestTicks: stats.bestTicks, name: tgUserName() || tr('lb_you') });
+    $('lbList').innerHTML = rows
+      .map(
+        (r) => `<li class="${r.isYou ? 'is-you' : ''}"><span class="be-rank r${r.rank}">${r.rank}</span>
+        <span class="be-lb-name">${escapeHtml(r.name)}</span><span class="be-lb-time">${formatTime(r.ticks)}</span></li>`
+      )
+      .join('');
+  }
+
+  // -------------------------------------------------------------- HUD
+  const hud = screens.hud;
+  const R = {
+    pos: $('pos'),
+    posTotal: $('posTotal'),
+    posOrd: $('posOrd'),
+    lap: $('lap'),
+    laps: $('laps'),
+    timer: $('timer'),
+    lapTime: $('lapTime'),
+    speed: $('speed'),
+    gauge: $('gauge'),
+    item: $('item'),
+    itemIcon: $('itemIcon'),
+    itemName: $('itemName'),
+    center: $('center'),
+    banner: $('banner'),
+    toast: $('toast'),
+    wrong: $('wrong'),
+    flash: $('flash'),
+    mini: $('mini'),
+    pauseOv: $('pauseOv'),
+  };
+  const controls = createControls({
+    leftBtn: $('left'),
+    rightBtn: $('right'),
+    itemBtn: R.item,
+    isActive: () => screen === 'hud' && !paused,
+    onItemPress: () => curItem && haptic('medium'),
+  });
+  const minimap = createMinimap(R.mini);
+  if (track) minimap.setTrack(track);
+
+  function applyControlsLayout() {
+    hud.classList.toggle('ctl-split', settings.controls === 'split');
+    hud.classList.toggle('ctl-pair', settings.controls !== 'split');
+  }
+  applyControlsLayout();
+
+  let hs = null; // per-race HUD state
+  let curItem = null;
+  let rouletteTimer = 0;
+  function resetHudState() {
+    hs = {
+      lastTick: -1,
+      lastCount: null,
+      phase: null,
+      goUntil: 0,
+      lap: 0,
+      lapStartTick: -1,
+      finished: false,
+      wrong: false,
+      evTick: -1,
+      frame: 0,
+      lastCollideHaptic: 0,
+    };
+    wrongWay.reset();
+    setItem(null, false);
+    R.center.className = 'be-center';
+    R.center.textContent = '';
+    R.banner.className = 'be-banner';
+    R.toast.className = 'be-toast';
+    R.wrong.classList.remove('is-on');
+    hud.classList.remove('has-shield', 'has-boost', 'is-spin', 'is-finished');
+    minimap.setTrack(getTrack());
+    R.mini.classList.toggle('is-on', minimap.hasTrack);
+  }
+  const wrongWay = createWrongWay();
+
+  function getTrack() {
+    if (!track && typeof window !== 'undefined' && window.__BE?.track) track = window.__BE.track; // integration fallback
+    return track;
+  }
+
+  const restartAnim = (node, cls) => {
+    node.classList.remove(cls);
+    void node.offsetWidth;
+    node.classList.add(cls);
+  };
+  function bigCenter(text, cls) {
+    R.center.textContent = text;
+    R.center.className = 'be-center ' + cls;
+    restartAnim(R.center, 'is-anim');
+  }
+  function banner(text, cls = '') {
+    R.banner.textContent = text;
+    R.banner.className = 'be-banner ' + cls;
+    restartAnim(R.banner, 'is-anim');
+  }
+  let toastTimer = 0;
+  function toast(text) {
+    R.toast.textContent = text;
+    restartAnim(R.toast, 'is-anim');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => R.toast.classList.remove('is-anim'), 1800);
+  }
+  function renderItemName() {
+    if (R.itemName) R.itemName.textContent = curItem ? tr('item_' + curItem) : '';
+  }
+  function setItem(item, animate) {
+    curItem = item;
+    clearInterval(rouletteTimer);
+    R.item.classList.toggle('has-item', !!item);
+    if (!item) {
+      R.itemIcon.innerHTML = '';
+      renderItemName();
+      return;
+    }
+    if (animate) {
+      let i = 0;
+      R.item.classList.add('is-rolling');
+      rouletteTimer = setInterval(() => {
+        R.itemIcon.innerHTML = ITEM_ICONS[ITEM_ORDER[i++ % ITEM_ORDER.length]];
+        if (i > 8) {
+          clearInterval(rouletteTimer);
+          R.item.classList.remove('is-rolling');
+          R.itemIcon.innerHTML = ITEM_ICONS[curItem] || '';
+          restartAnim(R.item, 'is-pop');
+        }
+      }, 60);
+    } else {
+      R.itemIcon.innerHTML = ITEM_ICONS[item] || '';
+    }
+    renderItemName();
+  }
+  function flash(kind) {
+    R.flash.className = 'be-flash ' + kind;
+    restartAnim(R.flash, 'is-anim');
+  }
+
+  function handleEvent(e, pid) {
+    switch (e.type) {
+      case 'hit':
+        if (e.kartId === pid) {
+          haptic('heavy');
+          flash('red');
+          toast(tr('hit'));
+        }
+        break;
+      case 'oil_spin':
+        if (e.kartId === pid) {
+          haptic('heavy');
+          flash('dark');
+        }
+        break;
+      case 'shield_block':
+        if (e.kartId === pid) {
+          haptic('rigid');
+          flash('blue');
+          toast(tr('shield_block'));
+        }
+        break;
+      case 'item_pickup':
+        if (e.kartId === pid) haptic('light');
+        break;
+      case 'turbo':
+        if (e.kartId === pid) {
+          haptic('heavy');
+          flash('gold');
+        }
+        break;
+      case 'rocket_fire':
+      case 'oil_drop':
+      case 'bomb_drop':
+      case 'shield_on':
+        if (e.kartId === pid) haptic('medium');
+        break;
+      case 'countdown':
+        haptic(e.n === 0 ? 'heavy' : 'light');
+        break;
+      case 'collide':
+        if ((e.a === pid || e.b === pid) && e.impulse > 1.5) {
+          const now = performance.now();
+          if (hs && now - hs.lastCollideHaptic > 180) {
+            hs.lastCollideHaptic = now;
+            haptic(e.impulse > 6 ? 'medium' : 'soft');
+          }
+        }
+        break;
+      default:
+    }
+  }
+
+  function updateHud(snap, playerId = 0) {
+    if (!snap || !snap.karts) return;
+    const me = snap.karts[playerId];
+    if (!me) return;
+    if (!hs || snap.tick < hs.lastTick) resetHudState();
+    const laps = snap.laps;
+    hs.frame++;
+
+    // events (fallback path: only the last tick of each frame)
+    if (!externalEvents && snap.tick !== hs.evTick) {
+      hs.evTick = snap.tick;
+      for (const e of snap.events || []) handleEvent(e, playerId);
+    }
+
+    // position / lap / timer / speed
+    setText(R.pos, me.place || 1);
+    setText(R.posTotal, '/' + snap.karts.length);
+    setText(R.posOrd, lang === 'en' ? ordinal('en', me.place || 1).replace(/^\d+/, '') : '');
+    setText(R.lap, Math.min(laps, Math.max(1, me.lap)));
+    setText(R.laps, '/' + laps);
+    setText(R.timer, formatTime(raceClockTicks(snap.tick, me)));
+    const kmh = Math.round(Math.abs(me.speed) * 3.6);
+    setText(R.speed, kmh);
+    const pct = Math.min(100, (kmh / SPEED_MAX_KMH) * 100).toFixed(1);
+    if (R.gauge.dataset.p !== pct) {
+      R.gauge.dataset.p = pct;
+      R.gauge.setAttribute('stroke-dasharray', `${pct} 100`);
+    }
+
+    // lap tracking
+    if (me.lap !== hs.lap) {
+      if (me.lap >= 1) hs.lapStartTick = snap.tick;
+      if (hs.lap >= 1 && me.lap > hs.lap && me.lap <= laps && !me.finished) {
+        if (me.lap === laps) {
+          banner(tr('final_lap'), 'final');
+          haptic('warning');
+        } else {
+          toast(tr('lap_toast', { lap: me.lap, laps }));
+          haptic('success');
+        }
+      }
+      hs.lap = me.lap;
+    }
+    const lapT = me.finished || hs.lapStartTick < 0 ? -1 : snap.tick - hs.lapStartTick;
+    setText(R.lapTime, me.lap >= 1 && lapT >= 0 ? `${tr('lap')} ${formatTime(lapT)}` : '');
+
+    // item slot
+    if ((me.item || null) !== curItem) setItem(me.item || null, !!me.item);
+
+    // countdown / GO
+    const cd = countdownLabel(snap.phase, snap.countdownTicks);
+    if (cd !== hs.lastCount) {
+      hs.lastCount = cd;
+      if (cd) bigCenter(cd, 'count');
+    }
+    if (hs.phase === 'countdown' && snap.phase === 'racing') {
+      bigCenter(tr('go'), 'go');
+      hs.goUntil = snap.tick + 60;
+    }
+    if (snap.phase === 'racing' && hs.goUntil && snap.tick >= hs.goUntil && R.center.classList.contains('go')) {
+      R.center.className = 'be-center';
+      hs.goUntil = 0;
+    }
+    hs.phase = snap.phase;
+
+    // finish
+    if (me.finished && !hs.finished) {
+      hs.finished = true;
+      hud.classList.add('is-finished');
+      banner(`${tr('finish')} ${ordinal(lang, me.place)}`, 'finish');
+      haptic('success');
+    }
+
+    // status classes
+    hud.classList.toggle('has-shield', me.shieldTicks > 0);
+    hud.classList.toggle('has-boost', me.boostTicks > 0);
+    hud.classList.toggle('is-spin', me.spinTicks > 0);
+
+    // wrong way
+    const tk = getTrack();
+    if (tk && !minimap.hasTrack) {
+      minimap.setTrack(tk);
+      R.mini.classList.add('is-on');
+    }
+    let dot = null;
+    if (tk && me.lap >= 1) {
+      const smp = sampleAt(tk, me.s);
+      dot = Math.cos(me.heading) * smp.tx + Math.sin(me.heading) * smp.tz;
+    }
+    const wrong = wrongWay.update({
+      tick: snap.tick,
+      speed: me.speed,
+      progress: me.progress,
+      trackDot: dot,
+      racing: snap.phase === 'racing' && !me.finished && me.spinTicks <= 0,
+    });
+    if (wrong !== hs.wrong) {
+      hs.wrong = wrong;
+      R.wrong.classList.toggle('is-on', wrong);
+      if (wrong) haptic('warning');
+    }
+    hs.lastTick = snap.tick;
+
+    // minimap (every other frame is plenty)
+    if (minimap.hasTrack && (hs.frame & 1) === 0) minimap.draw(snap, playerId);
+  }
+
+  // ------------------------------------------------------------ pause
+  function setPausedOverlay(on) {
+    paused = on;
+    R.pauseOv.classList.toggle('is-on', on);
+  }
+  function setPaused(on) {
+    if (screen !== 'hud') return;
+    setPausedOverlay(on);
+    if (on) controls.reset();
+    handlers.onPause?.(on);
+  }
+  const onEsc = (e) => {
+    if (e.code === 'Escape' && screen === 'hud') setPaused(!paused);
+  };
+  window.addEventListener('keydown', onEsc);
+
+  // ---------------------------------------------------------- results
+  function renderResults(result) {
+    const me = result.table.find((r) => r.isPlayer) || result.table[0];
+    const myTicks = finishToRaceTicks(result.playerFinishTick);
+    setText($('resTitle'), tr('you_place', { ord: ordinal(lang, result.playerRank) }));
+    $('resTitle').className = 'be-res-title p' + Math.min(4, result.playerRank);
+    setText($('resTime'), myTicks >= 0 ? formatTime(myTicks) : tr('dnf'));
+    setText($('resBest'), me && me.bestLapTicks > 0 ? formatTime(me.bestLapTicks) : '--');
+    $('resNew').classList.toggle('is-on', !!result._newBest);
+    $('resTable').innerHTML = result.table
+      .map((r) => {
+        const time = r.finishTick >= 0 ? formatTime(finishToRaceTicks(r.finishTick)) : tr('dnf');
+        return `<tr class="${r.isPlayer ? 'is-you' : ''}">
+          <td><span class="be-rank r${r.rank}">${r.rank}</span></td>
+          <td class="be-res-kart"><span class="be-dot" style="--c:${r.livery?.color || '#888'}"></span>${coinSticker(r.livery?.coin, { withTicker: false })}</td>
+          <td class="be-res-name">${escapeHtml(r.isPlayer ? tgUserName() || r.name || tr('lb_you') : r.name)} <small>#${r.livery?.number ?? ''}</small></td>
+          <td class="be-res-time">${time}${r.estimated ? ` <small>${tr('est')}</small>` : ''}</td>
+          <td class="be-res-best">${r.bestLapTicks > 0 ? formatTime(r.bestLapTicks) : '--'}</td></tr>`;
+      })
+      .join('');
+  }
+  function showResults(result) {
+    if (!result) return;
+    // personal stats (local leaderboard)
+    const myTicks = finishToRaceTicks(result.playerFinishTick);
+    const me = result.table.find((r) => r.isPlayer);
+    stats.races++;
+    if (result.playerRank === 1 && myTicks >= 0) stats.wins++;
+    let newBest = false;
+    if (myTicks > 0 && (!stats.bestTicks || myTicks < stats.bestTicks)) {
+      newBest = stats.races > 1 || !!stats.bestTicks;
+      stats.bestTicks = myTicks;
+    }
+    if (me && me.bestLapTicks > 0 && (!stats.bestLapTicks || me.bestLapTicks < stats.bestLapTicks)) stats.bestLapTicks = me.bestLapTicks;
+    save(K_STATS, stats);
+    lastResult = { ...result, _newBest: newBest };
+    show('results');
+    renderResults(lastResult);
+    haptic(result.playerRank <= 3 ? 'success' : 'warning');
+  }
+
+  // -------------------------------------------- touch hygiene (no zoom / menus)
+  const prevent = (e) => e.preventDefault();
+  const onTouchStart = (e) => {
+    if (e.touches && e.touches.length > 1 && !e.target.closest?.('.be-scroll')) e.preventDefault();
+  };
+  wrap.addEventListener('contextmenu', prevent);
+  wrap.addEventListener('selectstart', prevent);
+  wrap.addEventListener('dblclick', prevent);
+  document.addEventListener('gesturestart', prevent, { passive: false });
+  document.addEventListener('touchstart', onTouchStart, { passive: false });
+
+  // ------------------------------------------------------------- init
+  applyLang();
+  renderSettings();
+  queueMicrotask(() => {
+    // apply persisted settings to audio / renderer
+    if (!settings.music) handlers.onToggleMusic?.(false);
+    if (!settings.sfx) handlers.onToggleSfx?.(false);
+    handlers.onQuality?.(settings.quality);
+  });
+
+  return {
+    showMenu,
+    showGarage,
+    showHud,
+    hideAll,
+    showSettings,
+    showLeaderboard,
+    updateHud,
+    showResults,
+    getInput: () => (paused ? (controls.getInput(), { left: false, right: false, useItem: false }) : controls.getInput()),
+    getLivery: () => ({ ...livery }),
+    setLivery: (l) => updateLivery(l, { silent: true }),
+    setTrack(tk) {
+      track = tk;
+      minimap.setTrack(tk);
+      R.mini.classList.toggle('is-on', !!tk);
+    },
+    event(e, playerId = 0) {
+      externalEvents = true;
+      handleEvent(e, playerId);
+    },
+    setPreview(fn) {
+      previewFn = fn;
+      if (screen === 'garage') openPreview();
+    },
+    getSettings: () => ({ ...settings, lang }),
+    setLanguage,
+    getLanguage: () => lang,
+    toast,
+    haptic,
+    get screen() {
+      return screen;
+    },
+    dispose() {
+      controls.dispose();
+      closePreview();
+      window.removeEventListener('keydown', onEsc);
+      document.removeEventListener('gesturestart', prevent);
+      document.removeEventListener('touchstart', onTouchStart);
+      clearInterval(rouletteTimer);
+      wrap.remove();
+    },
+  };
+}
+
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+
+const TEMPLATE = /* html */ `
+<section class="be-screen be-menu" data-r="menu">
+  <div class="be-menu-bg"></div>
+  <div class="be-langsw">
+    <button data-a="lang" data-lang-btn="ka">ქარ</button><button data-a="lang" data-lang-btn="en">EN</button>
+  </div>
+  <div class="be-logo">
+    <div class="be-flame-wrap" data-r="flame"></div>
+    <h1 class="be-title"><span>BURN</span><em>&amp;</em><span>EARN</span></h1>
+    <p class="be-tagline" data-t="tagline"></p>
+  </div>
+  <nav class="be-menu-nav">
+    <button class="be-btn be-btn-play" data-a="play"><span data-t="play"></span><i>▶</i></button>
+    <div class="be-menu-row">
+      <button class="be-btn" data-a="garage" data-t="garage"></button>
+      <button class="be-btn" data-a="leaderboard" data-t="leaderboard"></button>
+      <button class="be-btn" data-a="settings" data-t="settings"></button>
+    </div>
+  </nav>
+</section>
+
+<section class="be-screen be-panel be-garage" data-r="garage">
+  <header class="be-head"><button class="be-back" data-a="back" aria-label="back">‹</button><h2 data-t="garage"></h2>
+    <button class="be-btn be-btn-play be-btn-sm" data-a="play"><span data-t="play"></span><i>▶</i></button></header>
+  <div class="be-garage-body">
+    <div class="be-preview" data-r="preview">
+      <div class="be-preview-host" data-r="previewHost"></div>
+      <div class="be-preview-card" data-r="previewCard"></div>
+      <div class="be-preview-label" data-r="coinName"></div>
+    </div>
+    <div class="be-pickers be-scroll">
+      <h3 data-t="colour"></h3>
+      <div class="be-swatches" data-r="colors"></div>
+      <h3 data-t="coin"></h3>
+      <div class="be-coins" data-r="coins"></div>
+      <h3 data-t="number"></h3>
+      <div class="be-number">
+        <button class="be-step" data-step="-1" aria-label="-1">−</button>
+        <div class="be-num" data-r="num">1</div>
+        <button class="be-step" data-step="1" aria-label="+1">+</button>
+        <input class="be-range" data-r="numRange" type="range" min="1" max="99" step="1" value="1" />
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="be-screen be-panel be-settings" data-r="settings">
+  <header class="be-head"><button class="be-back" data-a="back" aria-label="back">‹</button><h2 data-t="settings"></h2></header>
+  <div class="be-rows be-scroll">
+    <div class="be-row"><span data-t="music"></span><button class="be-tog" data-a="toggle" data-k="music"><i></i><b class="be-tog-label"></b></button></div>
+    <div class="be-row"><span data-t="sfx"></span><button class="be-tog" data-a="toggle" data-k="sfx"><i></i><b class="be-tog-label"></b></button></div>
+    <div class="be-row"><span data-t="haptics"></span><button class="be-tog" data-a="toggle" data-k="haptics"><i></i><b class="be-tog-label"></b></button></div>
+    <div class="be-row"><span data-t="quality"></span><div class="be-seg">
+      <button data-a="quality" data-v="low" data-t="q_low"></button><button data-a="quality" data-v="medium" data-t="q_medium"></button><button data-a="quality" data-v="high" data-t="q_high"></button>
+    </div></div>
+    <div class="be-row"><span data-t="controls"></span><div class="be-seg">
+      <button data-a="controls" data-v="pair" data-t="ctl_pair"></button><button data-a="controls" data-v="split" data-t="ctl_split"></button>
+    </div></div>
+    <div class="be-row"><span data-t="language"></span><div class="be-seg">
+      <button data-a="lang" data-lang-btn="ka">ქართული</button><button data-a="lang" data-lang-btn="en">English</button>
+    </div></div>
+  </div>
+</section>
+
+<section class="be-screen be-panel be-leaderboard" data-r="leaderboard">
+  <header class="be-head"><button class="be-back" data-a="back" aria-label="back">‹</button><h2 data-t="lb_title"></h2></header>
+  <p class="be-note" data-t="lb_soon"></p>
+  <ol class="be-lb be-scroll" data-r="lbList"></ol>
+</section>
+
+<section class="be-screen be-hud ctl-pair" data-r="hud">
+  <div class="be-flash" data-r="flash"></div>
+  <div class="be-hud-tl">
+    <div class="be-pos"><b data-r="pos">1</b><sup data-r="posOrd"></sup><span data-r="posTotal">/8</span></div>
+    <div class="be-lap"><span data-t="lap"></span> <b data-r="lap">1</b><span data-r="laps">/3</span></div>
+  </div>
+  <div class="be-hud-tc">
+    <div class="be-timer" data-r="timer">0:00.00</div>
+    <div class="be-laptime" data-r="lapTime"></div>
+  </div>
+  <div class="be-hud-tr">
+    <canvas class="be-mini" data-r="mini"></canvas>
+    <button class="be-pausebtn" data-a="pause" aria-label="pause"><i></i><i></i></button>
+  </div>
+  <div class="be-center" data-r="center"></div>
+  <div class="be-banner" data-r="banner"></div>
+  <div class="be-toast" data-r="toast"></div>
+  <div class="be-wrong" data-r="wrong"><span>⟲</span><b data-t="wrong_way"></b></div>
+  <div class="be-speedo">
+    <svg viewBox="0 0 120 70" aria-hidden="true">
+      <path d="M12 64 A50 50 0 0 1 108 64" class="be-gauge-bg" pathLength="100"/>
+      <path d="M12 64 A50 50 0 0 1 108 64" class="be-gauge" data-r="gauge" pathLength="100" stroke-dasharray="0 100"/>
+    </svg>
+    <div class="be-speed"><b data-r="speed">0</b><small data-t="kmh"></small></div>
+  </div>
+  <button class="be-steer be-left" data-r="left" aria-label="left"><svg viewBox="0 0 40 40"><path d="M27 6L11 20l16 14z"/></svg></button>
+  <button class="be-steer be-right" data-r="right" aria-label="right"><svg viewBox="0 0 40 40"><path d="M13 6l16 14-16 14z"/></svg></button>
+  <button class="be-item" data-r="item" aria-label="item"><span class="be-item-icon" data-r="itemIcon"></span><span class="be-item-name" data-r="itemName"></span></button>
+  <div class="be-pause" data-r="pauseOv">
+    <div class="be-pause-box">
+      <h2 data-t="paused"></h2>
+      <button class="be-btn be-btn-play" data-a="resume" data-t="resume"></button>
+      <button class="be-btn" data-a="retry" data-t="retry"></button>
+      <button class="be-btn" data-a="menu" data-t="quit"></button>
+    </div>
+  </div>
+</section>
+
+<section class="be-screen be-panel be-results" data-r="results">
+  <div class="be-res-left">
+    <h2 class="be-res-title" data-r="resTitle"></h2>
+    <div class="be-res-stats">
+      <div><small data-t="time"></small><b data-r="resTime"></b></div>
+      <div><small data-t="best_lap"></small><b data-r="resBest"></b></div>
+    </div>
+    <div class="be-res-new" data-r="resNew" data-t="new_best"></div>
+    <div class="be-res-btns">
+      <button class="be-btn be-btn-play" data-a="retry"><span data-t="retry"></span><i>↻</i></button>
+      <button class="be-btn" data-a="resultsGarage" data-t="garage"></button>
+      <button class="be-btn" data-a="menu" data-t="menu"></button>
+    </div>
+  </div>
+  <div class="be-res-right be-scroll"><table class="be-res-table"><tbody data-r="resTable"></tbody></table></div>
+</section>
+
+<div class="be-rotate"><div class="be-phone"></div><p data-t="rotate"></p></div>
+`;

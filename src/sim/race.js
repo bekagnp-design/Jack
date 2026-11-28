@@ -16,7 +16,6 @@
 import {
   COUNTDOWN_TICKS,
   DT,
-  FINISH_GRACE_TICKS,
   KART_COUNT,
   LAPS,
   MAX_RACE_TICKS,
@@ -27,6 +26,9 @@ import { stepKart, collideKarts, createKart } from './kart.js';
 import { botInput } from './ai.js';
 import { stepItems, useItem, pickupBoxes } from './items.js';
 import { BOT_PROFILES, DEFAULT_PLAYER_LIVERY } from './liveries.js';
+
+/** Race ends this long after the player finishes (or when everybody has finished). */
+export const RACE_END_GRACE_TICKS = 10 * 60;
 
 /** @typedef {import('./track.js').Track} Track */
 
@@ -87,7 +89,7 @@ export function createRace(opts) {
     kart.lastCheckpoint = CHECKPOINT_COUNT - 1;
     const p = project(track, kart.x, kart.z, g.i);
     kart.s = p.s;
-    kart.progress = raceProgress(track, 0, p.s);
+    kart.progress = kartProgress(track, kart, p.s);
     karts.push(kart);
   }
 
@@ -174,7 +176,7 @@ export function step(state, playerInput) {
     }
     kart.progress = kart.finished
       ? raceProgress(track, state.laps + 1, 0) + (MAX_RACE_TICKS - kart.finishTick)
-      : raceProgress(track, kart.lap, p.s);
+      : kartProgress(track, kart, p.s);
   }
 
   // ---- items ---------------------------------------------------------------
@@ -193,12 +195,35 @@ export function step(state, playerInput) {
   // ---- ranking / end -------------------------------------------------------
   rankKarts(state);
   const allDone = state.finishedCount === state.karts.length;
-  const grace = state.playerFinishTick >= 0 && state.tick - state.playerFinishTick >= FINISH_GRACE_TICKS;
+  const grace = state.playerFinishTick >= 0 && state.tick - state.playerFinishTick >= RACE_END_GRACE_TICKS;
   if (allDone || grace || state.tick >= MAX_RACE_TICKS) finishRace(state);
   return state;
 }
 
 const NO_INPUT = Object.freeze({ left: false, right: false, useItem: false });
+
+/**
+ * Anti-shortcut race distance. The lap distance s is measured relative to the last
+ * checkpoint the kart actually passed (signed, so reversing over the line does not add a
+ * lap) and capped just past the next checkpoint's window: skipping a checkpoint by cutting
+ * across the infield gains no ranking distance.
+ */
+export function kartProgress(track, kart, s) {
+  const L = track.length;
+  const cps = track.checkpoints;
+  const K = cps.length;
+  const last = cps[kart.lastCheckpoint];
+  const next = cps[(kart.lastCheckpoint + 1) % K];
+  let gap = next - last;
+  if (gap <= 0) gap += L;
+  let rel = s - last;
+  if (rel >= L / 2) rel -= L;
+  else if (rel < -L / 2) rel += L;
+  const cap = gap + L / K / 2;
+  if (rel > cap) rel = cap;
+  // lap counter refers to the start line: checkpoint k sits at last within lap `lap`
+  return (kart.lap - 1) * L + last + rel;
+}
 const _proj = {};
 
 /** Sort karts: finished by finishTick, then by race progress, tie -> lower id. */
@@ -251,12 +276,19 @@ export function makeResult(state) {
       bestLapTicks: best,
     };
   });
+  // unfinished karts: estimated finish from their average race pace, kept in rank order
+  const est = estimateFinishTicks(state);
+  for (const row of table) {
+    row.estimated = !state.karts[row.id].finished;
+    if (row.estimated) row.finishTick = est[row.id];
+  }
   const player = state.karts[state.playerId];
   return {
     seed: state.seed,
     ticks: state.tick,
     order: state.positions.slice(),
     finishTicks: state.karts.map((k) => (k.finished ? k.finishTick : -1)),
+    estimatedFinishTicks: est,
     playerRank: player.place,
     playerFinishTick: player.finished ? player.finishTick : -1,
     table,
@@ -264,7 +296,35 @@ export function makeResult(state) {
   };
 }
 
-/** FNV-1a checksum over the karts' quantized physics state. */
+/**
+ * Finish tick per kart id: real for finished karts, estimated for the rest
+ * (remaining distance / average pace since GO), never earlier than the kart ranked ahead.
+ */
+export function estimateFinishTicks(state) {
+  const L = state.track.length;
+  const total = state.laps * L;
+  const out = state.karts.map((k) => (k.finished ? k.finishTick : -1));
+  let prev = 0;
+  for (const id of state.positions) {
+    const k = state.karts[id];
+    if (k.finished) {
+      prev = Math.max(prev, k.finishTick);
+      continue;
+    }
+    const raced = Math.max(1, state.tick - COUNTDOWN_TICKS);
+    const done = Math.max(0, k.progress);
+    const pace = Math.max(done / raced, 1 / 60); // m per tick, at least 1 m/s
+    const remaining = Math.max(0, total - k.progress);
+    let t = Math.round(state.tick + remaining / pace);
+    if (t <= prev) t = prev + 1;
+    out[id] = t;
+    prev = t;
+  }
+  return out;
+}
+
+/** FNV-1a checksum over the karts' quantized physics state, world items and rng state. */
+const ITEM_CODE = { rocket: 1, oil: 2, turbo: 3, shield: 4, bomb: 5 };
 export function stateHash(state) {
   let h = 0x811c9dc5;
   const mix = (v) => {
@@ -286,7 +346,19 @@ export function stateHash(state) {
     mix(k.speed);
     mix(k.lap);
     mix(k.finishTick);
+    mix(k.spinTicks);
+    mix(ITEM_CODE[k.item] ?? 0);
   }
+  mix(state.items.length);
+  for (const it of state.items) {
+    mix(it.id);
+    mix(it.x);
+    mix(it.z);
+    mix(it.ttl);
+  }
+  const r = state.rng.getState() >>> 0;
+  mix(r & 0xffff);
+  mix(r >>> 16);
   return (h >>> 0).toString(16).padStart(8, '0');
 }
 

@@ -1,0 +1,515 @@
+// Renderer (three.js). Reads snapshots only; never touches sim state.
+//
+// CONTRACT (see ARCHITECTURE.md):
+//   createRenderer(canvas, track, opts) -> {
+//     setState(prevSnapshot, snapshot, alpha, playerId?)  // draw one interpolated frame
+//     resize()                                            // window resize / orientation change
+//     setQuality(level)                                   // 'low' | 'medium' | 'high'
+//     dispose()
+//     // extras: event(e) (optional per-tick event forwarding from main.js), setCameraMode(mode),
+//     //         camera, scene, renderer, world, stats()
+//   }
+//   opts: { quality?: 'low'|'medium'|'high', maxDpr?: number (default 1.75), playerId?: number }
+//
+// Quality levels:      low            medium                 high
+//   pixel ratio        1              min(dpr, 1.5)          min(dpr, maxDpr, 2)
+//   antialias          off            on if dpr <= 1.5       on if dpr <= 1.5
+//   shadow map         blob only      blob only              1024 px, player area only
+//   trees / fog far    45% / 380 m    75% / 520 m            100% / 700 m
+// (antialias is fixed at creation time by WebGL; setQuality changes everything else.)
+//
+// Effects module src/render/fx.js (another builder), used when present:
+//   createFx(scene, {track, quality}) -> {sync(snapshot, alpha, prev, dt), event(e),
+//                                         setQuality(level), dispose(), group}
+//   It draws item boxes, rockets, oil, bombs, shields, explosions, skids and particles.
+//   Events: fx consumes snapshot.events itself until renderer.event(e) is called once
+//   (main.js forwarding every tick's events), after which events are forwarded to fx.event.
+// Without fx.js, simple built-in item boxes, rockets, oil, bombs and shields are drawn.
+
+import * as THREE from 'three';
+import { makeKart } from './kart-model.js';
+import { buildWorld, SKY } from './world/index.js';
+import { lerp, lerpAngle } from '../sim/math.js';
+import { nearestSample } from '../sim/track.js';
+import { makeCanvas, canvasTexture } from './world/textures.js';
+
+// fx.js is optional (built by another builder); import.meta.glob yields {} when missing.
+const FX_MODULES = import.meta.glob('./fx.js', { eager: true });
+const fxModule = FX_MODULES['./fx.js'] || null;
+
+const QUALITY = {
+  low: { dpr: 1, shadow: false, fogNear: 50, fogFar: 380 },
+  medium: { dpr: 1.5, shadow: false, fogNear: 70, fogFar: 520 },
+  high: { dpr: 2, shadow: true, fogNear: 90, fogFar: 700 },
+};
+
+const CAM = {
+  dist: 5.4, // m behind the kart at rest
+  distFast: 6.6, // at top speed
+  height: 2.25,
+  look: 3.2, // look-ahead (m)
+  lookUp: 0.9,
+  fov: 62,
+  fovFast: 74,
+  topSpeed: 32, // m/s used to normalise the speed effects
+  posRate: 9, // 1/s smoothing of the camera position
+  yawRate: 5.5, // 1/s: camera yaw follows the kart heading with lag (shows slides)
+};
+
+export function createRenderer(canvas, track, opts = {}) {
+  let quality = QUALITY[opts.quality] ? opts.quality : 'medium';
+  const maxDpr = Math.min(2, opts.maxDpr ?? 1.75);
+  const devDpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+  const pixelRatio = (lvl) => Math.min(devDpr, lvl === 'low' ? 1 : lvl === 'medium' ? Math.min(1.5, maxDpr) : maxDpr);
+  const antialias = quality !== 'low' && pixelRatio(quality) <= 1.5;
+
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias, powerPreference: 'high-performance', stencil: false });
+  renderer.setPixelRatio(pixelRatio(quality));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  renderer.shadowMap.enabled = QUALITY[quality].shadow;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  const anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy?.() || 1);
+
+  const scene = new THREE.Scene();
+  const fogColor = new THREE.Color(SKY.horizon);
+  scene.background = fogColor.clone();
+  scene.fog = new THREE.Fog(fogColor, QUALITY[quality].fogNear, QUALITY[quality].fogFar);
+  const camera = new THREE.PerspectiveCamera(CAM.fov, 16 / 9, 0.3, 3200);
+
+  // lights: sky/ground hemisphere + warm sun (one small shadow map on high)
+  const hemi = new THREE.HemisphereLight(0xd6e9ff, 0x56663a, 1.35);
+  scene.add(hemi);
+  const sun = new THREE.DirectionalLight(0xfff1dc, 2.3);
+  sun.position.copy(SKY.sunDir).multiplyScalar(100);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024);
+  const sc = sun.shadow.camera;
+  sc.left = -13;
+  sc.right = 13;
+  sc.top = 13;
+  sc.bottom = -13;
+  sc.near = 20;
+  sc.far = 160;
+  sun.shadow.bias = -0.0015;
+  sun.shadow.normalBias = 0.03;
+  scene.add(sun);
+  scene.add(sun.target);
+
+  const world = buildWorld(scene, track, { quality, anisotropy });
+  const heightAt = world.heightAt;
+
+  // optional fx module
+  let fx = null;
+  try {
+    fx = fxModule?.createFx?.(scene, { track, quality }) || null;
+  } catch (err) {
+    console.warn('[render] fx.js failed to initialise, using built-in effects', err);
+    fx = null;
+  }
+  const fxHandles = fx ? { boxes: true, items: true, shields: true, ...(fx.handles || {}) } : {};
+
+  // ---- karts --------------------------------------------------------------------------
+  const kartMeshes = new Map();
+  const kartHints = new Map();
+  const blobTex = (() => {
+    const c = makeCanvas(64, 64);
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 31);
+    g.addColorStop(0, 'rgba(0,0,0,0.55)');
+    g.addColorStop(0.6, 'rgba(0,0,0,0.3)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    return canvasTexture(c, { repeat: false, srgb: false, aniso: 1 });
+  })();
+  const blobs = new THREE.InstancedMesh(
+    new THREE.PlaneGeometry(2.6, 1.8).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
+    16,
+  );
+  blobs.frustumCulled = false;
+  blobs.count = 0;
+  blobs.renderOrder = 1;
+  scene.add(blobs);
+
+  function kartFor(k) {
+    let mesh = kartMeshes.get(k.id);
+    if (!mesh) {
+      mesh = makeKart(k.livery || {});
+      mesh.rotation.order = 'YZX';
+      mesh.traverse((o) => {
+        if (o.isMesh) o.castShadow = true;
+      });
+      kartMeshes.set(k.id, mesh);
+      scene.add(mesh);
+    }
+    return mesh;
+  }
+
+  // ---- built-in fallbacks for boxes / items / shields ---------------------------------
+  const boxTex = (() => {
+    const c = makeCanvas(128, 128);
+    const ctx = c.getContext('2d');
+    const g = ctx.createLinearGradient(0, 0, 128, 128);
+    g.addColorStop(0, '#ffe27a');
+    g.addColorStop(1, '#ff9a1f');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(6, 6, 116, 116);
+    ctx.fillStyle = '#fff';
+    ctx.font = '900 84px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(120,50,0,0.6)';
+    ctx.shadowBlur = 6;
+    ctx.fillText('?', 64, 70);
+    return canvasTexture(c, { repeat: false, aniso: 1 });
+  })();
+  const boxCount = Math.max(1, track.boxes.length);
+  const boxes = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1.1, 1.1, 1.1),
+    new THREE.MeshLambertMaterial({ map: boxTex, emissive: 0xffa31a, emissiveIntensity: 0.35, transparent: true, opacity: 0.92 }),
+    boxCount,
+  );
+  boxes.frustumCulled = false;
+  boxes.visible = !fxHandles.boxes;
+  scene.add(boxes);
+  const boxGrow = new Float32Array(boxCount).fill(1);
+
+  const itemGeos = {
+    rocket: new THREE.ConeGeometry(0.22, 0.9, 8).rotateZ(-Math.PI / 2),
+    oil: new THREE.CircleGeometry(1.3, 16).rotateX(-Math.PI / 2),
+    bomb: new THREE.SphereGeometry(0.45, 12, 8),
+  };
+  const itemMats = {
+    rocket: new THREE.MeshLambertMaterial({ color: 0xff3b1f, emissive: 0x661100 }),
+    oil: new THREE.MeshBasicMaterial({ color: 0x0c0c10, transparent: true, opacity: 0.85, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3 }),
+    bomb: new THREE.MeshLambertMaterial({ color: 0x22242a, emissive: 0x220000 }),
+  };
+  const itemPool = [];
+  const shieldGeo = new THREE.SphereGeometry(1.35, 16, 10);
+  const shieldMat = new THREE.MeshBasicMaterial({ color: 0x66d9ff, transparent: true, opacity: 0.22, depthWrite: false });
+  const shieldPool = [];
+
+  const m4 = new THREE.Matrix4();
+  const qt = new THREE.Quaternion();
+  const v3 = new THREE.Vector3();
+  const sc3 = new THREE.Vector3();
+  const up = new THREE.Vector3(0, 1, 0);
+
+  function drawFallbacks(prev, cur, alpha, time, dt) {
+    if (!fxHandles.boxes && cur.boxes) {
+      let bi = 0;
+      for (const b of cur.boxes) {
+        if (bi >= boxCount) break;
+        const target = b.active ? 1 : 0;
+        boxGrow[bi] += (target - boxGrow[bi]) * Math.min(1, dt * (target ? 4 : 14));
+        const s = Math.max(0.001, boxGrow[bi]);
+        qt.setFromAxisAngle(up, time * 1.6 + bi * 0.7);
+        m4.compose(v3.set(b.x, (b.y ?? 0) + 1.05 + Math.sin(time * 2.4 + bi) * 0.12, b.z), qt, sc3.set(s, s, s));
+        boxes.setMatrixAt(bi++, m4);
+      }
+      boxes.count = bi;
+      boxes.instanceMatrix.needsUpdate = true;
+    }
+    if (!fxHandles.items) {
+      const items = cur.items || [];
+      const prevById = new Map((prev?.items || []).map((it) => [it.id, it]));
+      while (itemPool.length < items.length) {
+        const m = new THREE.Mesh(itemGeos.bomb, itemMats.bomb);
+        scene.add(m);
+        itemPool.push(m);
+      }
+      for (let i = 0; i < itemPool.length; i++) {
+        const m = itemPool[i];
+        const it = items[i];
+        m.visible = !!it;
+        if (!it) continue;
+        const type = itemGeos[it.type] ? it.type : 'bomb';
+        m.geometry = itemGeos[type];
+        m.material = itemMats[type];
+        const p = prevById.get(it.id) || it;
+        const x = lerp(p.x, it.x, alpha);
+        const z = lerp(p.z, it.z, alpha);
+        const hint = it.trackIndex ?? -1;
+        const j = nearestSample(track, hint >= 0 ? hint : -1, x, z);
+        const gy = track.py[j];
+        m.position.set(x, gy + (type === 'oil' ? 0.04 : type === 'rocket' ? 0.7 : 0.45), z);
+        m.rotation.set(0, -(it.heading ?? 0), 0);
+      }
+    }
+    if (!fxHandles.shields) {
+      let si = 0;
+      for (const k of cur.karts) {
+        if (!(k.shieldTicks > 0)) continue;
+        let m = shieldPool[si];
+        if (!m) {
+          m = new THREE.Mesh(shieldGeo, shieldMat);
+          scene.add(m);
+          shieldPool.push(m);
+        }
+        const mesh = kartMeshes.get(k.id);
+        if (mesh) m.position.set(mesh.position.x, mesh.position.y + 0.6, mesh.position.z);
+        m.visible = true;
+        si++;
+      }
+      for (; si < shieldPool.length; si++) shieldPool[si].visible = false;
+    }
+  }
+
+  // ---- camera -------------------------------------------------------------------------
+  let cameraMode = 'chase'; // 'chase' | 'free' (caller drives camera) | 'orbit'
+  const camPos = new THREE.Vector3();
+  const camLook = new THREE.Vector3();
+  let camYaw = 0;
+  let camInit = false;
+  let shake = 0;
+  let orbit = 0;
+  let lastTime = typeof performance !== 'undefined' ? performance.now() / 1000 : 0;
+  let time = 0;
+  let lastEventTick = -1;
+  let externalEvents = false;
+  let currentPlayer = opts.playerId ?? 0;
+
+  function onEvent(e) {
+    if (!e) return;
+    const me = currentPlayer;
+    switch (e.type) {
+      case 'hit':
+        if (e.kartId === me) shake = Math.max(shake, 0.55);
+        break;
+      case 'oil_spin':
+        if (e.kartId === me) shake = Math.max(shake, 0.25);
+        break;
+      case 'bomb_explode': {
+        const k = kartMeshes.get(me);
+        if (k) {
+          const d = Math.hypot(k.position.x - e.x, k.position.z - e.z);
+          if (d < 25) shake = Math.max(shake, 0.6 * (1 - d / 25));
+        }
+        break;
+      }
+      case 'collide':
+        if (e.a === me || e.b === me) shake = Math.max(shake, Math.min(0.4, (e.impulse || 2) * 0.04));
+        break;
+      default:
+    }
+    // fx reads snapshot.events by itself unless events are forwarded from main.js
+    if (externalEvents) fx?.event?.(e);
+  }
+
+  function updateCamera(me, pm, alpha, dt, cur) {
+    const x = lerp(pm.x, me.x, alpha);
+    const y = lerp(pm.y ?? 0, me.y ?? 0, alpha);
+    const z = lerp(pm.z, me.z, alpha);
+    const h = lerpAngle(pm.heading, me.heading, alpha);
+    const speed = Math.abs(lerp(pm.speed ?? 0, me.speed ?? 0, alpha));
+    const sp = Math.min(1, speed / CAM.topSpeed);
+    if (!camInit) {
+      camYaw = h;
+    }
+    if (cameraMode === 'orbit' || me.finished) {
+      orbit += dt * 0.35;
+      camYaw = h + orbit;
+    } else {
+      orbit = 0;
+      // yaw lag: slides/spins become visible; never more than ~50 deg behind
+      let d = h - camYaw;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      camYaw += d * Math.min(1, dt * CAM.yawRate);
+      const lagMax = 0.85;
+      d = Math.atan2(Math.sin(h - camYaw), Math.cos(h - camYaw));
+      if (d > lagMax) camYaw = h - lagMax;
+      if (d < -lagMax) camYaw = h + lagMax;
+    }
+    const cfx = Math.cos(camYaw);
+    const cfz = Math.sin(camYaw);
+    const dist = cameraMode === 'orbit' || me.finished ? 8 : CAM.dist + (CAM.distFast - CAM.dist) * sp;
+    const tx = x - cfx * dist;
+    const tz = z - cfz * dist;
+    let ty = y + CAM.height + (cameraMode === 'orbit' || me.finished ? 1 : 0);
+    // keep the camera above the ground (terrain is lower than the road near the track)
+    ty = Math.max(ty, heightAt(tx, tz) + 0.9, y + 1.2);
+    if (!camInit) {
+      camPos.set(tx, ty, tz);
+      camInit = true;
+    }
+    const k = Math.min(1, dt * CAM.posRate);
+    camPos.x += (tx - camPos.x) * k;
+    camPos.y += (ty - camPos.y) * k;
+    camPos.z += (tz - camPos.z) * k;
+    camera.position.copy(camPos);
+    const hk = Math.cos(h);
+    const hz = Math.sin(h);
+    camLook.set(x + hk * CAM.look, y + CAM.lookUp, z + hz * CAM.look);
+    if (shake > 0.001) {
+      const s = shake * shake;
+      camera.position.x += (Math.random() - 0.5) * s * 0.9;
+      camera.position.y += (Math.random() - 0.5) * s * 0.6;
+      camera.position.z += (Math.random() - 0.5) * s * 0.9;
+      shake *= Math.exp(-dt * 5);
+    }
+    camera.lookAt(camLook);
+    // speed FOV (+ a touch more when boosting)
+    const boost = me.boostTicks > 0 ? 4 : 0;
+    const fov = CAM.fov + (CAM.fovFast - CAM.fov) * sp * sp + boost;
+    if (Math.abs(camera.fov - fov) > 0.05) {
+      camera.fov += (fov - camera.fov) * Math.min(1, dt * 4);
+      camera.updateProjectionMatrix();
+    }
+    // shadow follows the player
+    if (renderer.shadowMap.enabled) {
+      sun.target.position.set(x, y, z);
+      sun.position.set(x + SKY.sunDir.x * 80, y + SKY.sunDir.y * 80, z + SKY.sunDir.z * 80);
+    }
+    void cur;
+  }
+
+  function resize() {
+    const w = canvas.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280);
+    const h = canvas.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 720);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / Math.max(1, h);
+    camera.updateProjectionMatrix();
+  }
+  resize();
+
+  function setState(prev, cur, alpha = 1, playerId = opts.playerId ?? 0) {
+    const nowT = typeof performance !== 'undefined' ? performance.now() / 1000 : lastTime + 1 / 60;
+    const dt = Math.min(0.1, Math.max(0, nowT - lastTime));
+    lastTime = nowT;
+    time += dt;
+    currentPlayer = playerId;
+    if (!cur) {
+      world.update(time, camera, null);
+      renderer.render(scene, camera);
+      return;
+    }
+    const p = prev || cur;
+    // events of the newest tick (unless main.js forwards every tick's events itself)
+    if (!externalEvents && cur.tick !== lastEventTick) {
+      lastEventTick = cur.tick;
+      for (const e of cur.events || []) onEvent(e);
+    }
+
+    // karts
+    let bi = 0;
+    for (const k of cur.karts) {
+      const mesh = kartFor(k);
+      const pk = p.karts[k.id] || k;
+      const x = lerp(pk.x, k.x, alpha);
+      const y = lerp(pk.y ?? 0, k.y ?? 0, alpha);
+      const z = lerp(pk.z, k.z, alpha);
+      const h = lerpAngle(pk.heading, k.heading, alpha);
+      mesh.position.set(x, y, z);
+      // pitch from the road grade along the kart's heading, body roll from lateral load
+      const hint = kartHints.get(k.id) ?? -1;
+      const i = nearestSample(track, hint, x, z);
+      kartHints.set(k.id, i);
+      const n = track.n;
+      const a = (i + n - 2) % n;
+      const b = (i + 2) % n;
+      const grade = (track.py[b] - track.py[a]) / (4 * track.spacing);
+      const along = Math.cos(h) * track.tx[i] + Math.sin(h) * track.tz[i];
+      const speed = lerp(pk.speed ?? 0, k.speed ?? 0, alpha);
+      const yawRate = k.yawRate ?? 0;
+      mesh.rotation.y = -h;
+      mesh.rotation.z = Math.atan(grade * along);
+      const roll = Math.max(-0.07, Math.min(0.07, -speed * yawRate * 0.004));
+      mesh.rotation.x += (roll - mesh.rotation.x) * Math.min(1, dt * 8);
+      const ud = mesh.userData;
+      if (ud.wheels) for (const w of ud.wheels) w.rotation.z -= (speed * dt) / 0.28;
+      const steer = lerp(pk.steer ?? 0, k.steer ?? 0, alpha);
+      if (ud.frontWheels) for (const w of ud.frontWheels) w.rotation.y = -steer * 0.38;
+      if (ud.driver) ud.driver.rotation.x = steer * 0.12;
+      // blob shadow (skip the player when the real shadow map is on)
+      if (!(renderer.shadowMap.enabled && k.id === playerId) && bi < 16) {
+        qt.setFromAxisAngle(up, -h);
+        m4.compose(v3.set(x, y + 0.03, z), qt, sc3.set(1, 1, 1));
+        blobs.setMatrixAt(bi++, m4);
+      }
+    }
+    blobs.count = bi;
+    blobs.instanceMatrix.needsUpdate = true;
+
+    drawFallbacks(prev, cur, alpha, time, dt);
+
+    const me = cur.karts[playerId];
+    const pm = p.karts[playerId] || me;
+    if (me && cameraMode !== 'free') updateCamera(me, pm, alpha, dt, cur);
+
+    world.update(time, camera, cur);
+    if (fx?.sync) fx.sync(cur, alpha, p, dt);
+    else fx?.update?.(prev, cur, alpha, dt, { camera, playerId, kartMeshes, time });
+    renderer.render(scene, camera);
+  }
+
+  function setQuality(level) {
+    if (!QUALITY[level]) return;
+    quality = level;
+    const Q = QUALITY[level];
+    renderer.setPixelRatio(pixelRatio(level));
+    if (renderer.shadowMap.enabled !== Q.shadow) {
+      renderer.shadowMap.enabled = Q.shadow;
+      scene.traverse((o) => {
+        const mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
+        for (const m of mats) m.needsUpdate = true;
+      });
+    }
+    scene.fog.near = Q.fogNear;
+    scene.fog.far = Q.fogFar;
+    world.setQuality(level);
+    fx?.setQuality?.(level);
+    resize();
+  }
+
+  function dispose() {
+    fx?.dispose?.();
+    for (const m of kartMeshes.values()) {
+      m.userData.dispose?.();
+      scene.remove(m);
+    }
+    kartMeshes.clear();
+    world.dispose();
+    for (const g of Object.values(itemGeos)) g.dispose();
+    for (const m of Object.values(itemMats)) m.dispose();
+    shieldGeo.dispose();
+    shieldMat.dispose();
+    boxes.geometry.dispose();
+    boxes.material.dispose();
+    boxTex.dispose();
+    blobs.geometry.dispose();
+    blobs.material.dispose();
+    blobTex.dispose();
+    renderer.dispose();
+  }
+
+  return {
+    setState,
+    resize,
+    setQuality,
+    dispose,
+    /** Optional: main.js may forward every tick's events (then cur.events is not read). */
+    event(e) {
+      externalEvents = true;
+      onEvent(e);
+    },
+    /** 'chase' (default), 'orbit' (slow orbit around the player), 'free' (caller moves camera). */
+    setCameraMode(mode) {
+      cameraMode = mode;
+      camInit = false;
+    },
+    get quality() {
+      return quality;
+    },
+    stats: () => ({ ...renderer.info.render, ...world.stats() }),
+    scene,
+    camera,
+    renderer,
+    world,
+  };
+}

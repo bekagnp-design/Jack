@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <title>Burn &amp; Earn: audio debug</title>
+    <style>
+      body { margin: 0; padding: 12px; background: #15171c; color: #eee; font: 13px/1.4 system-ui, sans-serif; }
+      h2 { font-size: 14px; margin: 14px 0 6px; color: #ffb347; }
+      .row { display: grid; grid-template-columns: 110px 1fr 70px; gap: 8px; align-items: center; margin: 3px 0; max-width: 640px; }
+      input[type=range] { width: 100%; }
+      button { background: #2a2e38; color: #fff; border: 1px solid #fff3; border-radius: 6px; padding: 8px 10px; margin: 3px; font: inherit; }
+      button.on { background: #3d7a3d; }
+      #state { color: #9ab; }
+    </style>
+  </head>
+  <body>
+    <button id="unlock">Tap to unlock audio</button> <span id="state">locked</span>
+    <h2>Player engine (fake snapshot fed to audio.update every frame)</h2>
+    <div id="engine"></div>
+    <label><input type="checkbox" id="auto" /> auto rev sweep</label>
+    <label><input type="checkbox" id="drive" checked /> engine running</label>
+    <h2>Bots (nearest 3 get voices)</h2>
+    <div id="bots"></div>
+    <h2>One-shots (via audio.event)</h2>
+    <div id="sfx"></div>
+    <h2>Volumes (persisted)</h2>
+    <div id="vol"></div>
+    <button id="music">music</button><button id="sfxT">sfx</button>
+    <script type="module">
+      import { createAudio } from '/src/audio/index.js';
+      const audio = createAudio();
+      window.audio = audio;
+      const $ = (id) => document.getElementById(id);
+      const S = { rpm: 6000, speed: 12, throttle: 1, slip: 0, surface: 0, boost: 0, shield: 0, spin: 0, bots: 2, botDist: 12 };
+      const SURF = ['road', 'kerb', 'grass'];
+      function slider(parent, key, min, max, stepv, label = key, onChange) {
+        const r = document.createElement('div');
+        r.className = 'row';
+        r.innerHTML = `<span>${label}</span><input type="range" min="${min}" max="${max}" step="${stepv}" value="${S[key] ?? 0}"><span></span>`;
+        const inp = r.querySelector('input');
+        const out = r.querySelector('span:last-child');
+        const set = () => {
+          const v = +inp.value;
+          if (key in S) S[key] = v;
+          out.textContent = key === 'surface' ? SURF[v] : v;
+          onChange?.(v);
+        };
+        inp.oninput = set;
+        set();
+        parent.appendChild(r);
+        return inp;
+      }
+      const rpmIn = slider($('engine'), 'rpm', 1500, 14500, 50);
+      slider($('engine'), 'speed', 0, 34, 0.5, 'speed m/s');
+      slider($('engine'), 'throttle', 0, 1, 0.01);
+      slider($('engine'), 'slip', 0, 0.6, 0.01, 'slip rad');
+      slider($('engine'), 'surface', 0, 2, 1);
+      slider($('engine'), 'boost', 0, 1, 1, 'turbo');
+      slider($('engine'), 'shield', 0, 1, 1);
+      slider($('engine'), 'spin', 0, 1, 1, 'spinning');
+      slider($('bots'), 'bots', 0, 7, 1, 'bot count');
+      slider($('bots'), 'botDist', 2, 70, 1, 'distance m');
+      const st = audio.getSettings();
+      for (const k of ['master', 'sfx', 'engine', 'music']) {
+        S[k] = st[k];
+        slider($('vol'), k, 0, 1, 0.01, k, (v) => audio.setVolume(k, v));
+      }
+      const EVENTS = {
+        'countdown 3': { type: 'countdown', n: 3 },
+        'GO': { type: 'countdown', n: 0 },
+        pickup: { type: 'item_pickup', kartId: 0, item: 'rocket' },
+        'rocket fire': { type: 'rocket_fire', kartId: 0, targetId: 1 },
+        'rocket hit (me)': { type: 'hit', kartId: 0, by: 1, cause: 'rocket' },
+        'oil drop': { type: 'oil_drop', kartId: 0, x: 0, z: 0 },
+        'oil spin': { type: 'oil_spin', kartId: 0, by: 1 },
+        'bomb drop': { type: 'bomb_drop', kartId: 0, x: 0, z: 0 },
+        'bomb explode': { type: 'bomb_explode', x: 6, z: 3, owner: 1 },
+        turbo: { type: 'turbo', kartId: 0 },
+        'shield on': { type: 'shield_on', kartId: 0 },
+        'shield block': { type: 'shield_block', kartId: 0, cause: 'rocket' },
+        'collide light': { type: 'collide', a: 0, b: 1, impulse: 1 },
+        'collide wall hard': { type: 'collide', a: 0, b: -1, impulse: 8 },
+        'lap 2': { type: 'lap', kartId: 0, lap: 2 },
+        'final lap': { type: 'lap', kartId: 0, lap: 3 },
+        'finish 1st': { type: 'finish', kartId: 0, rank: 1, tick: 0 },
+        'finish 6th': { type: 'finish', kartId: 0, rank: 6, tick: 0 },
+      };
+      for (const [name, e] of Object.entries(EVENTS)) {
+        const b = document.createElement('button');
+        b.textContent = name;
+        b.onclick = () => audio.event({ ...e });
+        $('sfx').appendChild(b);
+      }
+      $('unlock').onclick = () => audio.unlock();
+      const tog = (id, key, fn) => {
+        const b = $(id);
+        const paint = () => b.classList.toggle('on', audio.getSettings()[key]);
+        b.onclick = () => { fn(!audio.getSettings()[key]); paint(); };
+        paint();
+      };
+      tog('music', 'musicOn', audio.setMusic);
+      tog('sfxT', 'sfxOn', audio.setSfx);
+
+      let t0 = performance.now();
+      function frame(now) {
+        requestAnimationFrame(frame);
+        $('state').textContent = audio.isUnlocked() ? `running @ ${audio.context.sampleRate} Hz` : 'locked (tap anywhere)';
+        if ($('auto').checked) {
+          const ph = ((now - t0) / 4000) % 1; // 4 s: launch to limiter, lift, back
+          const rpm = ph < 0.7 ? 5200 + (14200 - 5200) * (ph / 0.7) : 14200 - 9000 * ((ph - 0.7) / 0.3);
+          S.rpm = Math.round(rpm);
+          S.throttle = ph < 0.7 ? 1 : 0;
+          rpmIn.value = S.rpm;
+          rpmIn.nextElementSibling.textContent = S.rpm;
+        }
+        if (!$('drive').checked) return; // update() stops -> watchdog fades the loops
+        const karts = [{
+          id: 0, x: 0, z: 0, heading: 0, vx: S.speed, vz: 0, speed: S.speed, rpm: S.rpm, throttle: S.throttle,
+          slip: S.slip, surface: SURF[S.surface], boostTicks: S.boost * 60, shieldTicks: S.shield * 60, spinTicks: S.spin * 60,
+        }];
+        for (let i = 1; i <= S.bots; i++) {
+          const a = (i / 7) * Math.PI * 2 + now / 3000; // bots circle around the player
+          karts.push({
+            id: i, x: Math.cos(a) * S.botDist * (0.6 + i * 0.12), z: Math.sin(a) * S.botDist * (0.6 + i * 0.12), heading: a + Math.PI / 2,
+            vx: -Math.sin(a) * 15, vz: Math.cos(a) * 15, speed: 15, rpm: 8000 + i * 600, throttle: 1,
+          });
+        }
+        audio.update({ phase: 'racing', laps: 3, karts }, 0);
+      }
+      requestAnimationFrame(frame);
+    </script>
+  </body>
+</html>

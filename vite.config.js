@@ -1,4 +1,10 @@
 import { defineConfig } from 'vite';
+import { resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+
+// Debug/preview pages are published too, so the founder can look at visuals on a phone.
+const pages = { main: resolve(__dirname, 'index.html') };
+for (const p of ['world', 'karts', 'ui', 'audio']) { const f = resolve(__dirname, `dev/${p}.html`); if (existsSync(f)) pages[p] = f; }
 
 // GitHub Pages serves the app from /Jack/ by default; override with BASE_PATH=/ for other hosts.
 export default defineConfig({
@@ -8,6 +14,7 @@ export default defineConfig({
     outDir: 'dist',
     assetsInlineLimit: 4096,
     chunkSizeWarningLimit: 1200,
+    rollupOptions: { input: pages },
   },
   server: { host: true },
 });

@@ -1,0 +1,241 @@
+# Burn & Earn: architecture and contracts
+
+Read `DECISIONS.md` first. This file is the binding contract between modules. If you need
+to change a contract, change it here as well and keep the old shape working.
+
+Stack: Vite 5, vanilla JS ES modules, three.js 0.169, Node 22 for tests (`node --test`).
+Scripts: `npm run dev` / `build` / `preview` / `test`. `BASE_PATH` env sets the Vite base
+(default `/Jack/`, for GitHub Pages).
+
+## Module map
+
+```
+index.html              landscape viewport, #app > canvas#game + div#ui, Telegram WebApp script
+src/main.js             wiring + fixed-tick loop (integration owner)
+src/sim/                DETERMINISTIC simulation, runs in browser and in Node (server replay)
+  math.js               deterministic math: q(), sin/cos LUT, atan/atan2, wrapAngle, vec2 ...
+  rng.js                mulberry32 createRng(seed) -> {next, range, int, bool, pick, fork}
+  constants.js          tick rate, laps, item durations, event type list
+  liveries.js           parody coin catalogue (COINS), colours, bot profiles (pure data)
+  track.js              track model: buildTrack(def), nearestSample, project, surfaceAt, ...
+  tracks/lake.js        "Lake Forest" track definition + scenery metadata
+  race.js               createRace / step / snapshot / makeResult / stateHash
+  kart.js               createKart, stepKart (physics), collideKarts, quantizeKart
+  ai.js                 botInput(state, kart)
+  items.js              pickupBoxes, useItem, stepItems, rollItem, hitKart
+  replay.js             input log codec, record()/run(), verify()
+src/render/             three.js renderer (reads snapshots only)
+  index.js              createRenderer(canvas, track, opts)
+  kart-model.js         makeKart(livery) -> THREE.Group
+src/ui/index.js         DOM overlay: menu, garage, HUD, touch buttons, results
+src/audio/index.js      Web Audio: engine, sfx, music (procedural)
+tests/*.test.js         node:test suites
+```
+
+Dependency rule: `src/sim/**` imports only `src/sim/**` (no three, no DOM, no window,
+no Date, no Math.random, no performance.now). render/ui/audio may import sim *helpers*
+(math.js, liveries.js, track.js read-only functions, constants.js) but never mutate sim state.
+
+## Data flow
+
+```
+ touch/keys ──> ui.getInput() ──┐ (polled once per sim tick)
+                                v
+ main loop:  acc += frameTime; while (acc >= DT) { input = ui.getInput(); recorder.push(input);
+                                                   step(race, input);            // 1 tick = 1/60 s
+                                                   prev = cur; cur = snapshot(race);
+                                                   cur.events.forEach(audio.event) ; acc -= DT }
+             alpha = acc / DT
+             renderer.setState(prev, cur, alpha, playerId)   // interpolate prev->cur
+             ui.updateHud(cur, playerId); audio.update(cur, playerId)
+             race.phase === 'finished' -> ui.showResults(race.result)
+```
+
+- Sim runs at a fixed 60 Hz (`DT = 1/60`), at most 5 ticks per frame (no spiral of death).
+- Render runs at display rate, interpolating positions linearly and angles with
+  `lerpAngle` between the two latest snapshots.
+- `state.events` holds only the events of the latest tick. main.js forwards the events of
+  every tick (even when several ticks run in one frame). Renderer FX may also read
+  `cur.events` (only the last tick's) or get them forwarded by main.js later.
+- Replay: the full race is a pure function of `(seed, trackId, player livery, input log)`.
+
+## Coordinates and conventions
+
+- Metres, seconds, radians. three.js world == sim world: x, y (up), z.
+- Heading `h`: forward = `(cos h, sin h)` in (x, z); right = `(-sin h, cos h)`.
+  Increasing heading = turning RIGHT (clockwise seen from above). Steering right => yawRate > 0.
+- three.js: a model whose nose points to +x gets `object.rotation.y = -heading`.
+- Track tangent `t` = racing direction; normal `n = (-t.z, t.x)` points to the RIGHT;
+  `lateral > 0` = right of the centerline.
+- Lap distance `s` in [0, length), 0 = start/finish line. Race distance
+  `progress = (lap - 1) * length + s` (negative on the grid, where lap = 0).
+
+## Determinism rules (src/sim)
+
+1. Fixed tick, inputs per tick, `createRng(seed)` is the only randomness (`state.rng`).
+2. Use `sin, cos, atan, atan2` from `math.js` (LUT/series built from + - * / only).
+   Allowed directly: + - * /, `Math.sqrt`, `abs`, `floor`, `round`, `min`, `max`, `imul`,
+   `sign`. Forbidden: `Math.sin/cos/tan/atan2/exp/log/pow/hypot`, `Math.random`, `Date`.
+3. Quantize persisted physics state with `q()` (1e-6) at the end of each step
+   (`quantizeKart`). Items: quantize x/z/vx/vz/heading.
+4. Iterate karts in id order; sorts must be total orders (tie-break by id).
+5. Never read render/UI state. Snapshots are copies; the sim never reads them back.
+6. Tick order is fixed in `race.step` (see the comment block at the top of race.js).
+
+## Sim API
+
+### math.js
+`PI, TAU, HALF_PI, DEG, q(x), qStep(x, step), clamp, clamp01, lerp, invLerp, smoothstep,
+sign, approach(x, target, maxDelta), wrapAngle(a) -> [-PI, PI), angleDiff(a, b),
+lerpAngle(a, b, t), ipow(x, n), dampFactor(rate, dt), sqrt, sin, cos, atan, atan2,
+headingOf(dx, dz), v2, v2add, v2sub, v2scale, v2dot, v2cross, v2len, v2lenSq, v2dist,
+v2distSq, v2norm, v2rotate, forward(h), right(h), len2(x, z), dist2, distSq2`.
+
+### rng.js
+`createRng(seed: number|string) -> { next() [0,1), range(a, b), int(n), bool(), pick(arr),
+fork(salt), getState(), setState(s) }`, `hashSeed(v)`.
+
+### track.js
+```
+buildTrack(def, {spacing=1}) -> Track
+Track = { id, name, laps, length, n, spacing,
+  px, pz, py, pw (half-width), pr (run-off), tx, tz, nx, nz, dist, curv (1/m, >0 right bend),
+  heading, bridge (Uint8Array 0/1)            // Float64Array[n] per sample, sample 0 = start line
+  cpS[]                                       // s of each control point
+  grid[8]   {slot, x, z, y, heading, i}       // slot 0 = pole; 2 per row, staggered
+  boxes[]   {row, col, x, z, y, i}            // item box rows (4 per row)
+  checkpoints[] (s values, [0] = 0)
+  bridges[] {i0, i1, s0, s1}
+  banners[] {x, z, y, heading, side, coin, i} // heading = road tangent there; side +1 right
+  scenery   (from def: lake, stream, trees, mountains, paddock, bounds, groundY)
+  def
+  // bound helpers: nearestSample(hint,x,z), project(x,z,hint,out), progressAt(x,z,hint),
+  //                surfaceAt(x,z,hint,out), sampleAt(s)
+}
+nearestSample(track, hint, x, z, window=40) -> index   // hint<0 => global search
+project(track, x, z, hint=-1, out?) -> {i, s, lateral, along, halfWidth, runoff, height, tx, tz, nx, nz}
+progressAt(track, x, z, hint) -> s
+surfaceAt(track, x, z, hint=-1, out?) -> {surface:'road'|'kerb'|'grass'|'wall', height, i, s,
+                                          lateral, edge (>0 = past wall line), wallLine, nx, nz}
+   road: |lat| <= w; kerb: <= w + KERB_WIDTH(1.2); grass: <= w + 1.2 + runoff; else wall
+sampleAt(track, s) -> {x, z, y, w, r, tx, tz, nx, nz, i}   // interpolated centerline
+wrapS(track, s), raceProgress(track, lap, s), distanceToCenterline(track, x, z)
+updateCheckpoint(track, kart, s) -> 'lap' | null   // mutates kart.lap / kart.lastCheckpoint
+KERB_WIDTH, DEFAULT_RUNOFF, CHECKPOINT_COUNT (8)
+```
+Off-road height = road height of the nearest sample (terrain must be modelled to match
+near the road). 'wall' = barrier / trees / water edge: the kart is pushed back.
+
+Track definition (`tracks/*.js`): `{ id, name, laps, startCp, points:[{x,z,y,w,r?}],
+bridges:[{cpFrom,cpTo}], boxRows:[{u}], banners:[{u,side,coin,offset?}], scenery:{...} }`
+(`u` = fraction of the lap from the start line).
+
+**Lake Forest** (`tracks/lake.js`): ~1011 m lap, clockwise. Main straight (start at cp 1),
+fast right sweeper, lake-shore run (lake ellipse to the east, short run-off = wall at the
+water), climb to the summit hairpin (~17 m radius, y ~9.5), downhill chicane, bridge over
+the stream (cp 16-17, run-off 0.6 m = barriers), crest, a dip (y -1.2) and the final right.
+Scenery: `lake {cx,cz,rx,rz,y}`, `stream {y,width,points[],pond}`, `trees [{x,z,r,density}]`
+(renderer must reject trees with `distanceToCenterline < w + KERB_WIDTH + r + 3`),
+`mountains [{x,z,h,r}]`, `paddock {x,z,w,d}`, `bounds`, `groundY`.
+
+### RaceState (src/sim/race.js)
+```
+RaceState = {
+  tick, seed, laps, track, rng,
+  phase: 'countdown' | 'racing' | 'finished',
+  countdownTicks,                 // ticks left until GO
+  karts: Kart[8],                 // index == id; id 0 = player
+  items: WorldItem[],
+  boxes: [{id, x, z, y, activeAtTick}],   // active when activeAtTick <= tick
+  events: Event[],                // this tick only
+  positions: number[],            // kart ids by rank (1st first)
+  finishedCount, playerId: 0, playerFinishTick, result: RaceResult|null, nextItemId
+}
+Kart = {
+  id, name, x, z, y, heading, vx, vz, speed, yawRate, steer (-1..1), slip (rad), rpm, throttle,
+  onGround, surface, lap (0 on grid, 1..laps), s, lateral, trackIndex, progress,
+  lastCheckpoint, lapTicks[], place (1-based), finished, finishTick (-1),
+  item: null|'rocket'|'oil'|'turbo'|'shield'|'bomb', itemCooldown, shieldTicks, spinTicks,
+  boostTicks, slowTicks, isPlayer, botSkill (0..1), livery:{color, coin, number},
+  input (last input), gridSlot
+}
+WorldItem = { id, type:'rocket'|'oil'|'bomb', x, z, vx, vz, heading, owner, targetId, ttl,
+              armTicks, trackIndex }
+Event = { type, ... }   // types and payloads: constants.js EVENT_TYPES
+  countdown{n:3|2|1|0}, item_pickup{kartId,item,boxId}, rocket_fire{kartId,targetId},
+  oil_drop{kartId,x,z}, bomb_drop{kartId,x,z}, turbo{kartId}, shield_on{kartId},
+  hit{kartId,by,cause}, oil_spin{kartId,by}, bomb_explode{x,z,owner}, boost{kartId},
+  shield_block{kartId,cause}, lap{kartId,lap} (lap 1 = first line crossing),
+  finish{kartId,rank,tick}, collide{a,b,impulse} (b = -1 for walls), surface{kartId,surface}
+```
+
+### Sim functions
+```
+createRace({seed, track (Track or TrackDef), player:{livery, name}, botCount=7, laps?,
+            playerGridSlot? (default last)}) -> RaceState
+step(state, input) -> state       // exactly one tick; input = {left, right, useItem}
+snapshot(state) -> Snapshot       // plain copy: {tick, phase, laps, countdownTicks, positions,
+                                  //   karts:[render fields], items, boxes:[{id,x,y,z,active}],
+                                  //   events, result}
+makeResult(state) -> RaceResult   // {seed, ticks, order, finishTicks[], playerRank,
+                                  //  playerFinishTick, table:[{id,name,rank,finishTick,livery,
+                                  //  isPlayer,bestLapTicks}], hash}
+stateHash(state) -> 8-hex string
+
+Input = {left:bool, right:bool, useItem:bool, steer?: -1..1 (analog, overrides left/right),
+         throttle?: 0..1 (default 1 = auto-accelerate)}
+
+kart.js:  createKart(opts) -> Kart; stepKart(kart, input, track, dt=DT) (mutates, ends with
+          quantizeKart); collideKarts(state); quantizeKart(kart)
+ai.js:    botInput(state, kart) -> Input   (pure w.r.t. state; randomness only via state.rng)
+items.js: pickupBoxes(state); useItem(state, kart); stepItems(state); rollItem(state, kart);
+          hitKart(state, kart, cause, by) -> bool
+replay.js: encodeInput/decodeInput (bit0 left, bit1 right, bit2 useItem), createRecorder()
+          -> {push(input), length, toArray(), toBase64()}, encodeLog/decodeLog (base64),
+          record(seed, log, {trackId='lake', track?, player?, botCount?, playerGridSlot?})
+          -> RaceResult (alias run), verify(seed, log, claimed, opts) -> {ok, result, reason?}
+```
+Race end: all karts finished, or `FINISH_GRACE_TICKS` (12 s) after the player finishes, or
+`MAX_RACE_TICKS` (6 min). Timers (`shieldTicks`, `spinTicks`, `boostTicks`, `slowTicks`,
+`itemCooldown`) are decremented by race.step after items; kart.js only reads them.
+
+## Render contract (src/render)
+```
+createRenderer(canvas, track, {quality:'low'|'medium'|'high', maxDpr=1.75, playerId=0}) -> {
+  setState(prevSnapshot, snapshot, alpha, playerId?), resize(), setQuality(level), dispose()
+}
+makeKart({color, coin, number}) -> THREE.Group   // nose +x, origin at ground centre;
+  userData: {wheels[4] FL,FR,RL,RR, frontWheels[2], driver, dispose()}
+```
+Performance budget (cheap phones): DPR capped at 1.5-2 (`low` = 1), < ~120 draw calls,
+instanced trees/banners/boxes, merged static geometry, at most one small shadow map
+(player kart, `high` only), Lambert/basic materials, fog to hide the far plane.
+All art procedural (canvas textures, generated geometry). No downloaded assets.
+
+## UI contract (src/ui)
+```
+createUI(root, {onStart(livery), onRestart(), onMenu(), onToggleMusic(on), onToggleSfx(on)}) -> {
+  showMenu(), showGarage(), showHud(), hideAll(), updateHud(snapshot, playerId),
+  showResults(result), getInput() -> {left, right, useItem}, getLivery(), setLivery(l)
+}
+```
+`getInput()` is polled once per sim tick; `useItem` is true for exactly one poll per press.
+Landscape layout: steer-left button bottom-left, steer-right bottom-right, item button above
+the right thumb. Multi-touch via pointer events. Keyboard fallback (arrows/A/D, Space).
+
+## Audio contract (src/audio)
+```
+createAudio() -> { unlock(), update(snapshot, playerId), event(e), setMusic(on), setSfx(on), dispose() }
+```
+`unlock()` from a user gesture. Engine pitch from `kart.rpm` / `throttle`, squeal from
+`|slip|`, surface rumble from `surface`. All sounds synthesized (Web Audio), no files.
+Must be a silent no-op when Web Audio is unavailable.
+
+## Liveries / coins (src/sim/liveries.js)
+`COINS[{id, ticker, name, color, accent, glyph}]` with ids PEPU, DOGO, MOONCAT, BURNZ,
+HODLR, GMOON, FROGZ, LAMBRO (all invented parodies), `coinById(id)`, `KART_COLORS`,
+`BOT_PROFILES[7] {name, livery, skill}`, `DEFAULT_PLAYER_LIVERY`.
+
+## Testing
+`npm test` runs `node --test "tests/**/*.test.js"` (Node 22 does not accept a bare
+directory argument). Sim modules must stay importable in Node (no DOM).

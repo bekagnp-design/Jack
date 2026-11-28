@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <title>Burn &amp; Earn: UI preview (dev)</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0f1a; color: #fff;
+        font-family: system-ui, sans-serif; touch-action: none; }
+      #app { position: fixed; inset: 0; }
+      /* fake 3D scene: sky + hills + road, so the overlay is judged on a busy background */
+      #bg { position: absolute; inset: 0;
+        background:
+          linear-gradient(180deg, transparent 55%, #3b4252 55%, #50586b 100%),
+          radial-gradient(ellipse 80% 30% at 30% 58%, #2f5d3a 60%, transparent 61%),
+          radial-gradient(ellipse 70% 35% at 80% 60%, #264d31 60%, transparent 61%),
+          linear-gradient(180deg, #7fb6e6, #cfe6f5 60%); }
+      #ui { position: absolute; inset: 0; pointer-events: none; }
+      #ui > * { pointer-events: auto; }
+      #dev { position: fixed; z-index: 999; left: 50%; top: 4px; transform: translateX(-50%);
+        display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; max-width: 70vw;
+        opacity: .85; font-size: 11px; }
+      #dev button { font: inherit; padding: 3px 7px; border-radius: 5px; border: 1px solid #556;
+        background: #1c2230; color: #fff; }
+      #dev.min button:not(#devToggle) { display: none; }
+      #log { position: fixed; z-index: 999; left: 4px; bottom: 4px; font: 10px monospace; opacity: .7; pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <div id="app"><div id="bg"></div><div id="ui"></div></div>
+    <div id="dev">
+      <button id="devToggle">dev ▾</button>
+      <button data-s="menu">Menu</button>
+      <button data-s="garage">Garage</button>
+      <button data-s="garage3d">Garage (3D hook)</button>
+      <button data-s="settings">Settings</button>
+      <button data-s="leaderboard">Leaderboard</button>
+      <button data-s="countdown">Race: countdown</button>
+      <button data-s="race">Race: running</button>
+      <button data-s="final">Race: final lap</button>
+      <button data-s="wrong">Race: wrong way</button>
+      <button data-s="hit">Race: hit</button>
+      <button data-s="results">Results</button>
+      <button data-s="lang">Toggle lang</button>
+    </div>
+    <div id="log"></div>
+    <script type="module">
+      import { createUI } from '../src/ui/index.js';
+      import { buildTrack, sampleAt } from '../src/sim/track.js';
+      import { lakeForest } from '../src/sim/tracks/lake.js';
+      import { BOT_PROFILES } from '../src/sim/liveries.js';
+      import { COUNTDOWN_TICKS } from '../src/sim/constants.js';
+
+      const track = buildTrack(lakeForest);
+      const log = (m) => (document.getElementById('log').textContent = m);
+      const ui = createUI(document.getElementById('ui'), {
+        onStart: (l) => { log('onStart ' + JSON.stringify(l)); scenario('countdown'); },
+        onRestart: () => { log('onRestart'); scenario('countdown'); },
+        onMenu: () => { log('onMenu'); stop(); ui.showMenu(); },
+        onToggleMusic: (on) => log('music ' + on),
+        onToggleSfx: (on) => log('sfx ' + on),
+        onQuality: (q) => log('quality ' + q),
+        onLanguage: (l) => log('lang ' + l),
+        onPause: (p) => { log('pause ' + p); paused = p; },
+        onLiveryChange: (l) => log('livery ' + JSON.stringify(l)),
+        track,
+      });
+      window.__ui = ui;
+
+      // fake 3D preview hook: a spinning coloured box drawn on a 2D canvas
+      function fakePreview(host, livery) {
+        const c = document.createElement('canvas');
+        c.style.cssText = 'position:absolute;inset:0;width:100%;height:100%';
+        host.append(c);
+        let cur = livery, raf = 0, a = 0;
+        const draw = () => {
+          raf = requestAnimationFrame(draw);
+          const w = (c.width = c.clientWidth), h = (c.height = c.clientHeight);
+          const g = c.getContext('2d');
+          a += 0.02;
+          g.translate(w / 2, h / 2);
+          g.scale(Math.cos(a), 1);
+          g.fillStyle = cur.color;
+          g.fillRect(-w * 0.3, -h * 0.12, w * 0.6, h * 0.24);
+          g.fillStyle = '#fff';
+          g.font = `900 ${h * 0.14}px system-ui`;
+          g.textAlign = 'center';
+          g.fillText(cur.coin + ' #' + cur.number, 0, h * 0.05);
+        };
+        draw();
+        return { update: (l) => (cur = l), dispose: () => { cancelAnimationFrame(raf); c.remove(); } };
+      }
+
+      // fake race: karts circulate at different speeds
+      let timer = 0, tick = 0, paused = false, mode = 'race';
+      const liveries = [ui.getLivery(), ...BOT_PROFILES.map((b) => b.livery)];
+      const names = ['You', ...BOT_PROFILES.map((b) => b.name)];
+      const L = track.length;
+      function makeSnap() {
+        const racing = tick >= COUNTDOWN_TICKS;
+        const rt = Math.max(0, tick - COUNTDOWN_TICKS);
+        const karts = liveries.map((liv, id) => {
+          const speed = racing ? 17 + (7 - id) * 0.35 + (id === 0 ? 0.9 : 0) : 0;
+          let progress = -8 - id * 3 + (rt / 60) * speed;
+          if (mode === 'final') progress += 2 * L + 50;
+          const s = ((progress % L) + L) % L;
+          const p = sampleAt(track, s);
+          let heading = Math.atan2(p.tz, p.tx);
+          if (mode === 'wrong' && id === 0) heading += Math.PI;
+          const lap = progress < 0 ? 0 : Math.floor(progress / L) + 1;
+          return { id, name: names[id], x: p.x + p.nx * ((id % 3) - 1) * 2, y: p.y, z: p.z + p.nz * ((id % 3) - 1) * 2,
+            heading, speed: id === 0 && mode === 'wrong' ? 6 : speed, s, progress, lap: Math.min(3, lap),
+            place: 0, finished: false, finishTick: -1,
+            item: id === 0 && racing ? ['rocket', 'oil', 'turbo', 'shield', 'bomb'][Math.floor(rt / 240) % 5] : null,
+            shieldTicks: 0, spinTicks: 0, boostTicks: mode === 'race' && rt % 600 < 90 ? 10 : 0, slowTicks: 0,
+            isPlayer: id === 0, livery: liv };
+        });
+        const order = karts.slice().sort((a, b) => b.progress - a.progress || a.id - b.id);
+        order.forEach((k, i) => (k.place = i + 1));
+        const events = [];
+        if (mode === 'hit' && rt === 60) events.push({ type: 'hit', kartId: 0, by: 3, cause: 'rocket' });
+        return { tick, phase: racing ? 'racing' : 'countdown', laps: 3,
+          countdownTicks: Math.max(0, COUNTDOWN_TICKS - tick), positions: order.map((k) => k.id), karts, items: [], boxes: [], events, result: null };
+      }
+      function stop() { clearInterval(timer); timer = 0; }
+      function run(startTick) {
+        stop();
+        tick = startTick;
+        ui.showHud();
+        timer = setInterval(() => {
+          if (!paused) tick++;
+          ui.updateHud(makeSnap(), 0);
+        }, 1000 / 60);
+      }
+      function fakeResult() {
+        const table = liveries.map((liv, i) => ({ id: i, name: names[i], rank: 0, livery: liv, isPlayer: i === 0,
+          finishTick: i === 6 ? 9900 : 7200 + i * 140 + COUNTDOWN_TICKS, bestLapTicks: 2300 + i * 40, estimated: i === 6 }));
+        [table[0], table[2]] = [table[2], table[0]];
+        table.forEach((r, i) => (r.rank = i + 1));
+        return { seed: 1, ticks: 9000, order: table.map((r) => r.id), finishTicks: [], playerRank: 3,
+          playerFinishTick: table[2].finishTick, table, hash: 'deadbeef' };
+      }
+      function scenario(s) {
+        mode = s;
+        paused = false;
+        switch (s) {
+          case 'menu': stop(); ui.showMenu(); break;
+          case 'garage': stop(); ui.setPreview(null); ui.showGarage(); break;
+          case 'garage3d': stop(); ui.setPreview(fakePreview); ui.showGarage(); break;
+          case 'settings': stop(); ui.showSettings(); break;
+          case 'leaderboard': stop(); ui.showLeaderboard(); break;
+          case 'countdown': mode = 'race'; run(0); break;
+          case 'race': run(COUNTDOWN_TICKS + 30 * 60); break;
+          case 'final': run(COUNTDOWN_TICKS + 20); break;
+          case 'wrong': run(COUNTDOWN_TICKS + 600); break;
+          case 'hit': run(COUNTDOWN_TICKS); break;
+          case 'results': stop(); ui.showResults(fakeResult()); break;
+          case 'lang': ui.setLanguage(ui.getLanguage() === 'ka' ? 'en' : 'ka'); break;
+        }
+      }
+      document.getElementById('dev').addEventListener('click', (e) => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        if (b.id === 'devToggle') return document.getElementById('dev').classList.toggle('min');
+        scenario(b.dataset.s);
+      });
+      const q = new URLSearchParams(location.search);
+      if (q.get('lang')) ui.setLanguage(q.get('lang'));
+      if (q.get('nodev')) document.getElementById('dev').style.display = 'none';
+      scenario(q.get('s') || 'menu');
+    </script>
+  </body>
+</html>

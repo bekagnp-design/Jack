@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <title>Burn &amp; Earn: world debug</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font: 12px/1.4 system-ui, sans-serif; color: #fff; }
+      canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+      #hud { position: fixed; left: 8px; top: 8px; background: rgba(0,0,0,0.55); padding: 6px 9px; border-radius: 6px; white-space: pre; pointer-events: none; }
+      #btns { position: fixed; right: 8px; top: 8px; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+      #btns button { background: rgba(0,0,0,0.6); color: #fff; border: 1px solid #fff4; border-radius: 6px; padding: 6px 10px; font: inherit; }
+    </style>
+  </head>
+  <body>
+    <canvas id="c"></canvas>
+    <div id="hud">loading...</div>
+    <div id="btns">
+      <button data-mode="fly">fly</button><button data-mode="overview">overview</button>
+      <button data-mode="chase">chase</button><button data-mode="orbit">orbit</button>
+      <button data-q="low">low</button><button data-q="medium">med</button><button data-q="high">high</button>
+      <button id="pause">pause</button>
+    </div>
+    <script type="module">
+      // Standalone world viewer: no sim, fake karts drive the centerline.
+      // URL params: mode=fly|overview|chase|orbit|cam (cam=x,y,z&look=x,y,z), q=low|medium|high, s=<start metres>, speed=<m/s>, still=1
+      import { buildTrack } from '/src/sim/track.js';
+      import { lakeForest } from '/src/sim/tracks/lake.js';
+      import { BOT_PROFILES, DEFAULT_PLAYER_LIVERY } from '/src/sim/liveries.js';
+      import { createRenderer } from '/src/render/index.js';
+
+      const P = new URLSearchParams(location.search);
+      let mode = P.get('mode') || 'fly';
+      const quality = P.get('q') || 'high';
+      let s = Number(P.get('s') || 0);
+      const speed = Number(P.get('speed') || 26);
+      let paused = P.get('still') === '1';
+
+      const t0 = performance.now();
+      const track = buildTrack(lakeForest);
+      const canvas = document.getElementById('c');
+      const r = createRenderer(canvas, track, { quality, maxDpr: 2 });
+      const buildMs = Math.round(performance.now() - t0);
+      window.__R = r;
+      window.__track = track;
+      addEventListener('resize', () => r.resize());
+
+      const liveries = [DEFAULT_PLAYER_LIVERY, ...BOT_PROFILES.map((b) => b.livery)];
+      const lanes = [-0.4, 0.4, -0.15, 0.2, -0.45, 0.45, 0, 0.3];
+      function fakeSnap(tick, sBase) {
+        const karts = liveries.map((livery, id) => {
+          const ss = (((sBase - id * 9) % track.length) + track.length) % track.length;
+          const c = track.sampleAt(ss);
+          const lat = lanes[id] * c.w;
+          return {
+            id, x: c.x + c.nx * lat, z: c.z + c.nz * lat, y: c.y,
+            heading: Math.atan2(c.tz, c.tx), speed, steer: Math.max(-1, Math.min(1, track.curv[c.i] * 25)),
+            yawRate: track.curv[c.i] * speed, livery, finished: false, boostTicks: 0, shieldTicks: id === 3 ? 100 : 0,
+            place: id + 1, lap: 1,
+          };
+        });
+        return {
+          tick, phase: tick < 180 ? 'countdown' : 'racing', countdownTicks: Math.max(0, 180 - tick), laps: 3,
+          positions: karts.map((k) => k.id), karts, items: [],
+          boxes: track.boxes.map((b, id) => ({ id, x: b.x, y: b.y, z: b.z, active: true })), events: [],
+        };
+      }
+
+      const hud = document.getElementById('hud');
+      document.querySelectorAll('[data-mode]').forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
+      document.querySelectorAll('[data-q]').forEach((b) => (b.onclick = () => r.setQuality(b.dataset.q)));
+      document.getElementById('pause').onclick = () => (paused = !paused);
+      addEventListener('keydown', (e) => {
+        if (e.key === ' ') paused = !paused;
+        if (e.key === '1') setMode('fly');
+        if (e.key === '2') setMode('overview');
+        if (e.key === '3') setMode('chase');
+        if (e.key === '4') setMode('orbit');
+      });
+      function setMode(m) {
+        mode = m;
+        r.setCameraMode(m === 'fly' || m === 'overview' || m === 'cam' ? 'free' : m);
+      }
+      setMode(mode);
+
+      let tick = 0;
+      let prev = fakeSnap(0, s);
+      let cur = prev;
+      let last = performance.now();
+      let acc = 0;
+      let fps = 0;
+      let frames = 0;
+      let fpsT = last;
+      const cam = r.camera;
+      function frame(now) {
+        requestAnimationFrame(frame);
+        const dt = Math.min(0.1, (now - last) / 1000);
+        last = now;
+        if (!paused) {
+          acc += dt;
+          while (acc >= 1 / 60) {
+            acc -= 1 / 60;
+            tick++;
+            s += speed / 60;
+            prev = cur;
+            cur = fakeSnap(tick, s);
+          }
+        }
+        if (mode === 'fly') {
+          // swoop along the track: offset to the side, height varies with time
+          const a = track.sampleAt(((s - 14) % track.length + track.length) % track.length);
+          const b = track.sampleAt((s + 18) % track.length);
+          const sway = Math.sin(s / 90) * 9;
+          cam.position.set(a.x + a.nx * sway, a.y + 5 + Math.sin(s / 140) * 3, a.z + a.nz * sway);
+          cam.lookAt(b.x, b.y + 1, b.z);
+          cam.fov = 60;
+          cam.updateProjectionMatrix();
+        } else if (mode === 'cam') {
+          const [cx, cy, cz] = (P.get('cam') || '0,50,0').split(',').map(Number);
+          const [lx, ly, lz] = (P.get('look') || '0,0,100').split(',').map(Number);
+          cam.position.set(cx, cy, cz);
+          cam.lookAt(lx, ly, lz);
+          cam.fov = 60;
+          cam.updateProjectionMatrix();
+        } else if (mode === 'overview') {
+          const ang = s / 400;
+          cam.position.set(-10 + Math.cos(ang) * 420, 230, 140 + Math.sin(ang) * 420);
+          cam.lookAt(-10, 0, 140);
+          cam.fov = 55;
+          cam.updateProjectionMatrix();
+        }
+        r.setState(prev, cur, paused ? 1 : acc * 60, 0);
+        frames++;
+        if (now - fpsT > 500) {
+          fps = Math.round((frames * 1000) / (now - fpsT));
+          frames = 0;
+          fpsT = now;
+          const st = r.stats();
+          hud.textContent = `mode ${mode}  quality ${r.quality}  fps ${fps}\nbuild ${buildMs} ms  s ${s.toFixed(0)} m\n` +
+            `calls ${st.calls}  tris ${st.triangles}\ntrees ${st.trees} (near ${st.visibleTrees.near.join('/')}, far ${st.visibleTrees.far})  rocks ${st.rocks}\n` +
+            `tyre walls ${st.barriers.tyres}  armco ${st.barriers.armco}`;
+          window.__stats = { fps, buildMs, ...st };
+        }
+      }
+      requestAnimationFrame(frame);
+    </script>
+  </body>
+</html>

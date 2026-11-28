@@ -1,33 +1,62 @@
 // Kart physics. Owned by the PHYSICS builder.
 //
-// TODO(physics): replace the simple placeholder model in stepKart with REALISTIC kart
-// physics: inertia, tyre grip curve (slip angle -> lateral force, saturation => slides),
-// weight transfer (accel/brake/cornering load), engine torque curve + rpm (kart has no
-// gearbox: rpm ~ wheel speed), rolling resistance + aero drag, speed loss on grass/kerb,
-// wall impacts, slopes from track height. Keep it DETERMINISTIC:
-//   - fixed dt (1/60), only math.js trig helpers, Math.sqrt allowed
-//   - quantizeKart(kart) at the end of every stepKart
-//   - read only: kart, input, track (no global state, no render state)
-// The placeholder below is intentionally simple but complete enough to drive a lap.
+// Arcade-realistic single-track ("bicycle") model, integrated with 4 fixed substeps per
+// 60 Hz tick:
+//   - body-frame state: u (forward m/s), v (lateral m/s, + = right), r (yaw rate, + = right)
+//   - auto throttle -> engine torque curve (rpm locked to rear wheel speed, no gearbox,
+//     centrifugal clutch at low speed), rev limiter, aero drag + rolling resistance
+//   - front / rear lateral tyre forces from slip angles with a saturating "Pacejka-lite"
+//     curve (peak, then a gentle fall-off => slides hold instead of snapping back)
+//   - longitudinal + lateral weight transfer (axle loads, load-sensitivity grip loss)
+//   - rear friction circle: drive force eats rear lateral grip => natural power oversteer
+//   - speed-sensitive max steering angle, steering-rate limiting, counter-steer assist
+//   - surfaces: road / kerb (bump, slight grip loss) / grass (grip, drag, ~60% top speed) /
+//     wall (barrier: pushed back, into-wall velocity removed, scrub, slides along)
+//   - height follows the track; pitch from the grade, ballistic airtime over sharp crests
+//   - effects: boostTicks (rocket thrust, higher top speed), slowTicks (power cut + drag),
+//     spinTicks (no control, one full controlled spin, sliding friction)
+//
+// DETERMINISM: only + - * /, Math.sqrt/abs/min/max/floor and the trig helpers of math.js;
+// fixed dt; no globals besides scratch objects that are fully rewritten before use;
+// quantizeKart() at the end of every stepKart and in collideKarts.
+//
+// Extra (non-ARCHITECTURE) kart fields written here, all plain numbers:
+//   vy      vertical velocity (m/s)            pitch   nose-up angle (rad), render hint
+//   roll    body roll (rad, + = lean right)    wallImpact  into-wall speed this tick (m/s), 0 if none
+//   latG / longG  lateral / longitudinal acceleration in g (hud/fx; also weight transfer)
+//   brake   0..1 applied rear brake (input.brake + steer-brake aid; brake-light / sfx)
+//   _ps / _gy / _spinLeft / _spinPrev / _spinDir  internal (keep them, replays need them)
+//
+// Inputs read: steer (analog, overrides left/right), left, right, throttle (default 1),
+// brake (optional 0..1, rear brake; bots may use it). Driver aids for one-touch steering:
+// holding full lock at speed lifts the throttle and trail-brakes the rear (=> slide + scrub).
 
-import { DT } from './constants.js';
-import { approach, clamp, cos, q, sin, wrapAngle } from './math.js';
-import { surfaceAt, KERB_WIDTH } from './track.js';
+import { DT, KART_COUNT } from './constants.js';
+import { approach, atan, atan2, clamp, cos, q, sin, TAU, wrapAngle } from './math.js';
+import { surfaceAt } from './track.js';
 
 /**
  * @typedef {Object} Kart
  * @property {number} id
  * @property {string} name
- * @property {number} x @property {number} z @property {number} y   position (m), y = ground height
+ * @property {number} x @property {number} z @property {number} y   position (m), y = ground height (+ air)
  * @property {number} heading   rad, forward = (cos h, sin h); increasing = turning right
  * @property {number} vx @property {number} vz   world velocity (m/s)
- * @property {number} speed     signed forward speed (m/s)
+ * @property {number} vy        vertical velocity (m/s)
+ * @property {number} speed     signed forward speed (m/s). External code may scale it
+ *                              (e.g. hitKart): stepKart rescales the velocity to match.
  * @property {number} yawRate   rad/s
  * @property {number} steer     current steering -1..1 (smoothed, for render wheel angle)
- * @property {number} slip      body slip angle (rad), >0 sliding outwards to the right
+ * @property {number} slip      body slip angle atan2(v,u) (rad), >0 = velocity points right of the nose
+ * @property {number} pitch     nose-up (rad), render hint
+ * @property {number} roll      body roll (rad), render hint
+ * @property {number} latG      lateral acceleration in g
+ * @property {number} longG     longitudinal acceleration in g
+ * @property {number} brake     0..1 rear brake applied this tick
  * @property {number} rpm       engine rpm (audio)
  * @property {number} throttle  0..1 (audio)
  * @property {boolean} onGround
+ * @property {number} wallImpact  >0 on a tick where the kart hit the barrier (m/s into wall)
  * @property {'road'|'kerb'|'grass'|'wall'} surface
  * @property {number} lap       0 on grid, 1..laps while racing
  * @property {number} s         lap distance along centerline (m)
@@ -60,13 +89,20 @@ export function createKart({ id, x, z, y, heading, isPlayer, name, botSkill, liv
     heading,
     vx: 0,
     vz: 0,
+    vy: 0,
     speed: 0,
     yawRate: 0,
     steer: 0,
     slip: 0,
-    rpm: 1800,
+    pitch: 0,
+    roll: 0,
+    latG: 0,
+    longG: 0,
+    rpm: IDLE_RPM,
+    brake: 0,
     throttle: 0,
     onGround: true,
+    wallImpact: 0,
     surface: 'road',
     lap: 0,
     s: 0,
@@ -89,16 +125,118 @@ export function createKart({ id, x, z, y, heading, isPlayer, name, botSkill, liv
     livery,
     input: null,
     gridSlot: 0,
+    // internal physics state
+    _ps: 0, // speed value written last tick (detects external edits of kart.speed)
+    _gy: y, // ground-follow height without kerb bump
+    _spinLeft: 0, // remaining spin rotation (rad, signed)
+    _spinPrev: 0, // spinTicks seen last tick
+    _spinDir: 1,
   };
 }
 
-// Placeholder tuning (physics builder: replace)
-const TOP_SPEED = 33; // m/s on road (~119 km/h)
-const ACCEL = 9; // m/s^2
-const GRASS_TOP = 14;
-const BOOST_TOP = 44;
-const STEER_RATE = 4.5; // 1/s steering input smoothing
-const MAX_TURN_RATE = 1.9; // rad/s at low/mid speed
+// ---------------------------------------------------------------------------
+// Tuning (SI units). A 125cc race kart + driver.
+// ---------------------------------------------------------------------------
+export const KART_PARAMS = {
+  mass: 165, // kg incl. driver
+  wheelbase: 1.05, // m
+  cgToFront: 0.6, // m  (static load ~43% front / 57% rear)
+  cgHeight: 0.3, // m
+  trackWidth: 1.2, // m
+  yawInertia: 38, // kg m^2
+  gravity: 9.81,
+  // engine / drivetrain
+  peakForce: 1150, // N at the rear contact patch at peak torque
+  rpmPerMs: 430, // rpm per m/s of rear wheel speed (fixed ratio, no gearbox)
+  limiterRpm: 14200, // rev limiter (~33 m/s)
+  clutchRpm: 5200, // centrifugal clutch engagement rpm
+  // resistance
+  dragCoef: 0.3, // 0.5 * rho * CdA
+  rollCoef: 0.018, // rolling resistance coefficient on road
+  // tyres
+  muFront: 1.9,
+  muRear: 1.9,
+  peakSlipFront: 0.12, // rad
+  peakSlipRear: 0.1, // rad
+  slideFalloff: 0.08, // fraction of grip lost far past the peak
+  loadSens: 0.12, // grip lost at full lateral load transfer
+  // steering
+  maxSteerLow: 0.42, // rad at standstill
+  steerSpeedRef: 13, // m/s: max angle halves at this speed
+  steerRateIn: 4.2, // 1/s full-lock per second (towards lock)
+  steerRateOut: 7.0, // 1/s (back to centre)
+  counterSteer: 0.25, // counter-steer assist gain (fraction of body slip)
+  counterSteerMax: 0.3, // rad
+  stabSoft: 0.3, // rad body slip before the arcade yaw stabiliser engages
+  stabGain: 1500, // N m per rad of slip beyond stabSoft
+  tractionShare: 0.75, // max fraction of rear grip usable for drive
+  lowSpeedBlend: 5, // m/s below which yaw blends towards the kinematic rate
+  yawDamp: 150, // N m per rad/s (tyre scrub / chassis damping)
+  autoLift: 0.8, // driver aid: throttle lift at full lock and high speed
+  steerBrake: 0.6, // driver aid: rear brake at full lock and high speed (0..1 of brakeForce)
+  brakeForce: 2600, // N max rear brake force
+  autoLiftFrom: 12, // m/s where auto-lift starts (full effect 12 m/s later)
+  // effects
+  boostForce: 1500, // N extra thrust while boostTicks > 0 ("to the moon")
+  boostLimiterRpm: 18500, // rev limiter while boosting (~43 m/s)
+  boostTopSpeed: 42, // m/s where the rocket thrust fades to zero
+  slowPower: 0.65, // drive force factor while slowTicks > 0
+  slowDrag: 20, // N per m/s extra drag while slowTicks > 0
+  spinTurns: 1, // full turns during a spin-out
+  spinDecel: 7.5, // m/s^2 sliding deceleration while spinning
+};
+
+const P = KART_PARAMS;
+const IDLE_RPM = 2200;
+const SUBSTEPS = 4;
+const AIR_LAUNCH = 1.1; // launch when the crest needs more than this many g downwards
+const U_MIN = 1.5; // m/s floor for slip-angle denominators
+
+/**
+ * Surface tables: grip factor, extra rolling-resistance coefficient, extra drag N per m/s
+ * (visc) and N per (m/s)^2 (quad: grass/dirt being ploughed, caps speed at ~60%).
+ */
+export const SURFACES = {
+  road: { grip: 1.0, roll: 0, visc: 0, quad: 0 },
+  kerb: { grip: 0.86, roll: 0.03, visc: 2.5, quad: 0 },
+  grass: { grip: 0.55, roll: 0.06, visc: 0, quad: 1.2 },
+  wall: { grip: 0.55, roll: 0.06, visc: 0, quad: 1.2 },
+};
+const SURF = SURFACES;
+
+/** Normalised engine torque curve (piecewise linear over rpm). */
+const TQ_RPM = [0, 3000, 6000, 9000, 11000, 12500, 13500, 14200, 15000, 20000];
+const TQ_VAL = [0.62, 0.66, 0.84, 0.97, 1.0, 0.93, 0.8, 0.62, 0.45, 0.3];
+export function torqueCurve(rpm) {
+  if (rpm <= TQ_RPM[0]) return TQ_VAL[0];
+  for (let i = 1; i < TQ_RPM.length; i++) {
+    if (rpm <= TQ_RPM[i]) {
+      const t = (rpm - TQ_RPM[i - 1]) / (TQ_RPM[i] - TQ_RPM[i - 1]);
+      return TQ_VAL[i - 1] + (TQ_VAL[i] - TQ_VAL[i - 1]) * t;
+    }
+  }
+  return TQ_VAL[TQ_VAL.length - 1];
+}
+
+/**
+ * Pacejka-lite normalised lateral force for slip ratio x = alpha / alphaPeak.
+ * Rises like x(2-|x|) to 1 at x = 1, then falls off by `falloff` until |x| = 4.
+ */
+export function tyreCurve(x, falloff) {
+  const a = x < 0 ? -x : x;
+  let f;
+  if (a <= 1) f = a * (2 - a);
+  else f = 1 - falloff * clamp((a - 1) / 3, 0, 1);
+  return x < 0 ? -f : f;
+}
+
+/** Max front wheel angle (rad) at forward speed u. */
+export function maxSteerAngle(u) {
+  const a = u < 0 ? -u : u;
+  return P.maxSteerLow / (1 + a / P.steerSpeedRef);
+}
+
+const _surf = {};
 
 /**
  * Advance one kart by dt. Mutates kart. Must not touch other karts or global state.
@@ -108,57 +246,381 @@ const MAX_TURN_RATE = 1.9; // rad/s at low/mid speed
  * @param {number} [dt=DT]
  */
 export function stepKart(kart, input, track, dt = DT) {
-  // --- steering input
-  let target = input.steer != null ? clamp(input.steer, -1, 1) : (input.right ? 1 : 0) - (input.left ? 1 : 0);
-  if (kart.spinTicks > 0) target = 0;
-  kart.steer = approach(kart.steer, target, STEER_RATE * dt);
-  const throttle = kart.spinTicks > 0 ? 0 : input.throttle ?? 1;
+  input = input || {};
+  const m = P.mass;
+  const g = P.gravity;
+  const L = P.wheelbase;
+  const a = P.cgToFront;
+  const b = L - a;
+
+  // --- external speed edits (e.g. items: speed *= 0.3) -> rescale world velocity
+  if (kart.speed !== kart._ps) {
+    const fx0 = cos(kart.heading);
+    const fz0 = sin(kart.heading);
+    const u0 = kart.vx * fx0 + kart.vz * fz0;
+    if (u0 > 0.05 || u0 < -0.05) {
+      const k = kart.speed / u0;
+      kart.vx *= k;
+      kart.vz *= k;
+    } else {
+      kart.vx = fx0 * kart.speed;
+      kart.vz = fz0 * kart.speed;
+    }
+  }
+
+  // --- spin-out bookkeeping
+  const spinning = kart.spinTicks > 0;
+  if (spinning) {
+    if (kart._spinPrev <= 0 || kart.spinTicks > kart._spinPrev) {
+      // new spin (or re-hit while spinning): add a full turn in the slide direction
+      const dir = kart.yawRate < -0.05 ? -1 : kart.yawRate > 0.05 ? 1 : kart.slip > 0 ? -1 : 1;
+      if (kart._spinPrev <= 0) kart._spinDir = dir;
+      kart._spinLeft += kart._spinDir * TAU * P.spinTurns;
+    }
+  } else {
+    kart._spinLeft = 0;
+  }
+  kart._spinPrev = kart.spinTicks;
+
+  // --- steering input (rate limited, speed sensitive rate)
+  let target =
+    input.steer != null ? clamp(input.steer, -1, 1) : (input.right ? 1 : 0) - (input.left ? 1 : 0);
+  if (spinning) target = 0;
+  const fwd0 = kart.vx * cos(kart.heading) + kart.vz * sin(kart.heading);
+  const spd0 = fwd0 < 0 ? -fwd0 : fwd0;
+  const towardLock = target * kart.steer >= 0 && (target < 0 ? -target : target) > (kart.steer < 0 ? -kart.steer : kart.steer);
+  const rate = (towardLock ? P.steerRateIn : P.steerRateOut) / (1 + spd0 / 45);
+  kart.steer = approach(kart.steer, target, rate * dt);
+
+  let throttle = spinning ? 0 : input.throttle != null ? clamp(input.throttle, 0, 1) : 1;
+  // auto-accelerate driver aid: lift a little when holding full lock at speed (like a real
+  // driver would), which also lets the slide scrub speed for hairpins
+  const st = kart.steer < 0 ? -kart.steer : kart.steer;
+  const aidK = st * st * st * clamp((spd0 - P.autoLiftFrom) / 12, 0, 1);
+  throttle *= 1 - P.autoLift * aidK;
   kart.throttle = throttle;
+  let brake = spinning ? 0 : input.brake != null ? clamp(input.brake, 0, 1) : 0;
+  brake += P.steerBrake * aidK;
+  if (brake > 1) brake = 1;
+  kart.brake = brake;
 
-  // --- longitudinal
-  const surf = kart.surface;
-  let top = surf === 'grass' ? GRASS_TOP : surf === 'kerb' ? TOP_SPEED * 0.9 : TOP_SPEED;
-  if (kart.boostTicks > 0) top = BOOST_TOP;
-  if (kart.slowTicks > 0) top *= 0.6;
-  top *= throttle;
-  if (kart.speed < top) kart.speed = Math.min(top, kart.speed + (kart.boostTicks > 0 ? ACCEL * 2.5 : ACCEL) * dt);
-  else kart.speed = Math.max(top, kart.speed - (surf === 'grass' ? 18 : 6) * dt);
+  const sf = SURF[kart.surface] || SURF.road;
+  const boosting = kart.boostTicks > 0;
+  const slowed = kart.slowTicks > 0;
+  const inAir = !kart.onGround;
+  const gripScale = inAir ? 0 : sf.grip;
 
-  // --- yaw (placeholder: kinematic with speed-dependent limit)
-  const speedFactor = clamp(kart.speed / 8, 0, 1) / (1 + kart.speed * 0.018);
-  kart.yawRate = kart.spinTicks > 0 ? 9 : kart.steer * MAX_TURN_RATE * speedFactor * 1.6;
-  kart.heading = wrapAngle(kart.heading + kart.yawRate * dt);
-  kart.slip = 0;
+  // --- integrate body dynamics in substeps
+  const h = dt / SUBSTEPS;
+  let heading = kart.heading;
+  let vx = kart.vx;
+  let vz = kart.vz;
+  let r = kart.yawRate;
+  let ax = kart.longG * P.gravity; // longitudinal accel (body), for weight transfer
+  let ay = kart.latG * P.gravity; // lateral accel (body)
+  let rpmWheel = 0;
+  let rearUse = 0;
+  const spinW = spinning ? kart._spinLeft / (kart.spinTicks * dt) : 0;
+  for (let it = 0; it < SUBSTEPS; it++) {
+    const ch = cos(heading);
+    const sh = sin(heading);
+    let u = vx * ch + vz * sh; // forward
+    let v = -vx * sh + vz * ch; // right
 
-  // --- integrate
-  const fx = cos(kart.heading);
-  const fz = sin(kart.heading);
-  kart.vx = fx * kart.speed;
-  kart.vz = fz * kart.speed;
-  kart.x += kart.vx * dt;
-  kart.z += kart.vz * dt;
+    if (spinning) {
+      // no tyre control: kinematic yaw through the remaining spin angle, sliding friction
+      r = spinW;
+      const rot = spinW * h;
+      kart._spinLeft -= rot;
+      heading += rot;
+      const sp = Math.sqrt(vx * vx + vz * vz);
+      if (sp > 1e-6 && !inAir) {
+        const ns = sp - P.spinDecel * h - ((sf.visc + sf.quad * sp) * sp * h) / m;
+        const k = ns > 0 ? ns / sp : 0;
+        vx *= k;
+        vz *= k;
+      }
+      ax = 0;
+      ay = 0;
+      rpmWheel = (u < 0 ? -u : u) * P.rpmPerMs;
+      continue;
+    }
+
+    // axle loads with longitudinal weight transfer (from previous substep accel)
+    let fzF = (m * g * b) / L - (m * ax * P.cgHeight) / L;
+    let fzR = (m * g * a) / L + (m * ax * P.cgHeight) / L;
+    if (fzF < 0.1 * m * g) fzF = 0.1 * m * g;
+    if (fzR < 0.1 * m * g) fzR = 0.1 * m * g;
+    // lateral load transfer -> load sensitivity (inner wheels unload, total grip drops)
+    let lt = ((ay < 0 ? -ay : ay) * 2 * P.cgHeight) / (P.trackWidth * g);
+    if (lt > 1) lt = 1;
+    const loadGrip = 1 - P.loadSens * lt * lt;
+    const maxF = P.muFront * fzF * gripScale * loadGrip;
+    const maxR = P.muRear * fzR * gripScale * loadGrip;
+
+    // steering angle: speed-sensitive lock + counter-steer assist towards the velocity
+    const au = u < 0 ? -u : u;
+    let delta = kart.steer * maxSteerAngle(u);
+    if (au > 3) {
+      const beta = atan2(v, au);
+      let cs = beta * P.counterSteer;
+      if (cs > P.counterSteerMax) cs = P.counterSteerMax;
+      else if (cs < -P.counterSteerMax) cs = -P.counterSteerMax;
+      delta += cs;
+    }
+    if (u < 0) delta = -delta;
+    const cd = cos(delta);
+    const sd = sin(delta);
+
+    // front slip (wheel frame)
+    const vfl = v + a * r;
+    const wLong = u * cd + vfl * sd;
+    const wLat = -u * sd + vfl * cd;
+    const wl = wLong < 0 ? -wLong : wLong;
+    const alphaF = atan2(wLat, wl > U_MIN ? wl : U_MIN);
+    const fyF = -maxF * tyreCurve(alphaF / P.peakSlipFront, P.slideFalloff);
+
+    // drive force (rear), rpm locked to wheel speed, centrifugal clutch at low speed
+    rpmWheel = au * P.rpmPerMs;
+    let engRpm = rpmWheel > P.clutchRpm ? rpmWheel : P.clutchRpm;
+    const limiter = boosting ? P.boostLimiterRpm : P.limiterRpm;
+    let drive = throttle * P.peakForce * torqueCurve(engRpm);
+    if (rpmWheel > limiter) drive = 0;
+    else if (rpmWheel > limiter - 400) drive *= (limiter - rpmWheel) / 400;
+    if (slowed) drive *= P.slowPower;
+    if (u < -0.5) drive *= 0.6; // rolling backwards: clutch slips
+    // rear friction circle
+    // rear friction circle (the clutch/tyre never spend more than tractionShare on drive)
+    if (drive > maxR * P.tractionShare) drive = maxR * P.tractionShare;
+    // rocket thrust fades out approaching the boost top speed
+    let thrust = 0;
+    if (boosting && u < P.boostTopSpeed) {
+      thrust = P.boostForce;
+      if (u > P.boostTopSpeed - 4) thrust *= (P.boostTopSpeed - u) / 4;
+    }
+    // rear-axle brake (karts brake the rear only): explicit input + steer-brake aid.
+    // Uses the rear friction circle, so braking into a corner unsettles the rear (slide).
+    let fx = drive;
+    if (brake > 0 && au > 0.3) {
+      let fb = brake * P.brakeForce;
+      if (fb > maxR * 0.95) fb = maxR * 0.95;
+      const maxFb = (au * m) / h; // never reverse within a substep
+      if (fb > maxFb) fb = maxFb;
+      fx -= u > 0 ? fb : -fb;
+    }
+
+    const vrl = v - b * r;
+    const ur = u < 0 ? -u : u;
+    const alphaR = atan2(vrl, ur > U_MIN ? ur : U_MIN);
+    const latCapR2 = maxR * maxR - fx * fx;
+    const latCapR = latCapR2 > 0 ? Math.sqrt(latCapR2) : 0;
+    const fyR = -latCapR * tyreCurve(alphaR / P.peakSlipRear, P.slideFalloff);
+    rearUse = maxR > 0 ? Math.sqrt(fx * fx + fyR * fyR) / maxR : 0;
+
+    // resistances: aero + rolling + surface viscosity (opposing velocity direction)
+    const sp = Math.sqrt(u * u + v * v);
+    let resist = P.dragCoef * sp * sp + (inAir ? 0 : (P.rollCoef + sf.roll) * m * g + (sf.visc + sf.quad * sp) * sp);
+    if (slowed) resist += P.slowDrag * sp;
+    let rx = 0;
+    let ry = 0;
+    if (sp > 1e-4) {
+      // never let resistance reverse the velocity within a substep
+      const maxRes = (sp * m) / h;
+      if (resist > maxRes) resist = maxRes;
+      rx = (-resist * u) / sp;
+      ry = (-resist * v) / sp;
+    }
+
+    // slope (gravity along the forward direction)
+    const grade = slopeAlong(track, kart.trackIndex, ch, sh);
+    const fGrav = inAir ? 0 : -m * g * grade;
+
+    // forces in body frame
+    const fxB = fx + thrust - fyF * sd + rx + fGrav;
+    const fyB = fyF * cd + fyR + ry;
+    ax = fxB / m;
+    ay = fyB / m;
+    let torque = a * fyF * cd - b * fyR - P.yawDamp * r;
+    // arcade stabiliser: past stabSoft of body slip, pull the nose back towards the velocity
+    if (au > 3) {
+      const beta = atan2(v, au);
+      if (beta > P.stabSoft) torque += P.stabGain * (beta - P.stabSoft) * (au < 12 ? au / 12 : 1);
+      else if (beta < -P.stabSoft) torque += P.stabGain * (beta + P.stabSoft) * (au < 12 ? au / 12 : 1);
+    }
+
+    // integrate (semi-implicit: velocity first, then heading/position)
+    u += (ax + v * r) * h;
+    v += (ay - u * r) * h;
+    r += (torque / P.yawInertia) * h;
+    if (inAir) r *= 0.995;
+    else if (au < P.lowSpeedBlend) {
+      // low speed: tyre forces are stiff vs. tiny velocities; blend towards the kinematic
+      // (no-slip) yaw rate and kill sideways creep so the kart never pirouettes in place
+      const kin = (u * sin(delta)) / (L * (cd > 0.2 ? cd : 0.2));
+      const wgt = 1 - au / P.lowSpeedBlend;
+      r += (kin - r) * wgt * 0.5;
+      v *= 1 - wgt * 0.5;
+    }
+    // very low speed: tyres hold the kart (prevents creeping / pirouettes at standstill)
+    if (sp < 0.6 && throttle === 0) {
+      u *= 0.9;
+      v *= 0.9;
+      r *= 0.8;
+    }
+    heading += r * h;
+    const ch2 = cos(heading);
+    const sh2 = sin(heading);
+    vx = u * ch2 - v * sh2;
+    vz = u * sh2 + v * ch2;
+    kart.x += vx * h;
+    kart.z += vz * h;
+  }
+  if (spinning) {
+    kart.x += vx * dt; // spin: positions integrated once per tick
+    kart.z += vz * dt;
+  }
+  heading = wrapAngle(heading);
 
   // --- surface / walls
-  const sf = surfaceAt(track, kart.x, kart.z, kart.trackIndex, _surf);
-  kart.trackIndex = sf.i;
-  if (sf.surface === 'wall') {
-    // push back inside the wall line and lose speed
-    const side = sf.lateral >= 0 ? 1 : -1;
-    const push = sf.edge + 0.05;
-    kart.x -= sf.nx * side * push;
-    kart.z -= sf.nz * side * push;
-    kart.speed *= 0.55;
-    kart.surface = 'grass';
+  kart.wallImpact = 0;
+  let s = surfaceAt(track, kart.x, kart.z, kart.trackIndex, _surf);
+  kart.trackIndex = s.i;
+  if (s.surface === 'wall') {
+    const side = s.lateral >= 0 ? 1 : -1;
+    const onx = s.nx * side; // outward normal (into the wall)
+    const onz = s.nz * side;
+    const push = s.edge + 0.02;
+    kart.x -= onx * push;
+    kart.z -= onz * push;
+    const vn = vx * onx + vz * onz;
+    if (vn > 0) {
+      // remove into-wall velocity (small bounce) and scrub tangential speed by friction
+      const tx = vx - vn * onx;
+      const tz = vz - vn * onz;
+      const ts = Math.sqrt(tx * tx + tz * tz);
+      let scrub = ts > 1e-6 ? (ts - 0.6 * vn - 0.04 * ts) / ts : 0;
+      if (scrub < 0) scrub = 0;
+      vx = tx * scrub - 0.2 * vn * onx;
+      vz = tz * scrub - 0.2 * vn * onz;
+      // slide along: yaw the nose towards the wall tangent
+      const fx = cos(heading);
+      const fz = sin(heading);
+      const tdx = fx - (fx * onx + fz * onz) * onx;
+      const tdz = fz - (fx * onx + fz * onz) * onz;
+      if (tdx * tdx + tdz * tdz > 1e-6) {
+        const want = atan2(tdz, tdx);
+        let d = wrapAngle(want - heading);
+        const k = clamp(vn / 12, 0.15, 0.6);
+        heading = wrapAngle(heading + d * k);
+      }
+      r *= 0.5;
+      kart.wallImpact = vn;
+    }
+    s = surfaceAt(track, kart.x, kart.z, kart.trackIndex, _surf);
+    kart.trackIndex = s.i;
+    kart.surface = s.surface === 'wall' ? 'grass' : s.surface;
   } else {
-    kart.surface = sf.surface;
+    kart.surface = s.surface;
   }
-  kart.y = sf.height;
-  kart.onGround = true;
-  kart.rpm = 1800 + Math.abs(kart.speed) * 380;
+
+  // --- height: follow the ground, ballistic over sharp crests. The launch test uses the
+  // smooth centerline profile (not the per-tick height delta, which jitters when the
+  // nearest sample switches): a ground-follower needs vertical accel = V^2 * y''(s); when
+  // that is below -g the ground falls away faster than gravity and the kart flies.
+  const ground = s.height;
+  const prevY = kart._gy;
+  const tdx = track.tx ? track.tx[s.i] : 1;
+  const tdz = track.tz ? track.tz[s.i] : 0;
+  const vAlong = vx * tdx + vz * tdz; // speed along the centerline direction
+  const prof = profileAt(track, s.i);
+  if (kart.onGround) {
+    const vertAcc = vAlong * vAlong * prof.curv;
+    if (vertAcc < -g * AIR_LAUNCH && vAlong > 8) {
+      kart.onGround = false;
+      kart.vy = vAlong * prof.grade;
+      kart._gy = prevY + kart.vy * dt - 0.5 * g * dt * dt;
+      if (kart._gy < ground) {
+        // the ground still holds us this tick
+        kart.onGround = true;
+        kart._gy = ground;
+      }
+    } else {
+      kart.vy = vAlong * prof.grade;
+      kart._gy = ground;
+    }
+  } else {
+    kart.vy -= g * dt;
+    let ny = prevY + kart.vy * dt;
+    if (ny <= ground) {
+      ny = ground;
+      kart.onGround = true;
+      kart.vy = vAlong * prof.grade;
+    }
+    kart._gy = ny;
+  }
+  if (kart._gy < ground) kart._gy = ground;
+  let bump = 0;
+  if (kart.surface === 'kerb' && kart.onGround) bump = (Math.floor(s.s * 1.25) & 1) * 0.035;
+  else if (kart.surface === 'grass' && kart.onGround) bump = (Math.floor(s.s * 3) & 1) * 0.008;
+  kart.y = kart._gy + bump;
+
+  // --- outputs
+  const ch = cos(heading);
+  const sh = sin(heading);
+  const u = vx * ch + vz * sh;
+  const v = -vx * sh + vz * ch;
+  kart.heading = heading;
+  kart.vx = vx;
+  kart.vz = vz;
+  kart.yawRate = r;
+  kart.speed = u;
+  const au = u < 0 ? -u : u;
+  kart.slip = au > 1 || (v > 1 || v < -1) ? atan2(v, au) : 0;
+  const grade = slopeAlong(track, kart.trackIndex, ch, sh);
+  const targetPitch = kart.onGround ? atan(grade) - ax * 0.004 : kart.pitch - 0.01;
+  kart.pitch = clamp(kart.pitch + (targetPitch - kart.pitch) * 0.35, -0.6, 0.6);
+  kart.latG = ay / g;
+  kart.longG = ax / g;
+  kart.roll = clamp(kart.roll + (ay * 0.0045 - kart.roll) * 0.3, -0.12, 0.12);
+
+  // engine rpm (audio): wheel-locked above clutch speed; flare when rear tyres slide / airborne
+  let rpmTarget = rpmWheel > P.clutchRpm ? rpmWheel : IDLE_RPM + (P.clutchRpm - IDLE_RPM) * throttle;
+  if (throttle > 0 && (rearUse > 0.98 || inAir)) rpmTarget += 900 * throttle;
+  const lim = boosting ? P.boostLimiterRpm : P.limiterRpm;
+  if (rpmTarget > lim + 300) rpmTarget = lim + 300;
+  kart.rpm = kart.rpm + (rpmTarget - kart.rpm) * 0.3;
+
   quantizeKart(kart);
+  kart._ps = kart.speed;
 }
-const _surf = {};
-void KERB_WIDTH;
+
+/** Smoothed centerline grade dy/ds and curvature d2y/ds2 at sample i (+-3 samples). */
+function profileAt(track, i) {
+  const o = _prof;
+  if (i < 0 || !track.py) {
+    o.grade = 0;
+    o.curv = 0;
+    return o;
+  }
+  const n = track.n;
+  const im = (i - 3 + n) % n;
+  const ip = (i + 3) % n;
+  const d = 3 * track.spacing;
+  o.grade = (track.py[ip] - track.py[im]) / (2 * d);
+  o.curv = (track.py[ip] - 2 * track.py[i] + track.py[im]) / (d * d);
+  return o;
+}
+const _prof = { grade: 0, curv: 0 };
+
+/** Track grade (rise/run) along the direction (dx, dz) at sample i. */
+function slopeAlong(track, i, dx, dz) {
+  if (i < 0 || !track.py) return 0;
+  const n = track.n;
+  const i0 = (i - 1 + n) % n;
+  const i1 = (i + 1) % n;
+  const gr = (track.py[i1] - track.py[i0]) / (2 * track.spacing);
+  return gr * (dx * track.tx[i] + dz * track.tz[i]);
+}
 
 /** Round persisted physics fields to 1e-6 so cross-engine drift can never accumulate. */
 export function quantizeKart(k) {
@@ -173,38 +635,108 @@ export function quantizeKart(k) {
   k.steer = q(k.steer);
   k.slip = q(k.slip);
   k.rpm = q(k.rpm);
+  if (k.vy !== undefined) {
+    k.vy = q(k.vy);
+    k.pitch = q(k.pitch);
+    k.roll = q(k.roll);
+    k.latG = q(k.latG);
+    k.longG = q(k.longG);
+    k.brake = q(k.brake);
+    k.wallImpact = q(k.wallImpact);
+    k._gy = q(k._gy);
+    k._spinLeft = q(k._spinLeft);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Kart vs kart
+// ---------------------------------------------------------------------------
+export const KART_COLLIDE_RADIUS = 0.9;
+const RESTITUTION = 0.3;
+const CONTACT_FRICTION = 0.25;
+
+/**
+ * Resolve one kart pair (circle colliders, equal mass). Mutates both karts.
+ * @returns {number} closing speed along the contact normal (m/s), 0 if no contact/separating
+ */
+export function collidePair(a, b) {
+  const R = KART_COLLIDE_RADIUS;
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const d2 = dx * dx + dz * dz;
+  if (d2 >= 4 * R * R) return 0;
+  // airborne karts pass over each other when clearly separated in height
+  const dy = (b.y || 0) - (a.y || 0);
+  if (dy > 0.6 || dy < -0.6) return 0;
+  let nx;
+  let nz;
+  let d;
+  if (d2 < 1e-12) {
+    // exactly overlapping: separate along a's right vector (deterministic)
+    nx = -sin(a.heading);
+    nz = cos(a.heading);
+    d = 0;
+  } else {
+    d = Math.sqrt(d2);
+    nx = dx / d;
+    nz = dz / d;
+  }
+  // positional correction, split evenly
+  const pen = 2 * R - d;
+  a.x -= nx * pen * 0.5;
+  a.z -= nz * pen * 0.5;
+  b.x += nx * pen * 0.5;
+  b.z += nz * pen * 0.5;
+  // relative velocity of b w.r.t. a
+  const rvx = b.vx - a.vx;
+  const rvz = b.vz - a.vz;
+  const vn = rvx * nx + rvz * nz;
+  let closing = 0;
+  if (vn < 0) {
+    closing = -vn;
+    // normal impulse per unit mass (equal masses => reduced mass m/2)
+    const jn = (-(1 + RESTITUTION) * vn) / 2;
+    // friction impulse along the tangent (Coulomb-limited)
+    const tx = -nz;
+    const tz = nx;
+    const vt = rvx * tx + rvz * tz;
+    let jt = -vt / 2;
+    const jtMax = CONTACT_FRICTION * jn;
+    if (jt > jtMax) jt = jtMax;
+    else if (jt < -jtMax) jt = -jtMax;
+    const ix = jn * nx + jt * tx;
+    const iz = jn * nz + jt * tz;
+    a.vx -= ix;
+    a.vz -= iz;
+    b.vx += ix;
+    b.vz += iz;
+    // yaw kick from off-centre (side) hits: torque = r x J, contact at R along the normal
+    // seen from each kart; tangential impulse spins them. Scaled for a ~1 m kart.
+    const kick = (jt * R * P.mass) / P.yawInertia;
+    a.yawRate = clamp(a.yawRate - kick * 0.35, -6, 6);
+    b.yawRate = clamp(b.yawRate - kick * 0.35, -6, 6);
+    // sideways shove also induces body slip, handled naturally by the tyre model
+  }
+  for (const k of [a, b]) {
+    k.speed = k.vx * cos(k.heading) + k.vz * sin(k.heading);
+    quantizeKart(k);
+    k._ps = k.speed;
+  }
+  return closing;
 }
 
 /**
- * Kart-kart collisions (circle vs circle, equal mass). Mutates karts, pushes 'collide'
- * events. TODO(physics): proper impulse with restitution + friction, spin on side hits.
+ * Kart-kart collisions for the whole field (fixed id order). Mutates karts, pushes
+ * 'collide' events {a, b, impulse} for closing contacts.
  * @param {import('./race.js').RaceState} state
  */
 export function collideKarts(state) {
   const ks = state.karts;
-  const R = 1.0;
-  for (let i = 0; i < ks.length; i++) {
-    for (let j = i + 1; j < ks.length; j++) {
-      const a = ks[i];
-      const b = ks[j];
-      const dx = b.x - a.x;
-      const dz = b.z - a.z;
-      const d2 = dx * dx + dz * dz;
-      if (d2 >= 4 * R * R || d2 === 0) continue;
-      const d = Math.sqrt(d2);
-      const nx = dx / d;
-      const nz = dz / d;
-      const pen = 2 * R - d;
-      a.x = q(a.x - nx * pen * 0.5);
-      a.z = q(a.z - nz * pen * 0.5);
-      b.x = q(b.x + nx * pen * 0.5);
-      b.z = q(b.z + nz * pen * 0.5);
-      const rel = (b.vx - a.vx) * nx + (b.vz - a.vz) * nz;
-      if (rel < 0) {
-        a.speed = q(a.speed * 0.97);
-        b.speed = q(b.speed * 0.97);
-        state.events.push({ type: 'collide', a: a.id, b: b.id, impulse: q(-rel) });
-      }
+  const n = ks.length < KART_COUNT * 4 ? ks.length : KART_COUNT * 4;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const imp = collidePair(ks[i], ks[j]);
+      if (imp > 0.3) state.events.push({ type: 'collide', a: ks[i].id, b: ks[j].id, impulse: q(imp) });
     }
   }
 }

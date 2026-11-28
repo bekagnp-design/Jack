@@ -1,34 +1,329 @@
-// Bot driver. Owned by the AI builder.
+// Bot driver. Deterministic: depends only on (state, kart). No state is mutated and no
+// RNG stream is consumed: per-tick "dice" are a hash of (seed, tick, kart id, salt), so the
+// bots never shift the item-roll RNG sequence.
 //
-// TODO(ai): smart deterministic bots: racing line (use track.curv to brake/lift before
-// corners: throttle < 1), overtaking (avoid karts ahead), item usage (fire rocket when a
-// target is ahead in range, drop oil/bomb when someone is close behind, turbo on straights,
-// shield when a rocket is incoming), rubber-banding kept subtle and deterministic,
-// per-bot personality from kart.botSkill. Use ONLY state + kart (never render data) and
-// state.rng (or a fork) for any randomness. Must return the same input for the same state.
-//
-// The placeholder below follows the centerline with a speed-dependent look-ahead.
+// Driving model:
+//   - racing line: per track (cached, pure function of the track) a lateral offset that
+//     moves to the inside of corners and to the outside before them, derived from smoothed
+//     curvature; each bot adds its own lane preference, faded out where the line matters.
+//   - steering: pure pursuit at a speed-dependent look-ahead point on the line, with a
+//     small yaw-rate damping term so it stays stable with realistic (sliding) physics.
+//   - speed: corner speed from curvature v = sqrt(aLat / |k|), braking envelope scanned
+//     ahead (v_target(d) = sqrt(v_c^2 + 2 * decel * d)); lift/brake when above it.
+//   - avoidance: karts ahead on a collision course and oil / bombs on the track shift the
+//     lateral target.
+//   - items: rocket when a target is ahead within 60 m, oil/bomb when someone is close
+//     behind, shield when a rocket is incoming, turbo on straights.
+//   - skill: botSkill (0..1) scales cornering grip, braking, line precision and reactions.
+//   - rubber-banding: mild (max +-4 % target speed) based on distance to the player.
 
-import { angleDiff, atan2, clamp } from './math.js';
-import { sampleAt } from './track.js';
+import { angleDiff, atan2, clamp, cos, sin } from './math.js';
+import { hashSeed } from './rng.js';
+import { sampleAt, wrapS } from './track.js';
+
+/** Driving tuning (read-only at runtime; tests/tools may inspect it). */
+export const AI_TUNE = {
+  aLat: 11, // m/s^2 cornering a skill-0 bot trusts the tyres with
+  aLatSkill: 2, // + per unit of skill
+  decel: 1.25, // scale on the modelled lift-off deceleration (drag + rolling + scrub)
+  decelSkill: 0.3,
+  lead: 0.25, // s of reaction: target = min profile over the next lead*speed metres
+  steerP: 3,
+  steerD: 0.25,
+  velSteer: 0, // 1 = steer the velocity vector instead of the nose (worse with kart.js)
+  throttleRate: 0.05, // max pedal change per tick
+  slideThrottle: 0.3, // keep some drive while sliding (stabilises the rear)
+};
+
+/** @type {WeakMap<object, {line: Float64Array, ck: Float64Array}>} */
+const CACHE = new WeakMap();
 
 /**
- * Compute a bot's input for this tick.
+ * Per-track AI data (pure function of the track, cached).
+ *  ck[i]   |curvature| smoothed over +-5 m (for corner speeds)
+ *  line[i] racing-line lateral offset in metres (>0 right)
+ */
+export function trackAI(track) {
+  let c = CACHE.get(track);
+  if (c) return c;
+  const n = track.n;
+  const sp = track.spacing || 1;
+  const box = (src, half) => {
+    const out = new Float64Array(n);
+    const h = Math.max(1, Math.round(half / sp));
+    let acc = 0;
+    for (let o = -h; o <= h; o++) acc += src[(o + n) % n];
+    const inv = 1 / (2 * h + 1);
+    for (let i = 0; i < n; i++) {
+      out[i] = acc * inv;
+      acc += src[(i + h + 1) % n] - src[(i - h + n) % n];
+    }
+    return out;
+  };
+  const cs = box(track.curv, 5);
+  const ck = new Float64Array(n);
+  for (let i = 0; i < n; i++) ck[i] = Math.abs(cs[i]);
+  const cw = box(box(track.curv, 9), 9);
+  const raw = new Float64Array(n);
+  const ahead = Math.round(18 / sp);
+  for (let i = 0; i < n; i++) {
+    const here = clamp(cw[i] * 34, -1, 1);
+    const next = clamp(cw[(i + ahead) % n] * 34, -1, 1);
+    const a = Math.abs(here);
+    // inside at the apex (-sign), outside on the approach (+sign of the coming bend)
+    const u = -here * a + next * 0.7 * (1 - a);
+    const W = Math.max(0, track.pw[i] - 1.3);
+    raw[i] = clamp(u, -1, 1) * W;
+  }
+  const line = box(box(box(raw, 6), 6), 6);
+  c = { line, ck, profiles: new Map() };
+  CACHE.set(track, c);
+  return c;
+}
+
+function idx(track, s) {
+  const n = track.n;
+  const i = Math.floor(wrapS(track, s) / (track.spacing || 1));
+  return i >= n ? n - 1 : i;
+}
+
+/** Deterministic dice in [0, 1) for (state, kart, salt); consumes no RNG. */
+function dice(state, kart, salt) {
+  let h = hashSeed(state.seed) ^ Math.imul(state.tick + 1, 0x9e3779b1) ^ Math.imul(kart.id + 1, 0x85ebca6b);
+  h ^= Math.imul(salt + 1, 0xc2b2ae35);
+  h = Math.imul(h ^ (h >>> 16), 0x7feb352d);
+  h = Math.imul(h ^ (h >>> 15), 0x846ca68b);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
+/**
+ * Speed profile (m/s per sample) for a cornering limit aLat and a lift-off deceleration
+ * model a(v) = decelScale * (DRAG * v^2 + ROLL) (no brakes: aero drag + rolling + scrub).
+ * Backward pass around the closed loop (twice, for the wrap). Cached per track + params.
+ */
+const DRAG_PER_MASS = 0.3 / 165;
+const ROLL_DECEL = 0.018 * 9.81;
+export function speedProfile(track, aLat, decelScale) {
+  const ai = trackAI(track);
+  const key = Math.round(aLat * 100) + ':' + Math.round(decelScale * 100);
+  let prof = ai.profiles.get(key);
+  if (prof) return prof;
+  const n = track.n;
+  const ds = track.spacing || 1;
+  const vc2 = new Float64Array(n);
+  for (let i = 0; i < n; i++) vc2[i] = ai.ck[i] > 1e-4 ? aLat / ai.ck[i] : 1e6;
+  const v2 = Float64Array.from(vc2);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let j = 2 * n - 1; j >= 0; j--) {
+      const i = j % n;
+      const nx = v2[(i + 1) % n];
+      const allowed = nx + 2 * ds * decelScale * (DRAG_PER_MASS * nx + ROLL_DECEL);
+      const lim = allowed < vc2[i] ? allowed : vc2[i];
+      v2[i] = lim;
+    }
+  }
+  prof = new Float64Array(n);
+  for (let i = 0; i < n; i++) prof[i] = v2[i] >= 1e6 ? 1e3 : Math.sqrt(v2[i]);
+  ai.profiles.set(key, prof);
+  return prof;
+}
+
+/** Corner-limited target speed at lap distance s (min over [s, s + lead]). */
+export function targetSpeed(track, s, aLat, decelScale, lead = 0) {
+  const prof = speedProfile(track, aLat, decelScale);
+  let best = prof[idx(track, s)];
+  for (let d = 2; d <= lead; d += 2) {
+    const v = prof[idx(track, s + d)];
+    if (v < best) best = v;
+  }
+  return best;
+}
+
+/**
+ * Compute a bot's input for this tick. Also used as the player's autopilot after the
+ * finish line. Pure w.r.t. state.
  * @param {import('./race.js').RaceState} state
  * @param {import('./kart.js').Kart} kart
  * @returns {import('./race.js').Input}
  */
 export function botInput(state, kart) {
   const track = state.track;
-  const look = 6 + Math.abs(kart.speed) * 0.55;
-  const c = sampleAt(track, kart.s + look);
-  // small per-bot lateral preference so they do not stack on one line
-  const lane = ((kart.id % 3) - 1) * 0.25 * c.w;
-  const tx = c.x + c.nx * lane;
-  const tz = c.z + c.nz * lane;
+  const ai = trackAI(track);
+  const skill = kart.isPlayer ? 0.8 : clamp(kart.botSkill, 0, 1);
+  const speed = kart.speed;
+  const absV = Math.abs(speed);
+  const L = track.length;
+
+  // ---- lateral target: racing line + personal lane + avoidance -------------------
+  const look = 5 + absV * 0.42;
+  const sLook = kart.s + look;
+  const iLook = idx(track, sLook);
+  const c = sampleAt(track, sLook);
+  const W = Math.max(0.5, c.w - 1.1);
+  const lineOff = ai.line[iLook];
+  const pref = (((kart.id * 5) % 7) / 6 - 0.5) * 0.55 * W; // -0.27W .. +0.27W
+  let lat = lineOff + pref * (1 - Math.min(1, Math.abs(lineOff) / W));
+  // line precision: lower skill drifts a little (slow deterministic wobble)
+  lat += (1 - skill) * 1.2 * sin(state.tick * 0.021 + kart.id * 1.7);
+
+  // no item: drift towards an active item box coming up (only gently, never off the line much)
+  if (kart.item == null && !kart.finished) {
+    let bestW = 0;
+    let bestLat = 0;
+    for (const b of state.boxes) {
+      if (b.activeAtTick > state.tick + 20) continue;
+      const tb = track.boxes[b.id];
+      if (!tb) continue;
+      let ds = track.dist[tb.i] - kart.s;
+      if (ds < -L / 2) ds += L;
+      else if (ds > L / 2) ds -= L;
+      if (ds < 3 || ds > 35) continue;
+      const bl = (b.x - track.px[tb.i]) * track.nx[tb.i] + (b.z - track.pz[tb.i]) * track.nz[tb.i];
+      const w = (0.2 + 0.4 * skill) * (1 - Math.abs(bl - lat) / 4);
+      if (w > bestW) {
+        bestW = w;
+        bestLat = bl;
+      }
+    }
+    if (bestW > 0) lat += (bestLat - lat) * Math.min(1, bestW);
+  }
+
+  const fx = cos(kart.heading);
+  const fz = sin(kart.heading);
+  let avoid = 0;
+  let blocked = 0;
+  for (const o of state.karts) {
+    if (o.id === kart.id) continue;
+    let ds = o.s - kart.s;
+    if (ds > L / 2) ds -= L;
+    else if (ds < -L / 2) ds += L;
+    if (ds <= 0.5 || ds > 16) continue;
+    const closing = speed - o.speed;
+    if (closing < -1 && ds > 4) continue; // pulling away from us
+    const dl = o.lateral - lat;
+    const gap = 2.3;
+    if (Math.abs(dl) >= gap) continue;
+    const w = 1 - ds / 16;
+    // pass on the side with more room
+    const roomLeft = o.lateral + c.w;
+    const roomRight = c.w - o.lateral;
+    const side = roomRight > roomLeft ? 1 : -1;
+    const want = o.lateral + side * gap;
+    avoid += (want - lat) * w;
+    if (ds < 5 && Math.abs(o.lateral - kart.lateral) < 1.6) blocked = Math.max(blocked, 1 - ds / 5);
+  }
+  for (const it of state.items) {
+    if (it.type === 'rocket' || it.armTicks > 20) continue;
+    // items: along-track distance from world position (relative to our heading)
+    const dx = it.x - kart.x;
+    const dz = it.z - kart.z;
+    const along = dx * fx + dz * fz;
+    if (along < 1 || along > 26) continue;
+    const side = -dx * fz + dz * fx; // >0 = right of our heading
+    const futureSide = side - (lat - kart.lateral) * 0.5;
+    const r = it.type === 'bomb' ? 5 : 2.6;
+    if (Math.abs(futureSide) > r) continue;
+    const w = (1 - along / 26) * (0.5 + 0.5 * skill);
+    avoid += (futureSide >= 0 ? -1 : 1) * (r - Math.abs(futureSide)) * w;
+  }
+  lat = clamp(lat + clamp(avoid, -4, 4), -c.w + 0.9, c.w - 0.9);
+
+  const tx = c.x + c.nx * lat;
+  const tz = c.z + c.nz * lat;
   const want = atan2(tz - kart.z, tx - kart.x);
-  const err = angleDiff(kart.heading, want);
-  const steer = clamp(err * 2.2, -1, 1);
-  const useItem = kart.item != null && kart.itemCooldown === 0 && (state.tick + kart.id * 17) % 240 === 0;
-  return { left: steer < -0.15, right: steer > 0.15, steer, throttle: 0.88 + 0.12 * kart.botSkill, useItem };
+  // steer the velocity vector, not the nose: a sliding kart aims where it is going
+  const vh = absV > 3 && AI_TUNE.velSteer ? atan2(kart.vz, kart.vx) : kart.heading;
+  const err = angleDiff(speed < 0 ? kart.heading : vh, want);
+  const dist = Math.sqrt((tx - kart.x) * (tx - kart.x) + (tz - kart.z) * (tz - kart.z)) || 1;
+  const desiredYaw = (2 * sin(err) * absV) / dist; // pure pursuit
+  let steer = err * AI_TUNE.steerP + (desiredYaw - kart.yawRate) * AI_TUNE.steerD;
+  if (Math.abs(err) > 1.2) steer = err > 0 ? 1 : -1;
+  steer = clamp(steer, -1, 1);
+
+  // ---- speed control ------------------------------------------------------------
+  const aLat = AI_TUNE.aLat + AI_TUNE.aLatSkill * skill;
+  const decel = AI_TUNE.decel + AI_TUNE.decelSkill * skill;
+  let vt = targetSpeed(track, kart.s, aLat, decel, absV * AI_TUNE.lead);
+  // sliding or far off the line: back off a bit
+  const slip = Math.abs(kart.slip || 0);
+  if (slip > 0.12) vt = Math.min(vt, absV * (1 - Math.min(0.15, (slip - 0.12) * 0.6)));
+  // rubber band (mild, deterministic): relative to the player while the player races
+  const player = state.karts[state.playerId ?? 0];
+  if (!kart.isPlayer && player && !player.finished && !kart.finished) {
+    const d = kart.progress - player.progress;
+    vt *= 1 - clamp(d / 150, -1, 1) * 0.04;
+  }
+  if (blocked > 0) vt = Math.min(vt, Math.max(4, absV - 2 * blocked));
+  let throttle;
+  let brake = 0;
+  if (absV < vt - 0.6) throttle = 1;
+  else {
+    const over = absV - vt + 0.6;
+    throttle = clamp(1 - over * 0.35, 0, 1);
+    if (over > 2) brake = clamp((over - 2) * 0.25, 0, 1);
+  }
+  // smooth pedal: sudden lifts mid-corner unload the rear (lift-off oversteer)
+  const prevT = kart.throttle == null ? 1 : kart.throttle;
+  const rateT = AI_TUNE.throttleRate;
+  if (throttle < prevT - rateT) throttle = prevT - rateT;
+  else if (throttle > prevT + rateT) throttle = prevT + rateT;
+  if (slip > 0.25) throttle = Math.max(throttle, AI_TUNE.slideThrottle);
+
+  // ---- items --------------------------------------------------------------------
+  const useItem = !kart.finished && kart.item != null && kart.itemCooldown === 0 && kart.spinTicks === 0
+    ? wantsItem(state, kart, skill, absV)
+    : false;
+
+  return { left: steer < -0.15, right: steer > 0.15, steer, throttle, brake, useItem };
+}
+
+function wantsItem(state, kart, skill, absV) {
+  const react = dice(state, kart, 1) < 0.04 + 0.12 * skill; // reaction: a few ticks of delay
+  const idle = dice(state, kart, 2) < 1 / 900; // ~15 s average: use it anyway
+  const ks = state.karts;
+  const rank = state.positions.indexOf(kart.id);
+  switch (kart.item) {
+    case 'rocket': {
+      if (rank <= 0) return idle && dice(state, kart, 3) < 0.3;
+      const t = ks[state.positions[rank - 1]];
+      const gap = t.progress - kart.progress;
+      return react && !t.finished && gap > 2 && gap < 60 && t.shieldTicks === 0;
+    }
+    case 'oil':
+    case 'bomb': {
+      for (const o of ks) {
+        if (o.id === kart.id || o.finished) continue;
+        const gap = kart.progress - o.progress;
+        if (gap > 3 && gap < (kart.item === 'bomb' ? 18 : 24)) return react;
+      }
+      return idle;
+    }
+    case 'shield': {
+      for (const it of state.items) {
+        if (it.type === 'rocket' && it.targetId === kart.id) {
+          const dx = it.x - kart.x;
+          const dz = it.z - kart.z;
+          if (dx * dx + dz * dz < 40 * 40) return react || dx * dx + dz * dz < 12 * 12;
+        }
+      }
+      return idle && dice(state, kart, 4) < 0.5;
+    }
+    case 'turbo': {
+      if (kart.spinTicks > 0 || kart.surface === 'grass') return false;
+      // straight ahead: corner-limited speed far above current speed over the boost distance
+      const vAhead = targetSpeed(
+        state.track,
+        kart.s,
+        AI_TUNE.aLat + AI_TUNE.aLatSkill * skill,
+        AI_TUNE.decel + AI_TUNE.decelSkill * skill,
+        90,
+      );
+      const n = ks.length;
+      const back = n > 1 ? (kart.place - 1) / (n - 1) : 0;
+      return react && vAhead > absV + 14 - 6 * back;
+    }
+    default:
+      return false;
+  }
 }
