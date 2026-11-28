@@ -58,7 +58,7 @@ export const FIXED_COLORS = {
   gold: '#ffc83d', goldDk: '#e09a1a', porcelain: '#f7fbff', water: '#6fd8ff', foam: '#ffffff',
   banana: '#ffe14d', bananaDk: '#f0bf2a', bananaTip: '#6b4423', glass: '#a8f0ff',
   flame: '#ff8c1a', duck: '#ffd21f', beak: '#ff8c1a', wire: '#d5def0', lamp: '#ffe9a8',
-  red: '#ff4d4d', blue: '#38b6ff', black: '#2a2238', pink: '#ff8fc0',
+  red: '#ff4d4d', blue: '#38b6ff', black: '#2a2238', pink: '#ff8fc0', heat: '#7a6cff',
 };
 const _fixed = new Map();
 const _tmpC = new THREE.Color();
@@ -221,6 +221,7 @@ function sweepXY(pts, radius, radial = 10, steps = 16) {
  * (x, y, z) => key. Decal parts keep their uv, are painted pure white and get a zero
  * outline normal (no ink hull around stickers). Source geometries are disposed.
  */
+const GLOSSY = new Set(['paint', 'paintDk', 'paintLt', 'trim', 'gold', 'banana', 'porcelain', 'duck']);
 export function mergeParts(parts, pal = {}, whiteUv = WHITE_UV) {
   let nv = 0;
   let ni = 0;
@@ -244,7 +245,9 @@ export function mergeParts(parts, pal = {}, whiteUv = WHITE_UV) {
     const ua = g.attributes.uv;
     const oa = p.decal ? null : ensureOutlineNormals(g);
     const fn = typeof p.k === 'function' ? p.k : null;
-    const fixedC = fn ? null : resolveColor(p.decal ? 'pure' : p.k, pal);
+    const va = p.k === 'vertex' ? g.attributes.color : null; // keep the part's own vertex colours
+    const fixedC = fn || va ? null : resolveColor(p.decal ? 'pure' : p.k, pal);
+    const gloss = !p.decal && GLOSSY.has(p.k);
     for (let i = 0; i < pa.count; i++) {
       const o = vo + i;
       const x = pa.getX(i);
@@ -256,10 +259,27 @@ export function mergeParts(parts, pal = {}, whiteUv = WHITE_UV) {
       nor[o * 3] = na.getX(i);
       nor[o * 3 + 1] = na.getY(i);
       nor[o * 3 + 2] = na.getZ(i);
-      const c = fn ? resolveColor(fn(x, y, z), pal) : fixedC;
-      col[o * 3] = c.r;
-      col[o * 3 + 1] = c.g;
-      col[o * 3 + 2] = c.b;
+      if (va) {
+        col[o * 3] = va.getX(i);
+        col[o * 3 + 1] = va.getY(i);
+        col[o * 3 + 2] = va.getZ(i);
+      } else {
+        const c = fn ? resolveColor(fn(x, y, z), pal) : fixedC;
+        col[o * 3] = c.r;
+        col[o * 3 + 1] = c.g;
+        col[o * 3 + 2] = c.b;
+        // toon paint highlight: a crisp light band on up-facing painted panels
+        if (gloss || (fn && GLOSSY.has(fn(x, y, z)))) {
+          const ny = na.getY(i);
+          const h = Math.max(0, Math.min(1, (ny - 0.8) / 0.08));
+          if (h > 0) {
+            const k = 0.3 * h;
+            col[o * 3] += (1 - col[o * 3]) * k;
+            col[o * 3 + 1] += (1 - col[o * 3 + 1]) * k;
+            col[o * 3 + 2] += (1 - col[o * 3 + 2]) * k;
+          }
+        }
+      }
       if (p.decal && ua) {
         uv[o * 2] = ua.getX(i);
         uv[o * 2 + 1] = ua.getY(i);
@@ -295,18 +315,19 @@ export function mergeParts(parts, pal = {}, whiteUv = WHITE_UV) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Livery atlas (512 x 256 canvas, one per kart)
+// Livery atlas (512 x 384 canvas, one per kart)
 //   logo (0,0,256,256) | number plate (256,0,128,128) | blob shadow (384,0,128,128)
-//   ticker strip (256,128,256,48) | brand strip (256,176,256,48) | white (256,224,256,32)
+//   brand strip (256,128,256,56) | white (256,184,256,72)
+//   ticker plate (0,256,512,128): big 4:1 plate, letters >= 60% of its height, ink stroke
 export const ATLAS = {
   W: 512,
-  H: 256,
+  H: 384,
   logo: [0, 0, 256, 256],
   num: [256, 0, 128, 128],
   shadow: [384, 0, 128, 128],
-  ticker: [256, 128, 256, 48],
-  brand: [256, 176, 256, 48],
-  white: [256, 224, 256, 32],
+  brand: [256, 128, 256, 56],
+  white: [256, 184, 256, 72],
+  ticker: [0, 256, 512, 128],
 };
 const WHITE_UV = [(ATLAS.white[0] + ATLAS.white[2] / 2) / ATLAS.W, 1 - (ATLAS.white[1] + ATLAS.white[3] / 2) / ATLAS.H];
 
@@ -680,7 +701,58 @@ const GLYPHS = {
   },
 };
 
-/** Per-livery sticker atlas (coin logo, number plate, ticker strip, brand, blob shadow). */
+/** Contrasting ink-or-white for text on a background colour. */
+function readableOn(hex) {
+  const c = new THREE.Color(hex);
+  const l = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  return l > 0.55 ? '#1b1030' : '#fffaf0';
+}
+
+/** Big ticker plate: plain text in our own chunky lettering, never a logo. */
+function drawTickerPlate(ctx, sc, [x, y, w, h]) {
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.fillStyle = '#1b1030';
+  rrect(ctx, x + 2, y + 2, w - 4, h - 4, 30);
+  ctx.fill();
+  ctx.fillStyle = sc.color;
+  rrect(ctx, x + 12, y + 12, w - 24, h - 24, 22);
+  ctx.fill();
+  // toon sheen band + darker lower lip
+  ctx.fillStyle = 'rgba(255,255,255,0.28)';
+  rrect(ctx, x + 22, y + 18, w - 44, 18, 9);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(27,16,48,0.18)';
+  rrect(ctx, x + 14, y + h - 30, w - 28, 16, 8);
+  ctx.fill();
+  // bolts
+  ctx.fillStyle = '#fffaf0';
+  for (const bx of [x + 30, x + w - 30]) {
+    ctx.beginPath();
+    ctx.arc(bx, y + h / 2, 7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const t = String(sc.ticker).slice(0, 7);
+  let px = 84; // >= 60 % of the 128 px plate
+  ctx.font = FONT(px);
+  const maxW = w - 96;
+  const mw = ctx.measureText(t).width;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.save();
+  ctx.translate(x + w / 2, y + h / 2 + 4);
+  if (mw > maxW) ctx.scale(maxW / mw, 1); // squeeze long tickers horizontally, keep the height
+  const fill = readableOn(sc.color) === '#1b1030' ? '#fffaf0' : '#fffaf0';
+  ctx.lineWidth = 16;
+  ctx.strokeStyle = '#1b1030';
+  ctx.strokeText(t, 0, 0);
+  ctx.fillStyle = fill;
+  ctx.fillText(t, 0, 0);
+  ctx.restore();
+  ctx.restore();
+}
+
+/** Per-livery sticker atlas (coin logo, number plate, ticker plate, brand, blob shadow). */
 export function paintLiveryAtlas({ color = '#e8304a', coin = '', number = 0 } = {}) {
   const cv = makeCanvas(ATLAS.W, ATLAS.H);
   if (!cv) return null;
@@ -707,7 +779,7 @@ export function paintLiveryAtlas({ color = '#e8304a', coin = '', number = 0 } = 
   rrect(ctx, nx + 17, ny + 17, nw - 34, nh - 34, 12);
   ctx.fill();
   const num = String(number ?? 0);
-  ctx.font = FONT(num.length > 2 ? 46 : 66);
+  ctx.font = FONT(num.length > 2 ? 52 : 76);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#1b1030';
@@ -720,23 +792,15 @@ export function paintLiveryAtlas({ color = '#e8304a', coin = '', number = 0 } = 
   g.addColorStop(1, 'rgba(27,16,48,0)');
   ctx.fillStyle = g;
   ctx.fillRect(sx, sy, sw, sh);
-  // ticker strip: ink board, coin-colour band, chunky ticker + mini coin
-  const [tx, ty, tw, th] = ATLAS.ticker;
-  ctx.fillStyle = '#1b1030';
-  rrect(ctx, tx + 2, ty + 2, tw - 4, th - 4, 14);
-  ctx.fill();
-  ctx.fillStyle = sc.color;
-  rrect(ctx, tx + 6, ty + th - 13, tw - 12, 7, 3);
-  ctx.fill();
-  ctx.font = FONT(sc.ticker.length > 6 ? 26 : 32);
-  ctx.fillStyle = '#fffaf0';
-  ctx.fillText(sc.ticker, tx + tw / 2 + 18, ty + th / 2 - 2);
-  drawCoinLogo(ctx, coin, tx + 28, ty + th / 2, 19);
+  // ticker plate: ink frame, coin-colour board with a toon sheen, huge outlined letters
+  drawTickerPlate(ctx, sc, ATLAS.ticker);
   // brand strip
   const [bx, by, bw, bh] = ATLAS.brand;
   ctx.font = FONT(30, 'italic');
   ctx.lineWidth = 8;
   ctx.strokeStyle = '#1b1030';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
   ctx.strokeText('BURN & EARN', bx + bw / 2, by + bh / 2);
   ctx.fillStyle = '#ffd21f';
   ctx.fillText('BURN & EARN', bx + bw / 2, by + bh / 2);
@@ -785,8 +849,33 @@ function sharedBase(P) {
 
 function exhaustPipe(P, from, r = 0.045) {
   const E = EXHAUST_POINT;
-  P.add(tube(from, [E.x + 0.06, E.y, E.z], r, 7), 'chrome');
-  P.add(xf(cyl(r * 1.35, r * 1.1, 0.08, 8, true), [E.x + 0.02, E.y, E.z], [0, 0, Math.PI / 2]), 'dark');
+  P.add(tube(from, [E.x + 0.1, E.y, E.z], r, 8), 'chrome');
+  // flared chrome tip (wide end backwards), dark mouth and a heat-blued lip ring
+  P.add(xf(cyl(r * 1.55, r * 1.1, 0.13, 12, true), [E.x + 0.05, E.y, E.z], [0, 0, Math.PI / 2]), 'chrome');
+  P.add(xf(new THREE.CircleGeometry(r * 1.45, 12), [E.x - 0.01, E.y, E.z], [0, -Math.PI / 2, 0]), 'ink');
+  P.add(xf(new THREE.TorusGeometry(r * 1.55, r * 0.28, 5, 12), [E.x - 0.012, E.y, E.z], [0, Math.PI / 2, 0]), 'heat');
+}
+
+function rearBumper(P, x, y = 0.2, half = 0.36) {
+  P.add(xf(capsuleAlong(0.065, half * 2, 'z', 2, 8), [x, y, 0]), 'rubber');
+  for (const s of [-1, 1]) P.add(xf(roundBox(0.12, 0.05, 0.05, 0.02, 1), [x + 0.08, y, 0.22 * s]), 'chrome');
+}
+
+/** Backing board + big sticker: every ticker/number plate sits on its own panel (never floats). */
+const FACE_N = { right: [0, 0, 1], left: [0, 0, -1], front: [1, 0, 0], back: [-1, 0, 0], up: [0, 1, 0] };
+function platePart(rect, w, h, pos, face, rx = 0, rz = 0) {
+  const t = 0.022;
+  let g;
+  if (face === 'right' || face === 'left') g = roundBox(w + 0.035, h + 0.035, t, 0.01, 1);
+  else if (face === 'up') g = roundBox(h + 0.035, t, w + 0.035, 0.01, 1);
+  else g = roundBox(t, h + 0.035, w + 0.035, 0.01, 1);
+  if (rx) g.rotateX(rx);
+  if (rz) g.rotateZ(rz);
+  const n = new THREE.Vector3(...FACE_N[face]);
+  if (rx) n.applyAxisAngle(new THREE.Vector3(1, 0, 0), rx);
+  if (rz) n.applyAxisAngle(new THREE.Vector3(0, 0, 1), rz);
+  g.translate(pos[0] - n.x * (t / 2 + 0.004), pos[1] - n.y * (t / 2 + 0.004), pos[2] - n.z * (t / 2 + 0.004));
+  return [{ g, k: 'ink' }, decalPart(rect, w, h, pos, face, rx, rz)];
 }
 
 function steeringColumn(P, st, len = 0.36) {
@@ -821,11 +910,13 @@ const BUILDERS = {
     const steer = { x: 0.12, y: 0.5, tilt: -0.75, r: 0.15 };
     steeringColumn(P, steer);
     const decals = [];
-    sideDecals(decals, 'logo', 0.18, 0.18, 0.04, 0.25, 0.666);
-    sideDecals(decals, 'ticker', 0.24, 0.05, -0.87, 0.6, 0.54);
-    decals.push(['num', 0.2, 0.2, [0.6, 0.34, 0], 'up', 0, -0.16], ['num', 0.18, 0.18, [-0.525, 0.427, 0], 'back', 0, 0.22]);
-    decals.push(['ticker', 0.5, 0.09, [-0.85, 0.69, 0], 'up']);
-    return { seat: [-0.24, 0.27], steer, decals };
+    sideDecals(decals, 'logo', 0.15, 0.15, -0.87, 0.6, 0.54);
+    decals.push(['num', 0.2, 0.2, [0.6, 0.34, 0], 'up', 0, -0.16]);
+    decals.push(['ticker', 0.84, 0.18, [-0.857, 0.68, 0], 'up', 0, 0.12]);
+    const plates = [];
+    sideDecals(plates, 'ticker', 0.46, 0.115, 0.04, 0.26, 0.676);
+    plates.push(['ticker', 0.56, 0.14, [-0.915, 0.47, 0], 'back']);
+    return { seat: [-0.24, 0.27], steer, decals, plates };
   },
 
   rocket(P) {
@@ -835,7 +926,7 @@ const BUILDERS = {
       [1.1, 0], [1.02, 0.1], [0.88, 0.2], [0.81, 0.24], [0.79, 0.245], [0.62, 0.28], [0.425, 0.305], [0.415, 0.306],
       [0.305, 0.31], [0.295, 0.31], [0.25, 0.32], [-0.4, 0.32], [-0.495, 0.315], [-0.505, 0.315], [-0.595, 0.31],
       [-0.605, 0.31], [-0.7, 0.29], [-0.8, 0.24], [-0.8, 0],
-    ], 12);
+    ], 24);
     body.translate(0, cy, 0);
     P.add(body, (x) => (x > 0.8 ? 'trim' : Math.abs(x - 0.36) < 0.06 || Math.abs(x + 0.55) < 0.05 ? 'pure' : 'paint'));
     for (const s of [-1, 1]) {
@@ -849,10 +940,11 @@ const BUILDERS = {
     const steer = { x: 0.16, y: 0.64, tilt: -0.85, r: 0.14 };
     steeringColumn(P, steer, 0.26);
     const decals = [];
-    sideDecals(decals, 'logo', 0.2, 0.2, 0.05, 0.4, 0.33, 0);
     sideDecals(decals, 'num', 0.16, 0.16, 0.62, 0.37, 0.29, 0);
-    decals.push(['ticker', 0.3, 0.07, [-0.805, 0.43, 0], 'back']);
-    return { seat: [-0.12, 0.43], steer, decals };
+    const plates = [];
+    sideDecals(plates, 'ticker', 0.48, 0.12, -0.14, 0.38, 0.338, 0);
+    plates.push(['ticker', 0.4, 0.1, [-0.83, 0.5, 0], 'back']);
+    return { seat: [-0.12, 0.43], steer, decals, plates };
   },
 
   bathtub(P) {
@@ -880,11 +972,14 @@ const BUILDERS = {
     exhaustPipe(P, [-0.7, 0.3, 0.3], 0.04);
     const steer = { x: 0.24, y: 0.74, tilt: -0.6, r: 0.14 };
     steeringColumn(P, steer, 0.22);
+    rearBumper(P, -0.84, 0.22, 0.34);
     const decals = [];
-    sideDecals(decals, 'logo', 0.22, 0.22, 0.12, 0.38, 0.437);
-    sideDecals(decals, 'num', 0.16, 0.16, -0.42, 0.38, 0.437);
-    decals.push(['ticker', 0.42, 0.08, [-0.757, 0.4, 0], 'back'], ['num', 0.16, 0.16, [0.757, 0.38, 0], 'front']);
-    return { seat: [-0.14, 0.4], steer, decals };
+    sideDecals(decals, 'logo', 0.2, 0.2, 0.46, 0.38, 0.437);
+    decals.push(['num', 0.16, 0.16, [0.757, 0.38, 0], 'front']);
+    const plates = [];
+    sideDecals(plates, 'ticker', 0.56, 0.14, -0.12, 0.39, 0.45);
+    plates.push(['ticker', 0.5, 0.125, [-0.775, 0.42, 0], 'back']);
+    return { seat: [-0.14, 0.4], steer, decals, plates };
   },
 
   banana(P) {
@@ -909,15 +1004,22 @@ const BUILDERS = {
     exhaustPipe(P, [-0.6, 0.34, 0.15], 0.04);
     const steer = { x: 0.24, y: 0.64, tilt: -0.8, r: 0.14 };
     steeringColumn(P, steer, 0.3);
+    // ticker flag on a little mast behind the seat (reads from the chase camera)
+    P.add(tube([-0.4, 0.42, 0.24], [-0.47, 1.06, 0.24], 0.018, 6), 'chrome');
+    P.add(xf(sphere(0.035, 8, 6), [-0.47, 1.08, 0.24]), 'gold');
+    rearBumper(P, -0.88, 0.2, 0.3);
     const decals = [];
-    sideDecals(decals, 'logo', 0.16, 0.16, 0, 0.29, 0.366);
-    decals.push(['num', 0.14, 0.14, [0.55, 0.565, 0], 'up', 0, 0.35], ['ticker', 0.24, 0.05, [-0.55, 0.565, 0], 'up', 0, -0.35]);
-    return { seat: [-0.06, 0.43], steer, decals };
+    sideDecals(decals, 'logo', 0.15, 0.15, 0.42, 0.3, 0.34);
+    decals.push(['num', 0.14, 0.14, [0.55, 0.565, 0], 'up', 0, 0.35]);
+    const plates = [];
+    sideDecals(plates, 'ticker', 0.4, 0.1, -0.08, 0.29, 0.372);
+    plates.push(['ticker', 0.46, 0.115, [-0.485, 0.94, 0.02], 'back']);
+    return { seat: [-0.06, 0.43], steer, decals, plates };
   },
 
   barrel(P) {
     const cy = 0.36;
-    const barrel = latheX([[0.72, 0], [0.72, 0.27], [0.5, 0.31], [0, 0.335], [-0.5, 0.31], [-0.72, 0.27], [-0.72, 0]], 14);
+    const barrel = latheX([[0.72, 0], [0.72, 0.27], [0.5, 0.31], [0, 0.335], [-0.5, 0.31], [-0.72, 0.27], [-0.72, 0]], 28);
     barrel.translate(0, cy, 0);
     P.add(barrel, (x, y, z) => {
       if (Math.abs(x) > 0.715) return 'woodDk';
@@ -933,9 +1035,11 @@ const BUILDERS = {
     const steer = { x: 0.2, y: 0.74, tilt: -0.7, r: 0.14 };
     steeringColumn(P, steer, 0.22);
     const decals = [];
-    sideDecals(decals, 'logo', 0.2, 0.2, 0.06, 0.36, 0.34);
-    decals.push(['num', 0.2, 0.2, [0.725, 0.36, 0], 'front'], ['ticker', 0.42, 0.08, [-0.725, 0.36, 0], 'back']);
-    return { seat: [-0.16, 0.46], steer, decals };
+    decals.push(['num', 0.2, 0.2, [0.725, 0.36, 0], 'front']);
+    const plates = [];
+    sideDecals(plates, 'ticker', 0.48, 0.12, 0.0, 0.37, 0.348);
+    plates.push(['ticker', 0.42, 0.105, [-0.745, 0.37, 0], 'back']);
+    return { seat: [-0.16, 0.46], steer, decals, plates };
   },
 
   cart(P) {
@@ -971,9 +1075,11 @@ const BUILDERS = {
     const steer = { x: 0.2, y: 0.56, tilt: -0.9, r: 0.14 };
     steeringColumn(P, steer, 0.34);
     const decals = [];
-    sideDecals(decals, 'logo', 0.19, 0.19, 0.06, 0.48, 0.402, slope);
-    decals.push(['ticker', 0.36, 0.07, [0.73, 0.465, 0], 'front', 0, -0.29], ['num', 0.18, 0.18, [-0.65, 0.49, 0], 'back', 0, 0.3]);
-    return { seat: [-0.28, 0.3], steer, decals };
+    decals.push(['num', 0.15, 0.15, [0.73, 0.465, 0], 'front', 0, -0.29]);
+    const plates = [];
+    sideDecals(plates, 'ticker', 0.46, 0.115, 0.06, 0.48, 0.41, slope);
+    plates.push(['ticker', 0.52, 0.13, [-0.65, 0.49, 0], 'back', 0, 0.3]);
+    return { seat: [-0.28, 0.3], steer, decals, plates };
   },
 
   sofa(P) {
@@ -994,11 +1100,13 @@ const BUILDERS = {
     exhaustPipe(P, [-0.6, 0.25, 0.3], 0.04);
     const steer = { x: 0.26, y: 0.66, tilt: -0.75, r: 0.14 };
     steeringColumn(P, steer, 0.3);
+    rearBumper(P, -0.78, 0.22, 0.3);
     const decals = [];
-    sideDecals(decals, 'logo', 0.18, 0.18, 0.08, 0.46, 0.462);
-    sideDecals(decals, 'num', 0.12, 0.12, -0.32, 0.46, 0.462);
-    decals.push(['num', 0.2, 0.2, [-0.665, 0.534, 0], 'back', 0, 0.12], ['ticker', 0.5, 0.09, [-0.556, 0.775, 0], 'up', 0, 0.12]);
-    return { seat: [-0.12, 0.44], steer, decals };
+    decals.push(['ticker', 0.6, 0.15, [-0.556, 0.775, 0], 'up', 0, 0.12]);
+    const plates = [];
+    sideDecals(plates, 'ticker', 0.5, 0.125, 0.0, 0.46, 0.468);
+    plates.push(['ticker', 0.6, 0.15, [-0.675, 0.5, 0], 'back', 0, 0.12]);
+    return { seat: [-0.12, 0.44], steer, decals, plates };
   },
 
   chair(P) {
@@ -1034,10 +1142,12 @@ const BUILDERS = {
     const steer = { x: 0.24, y: 0.62, tilt: -0.95, r: 0.14 };
     steeringColumn(P, steer, 0.5);
     const decals = [];
-    sideDecals(decals, 'logo', 0.13, 0.13, 0.3, 0.18, 0.394);
-    sideDecals(decals, 'ticker', 0.34, 0.065, -0.14, 0.18, 0.394);
-    decals.push(['num', 0.22, 0.22, [-0.515, 0.812, 0], 'back', 0, 0.14], ['num', 0.16, 0.16, [0.68, 0.225, 0], 'up']);
-    return { seat: [-0.1, 0.5], steer, decals };
+    sideDecals(decals, 'logo', 0.12, 0.12, 0.34, 0.18, 0.394);
+    decals.push(['num', 0.16, 0.16, [-0.505, 0.7, 0], 'back', 0, 0.14], ['num', 0.16, 0.16, [0.68, 0.225, 0], 'up']);
+    const plates = [];
+    sideDecals(plates, 'ticker', 0.44, 0.11, -0.12, 0.185, 0.403);
+    plates.push(['ticker', 0.48, 0.12, [-0.53, 0.92, 0], 'back', 0, 0.14]);
+    return { seat: [-0.1, 0.5], steer, decals, plates };
   },
 };
 
@@ -1063,7 +1173,10 @@ export function makeKartBody(bodyId = DEFAULT_BODY, o = {}) {
   if (extraParts) for (const p of extraParts(layout) || []) parts.push(p);
 
   const atlas = stickers ? paintLiveryAtlas({ color, coin, number }) : null;
-  if (atlas) for (const d of layout.decals) parts.push(decalPart(...d));
+  if (atlas) {
+    for (const d of layout.decals) parts.push(decalPart(...d));
+    for (const d of layout.plates || []) parts.push(...platePart(...d));
+  }
   const pal = liveryPalette({ color, coin });
   const geo = mergeParts(parts, pal);
   // fake AO: soft darkening low down and under overhangs (keeps colours saturated)
@@ -1098,7 +1211,7 @@ export function makeKartBody(bodyId = DEFAULT_BODY, o = {}) {
   const seat = mk('seat', layout.seat[0], layout.seat[1], 0);
   const steeringWheel = mk('steeringWheel', layout.steer.x, layout.steer.y, 0);
   steeringWheel.rotation.z = layout.steer.tilt;
-  const findDecal = (face) => layout.decals.find((d) => d[4] === face);
+  const findDecal = (face) => [...(layout.plates || []), ...layout.decals].find((d) => d[4] === face);
   const anchorAt = (name, face, fallback) => {
     const d = findDecal(face);
     return mk(name, ...(d ? d[3] : fallback));

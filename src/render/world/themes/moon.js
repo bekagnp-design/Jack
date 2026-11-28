@@ -23,7 +23,7 @@ import { buildGantry, buildPaddock } from '../gantry.js';
 import { worldTime, worldHype } from '../toonfx.js';
 import { createFireworks } from '../fireworks.js';
 import { buildMoonSky } from './moon/sky.js';
-import { moonCraters, buildMoonHeightfield, buildMoonTerrainMesh, regolithTexture, buildCraterDecals, buildTyreTracks } from './moon/terrain.js';
+import { moonCraters, buildMoonHeightfield, buildMoonTerrainMesh, regolithTexture, buildCraterDecals, buildTyreTracks, decalGroundFn } from './moon/terrain.js';
 import { buildMoonRoad, buildMoonBarriers } from './moon/road.js';
 import { planMoonSite, buildMoonProps, buildMoonRocks, buildLaunches } from './moon/props.js';
 import { createLights, createPuffs, createDust } from './moon/fx.js';
@@ -33,7 +33,7 @@ export const THEME_ID = 'moon';
 const OUTLINE = { low: 0, medium: 0.06, high: 0.07 };
 const DUST = { low: 160, medium: 320, high: 520 };
 const PUFFS = { low: 220, medium: 420, high: 640 };
-const DECALS = { low: 110, medium: 220, high: 320 };
+const DECALS = { low: 140, medium: 280, high: 380 };
 const DUST_COLORS = ['#e4dff5', '#d6d0ea', '#f1ecff'];
 
 export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } = {}) {
@@ -55,10 +55,11 @@ export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } 
   const regolithMap = regolithTexture(anisotropy);
   const terrain = buildMoonTerrainMesh(track, hf, { map: regolithMap, sunDir });
   root.add(terrain);
-  const decalMesh = buildCraterDecals(decals, heightAt, { count: DECALS[quality] ?? DECALS.medium });
+  const groundAt = decalGroundFn(track, heightAt); // terrain or the verge strip on top of it
+  const decalMesh = buildCraterDecals(decals, groundAt, { count: DECALS[quality] ?? DECALS.medium });
   root.add(decalMesh);
   // rover tyre tracks wandering over the regolith next to the circuit
-  root.add(buildTyreTracks(track, heightAt, { count: quality === 'low' ? 14 : quality === 'medium' ? 26 : 36, flats: site.flats }));
+  root.add(buildTyreTracks(track, groundAt, { count: quality === 'low' ? 14 : quality === 'medium' ? 26 : 36, flats: site.flats }));
 
   const curvS = smoothCurvature(track);
   const limits = outerLimits(track, curvS, (i) => track.pw[i] + KERB_WIDTH + track.pr[i] + 2.5);

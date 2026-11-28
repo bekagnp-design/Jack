@@ -81,7 +81,7 @@ const WHITE = '#fffaf0';
 const PURE = '#ffffff';
 
 const FULL_SEG = 0.8;
-const LITE_SEG = 0.5;
+const LITE_SEG = 0.45;
 let SEG = 1; // detail factor of the build in progress (builds are synchronous)
 const sg = (n, min = 5) => Math.max(min, Math.round(n * SEG));
 
@@ -332,7 +332,7 @@ const tris = (g) => (g ? (g.index ? g.index.count : g.getAttribute('position').c
 // ---------------------------------------------------------------------------------------
 // Per-hero look (data). fam picks the head/body family; everything else tunes it.
 const LOOKS = {
-  doge: { fam: 'dog', mask: 'shiba', cheek: 0.2, ears: 'pointy', earH: 0.62, brows: 'dots', browCol: '#fff1d6', look: [0.02, -0.4], lid: 0.32, iris: '#9a5a26', mouth: 'dog', mouthOpen: 0.75, tail: 'curl', collar: '#ff6b3d', tag: 'coin', feet: 'paw' },
+  doge: { fam: 'dog', tilt: 0.2, mask: 'shiba', cheek: 0.2, ears: 'pointy', earH: 0.62, brows: 'dots', browCol: '#fff1d6', look: [0.02, -0.4], lid: 0.32, iris: '#9a5a26', mouth: 'dog', mouthOpen: 0.75, tail: 'curl', collar: '#ff6b3d', tag: 'coin', feet: 'paw' },
   shib: { fam: 'dog', mask: 'shiba', cheek: 0.15, tufts: true, ears: 'pointy', earH: 0.74, skull: [0.98, 0.9, 1.0], brows: 'bold', browCol: '#7a2a10', iris: '#9a4a20', mouth: 'dog', mouthOpen: 0.45, acc: ['headband'], tail: 'curl', belt: '#e23b3b', feet: 'paw' },
   pepe: { fam: 'frog', mouth: 'lips', lid: 0.36, iris: '#8a5a2a', blush: '#ff9bb5', acc: ['bowtie'], feet: 'frog', belly: true },
   bonk: { fam: 'dog', mask: 'muzzle', ears: 'pointy', earH: 0.5, skull: [1.04, 0.9, 1.1], brows: 'bold', browCol: '#8a4a18', iris: '#9a5a2a', mouth: 'dog', mouthOpen: 1, tongueOut: true, acc: ['bat', 'bandage'], tail: 'stub', feet: 'paw', size: 1.02 },
@@ -350,7 +350,7 @@ const LOOKS = {
   pengu: { fam: 'penguin', iris: '#1b1030', blush: '#ff9bb5', mouth: 'beak', acc: ['scarf'], feet: 'flipper', tail: 'none' },
   goat: { fam: 'goat', iris: '#e8b53a', goatPupil: true, mouth: 'goat', acc: ['crown', 'goatee', 'horns', 'cape'], tail: 'stub', feet: 'hoof' },
   not: { fam: 'coin', iris: '#1b1030', mouth: 'coin', arm: 0.5, feet: 'sneaker', sneaker: '#3a8bff' },
-  dogs: { fam: 'dog', mask: 'none', ears: 'floppy', skull: [0.95, 0.88, 0.98], snout: [1.3, 1.0, 0.86], patch: true, brows: 'ink', browCol: '#1b1b1f', iris: '#1b1b1f', mouth: 'dog', mouthOpen: 0.5, outlineMul: 1.5, ink: true, tail: 'stub', collar: '#38b6ff', feet: 'paw' },
+  dogs: { fam: 'dog', mask: 'none', cream: '#f4f2f8', tilt: -0.1, ears: 'floppy', skull: [0.95, 0.88, 0.98], snout: [1.3, 1.0, 0.86], patch: true, brows: 'ink', browCol: '#1b1b1f', iris: '#1b1b1f', mouth: 'dog', mouthOpen: 0.5, outlineMul: 1.5, ink: true, tail: 'stub', collar: '#38b6ff', feet: 'paw' },
   fart: { fam: 'cloud', iris: '#6a3dff', mouth: 'cloud', arm: 1.2, tail: 'puffs', feet: 'none' },
 };
 
@@ -445,7 +445,7 @@ const FAMILY_HEAD = {
       ctx.top = Math.max(ctx.top, C[1] + 1.15 * R);
     }
     if (L.patch) { // DOGS: ink eye patch (right eye)
-      B.face(dome(f.e * 1.4, 16, 2), col.second, shiftAnchor(f.eyes[1], 0.05, 0.06), { out: -0.01 * R, s: [0.14, 1.12, 0.92], r: [0.5, 0, 0] });
+      B.face(dome(f.e * 1.3, 16, 2), col.second, shiftAnchor(f.eyes[1], 0.08, 0.1), { out: -0.01 * R, s: [0.14, 1.15, 0.85], r: [0.6, 0, 0] });
       f.lidR = col.second;
     }
     if (L.ink) { // sketchy pen strokes on the cheeks and forehead
@@ -596,8 +596,8 @@ const FAMILY_HEAD = {
       B.add(ball(8, 6), '#e08aa6', { p: [ep[0] + 0.07 * R, ep[1] - 0.01 * R, ep[2]], s: [0.04 * R, 0.1 * R, 0.08 * R], r: [s * 0.4, 0, 0], decal: true });
     }
     // wet glossy shine (sharp white highlights)
-    for (const [p, s] of [[[C[0] + 0.2 * R, C[1] + 0.72 * R, -0.25 * R], [0.05, 0.16, 0.1]], [[C[0] + 0.33 * R, C[1] + 0.66 * R, -0.42 * R], [0.03, 0.05, 0.04]], [[M[0] + 0.3 * R, M[1] + 0.38 * R, -0.45 * R], [0.04, 0.09, 0.16]]]) {
-      B.add(ball(10, 6), PURE, { p, s: [s[0] * R, s[1] * R, s[2] * R], r: [0.5, 0, -0.6], decal: true });
+    for (const z of [-1, 1]) for (const [p, s] of [[[C[0] + 0.05 * R, C[1] + 0.86 * R, z * 0.3 * R], [0.06, 0.05, 0.16]], [[C[0] + 0.42 * R, C[1] + 0.58 * R, z * 0.55 * R], [0.06, 0.05, 0.07]], [[M[0] + 0.25 * R, M[1] + 0.47 * R, z * 0.5 * R], [0.06, 0.06, 0.18]]]) {
+      B.add(ball(10, 6), PURE, { p, s: [s[0] * R, s[1] * R, s[2] * R], r: [z * 0.5, 0, -0.4], decal: true });
     }
     f.eyes = [-1, 1].map((s) => anchor(C, hr, s * 0.42, 0.38));
     f.e = 0.27 * R;
@@ -678,7 +678,7 @@ const FAMILY_HEAD = {
     }, { p: Cc });
     // blue inset ring on the face + sheen
     B.add(new THREE.TorusGeometry(0.74 * Rc, 0.025 * Rc, 6, sg(36, 12)), col.accent, { p: [Cc[0] + th / 2 + 0.004, Cc[1], 0], r: [0, PI / 2, 0], decal: true });
-    B.add(ball(10, 6), PURE, { p: [Cc[0] + th / 2 + 0.002, Cc[1] + 0.52 * Rc, -0.42 * Rc], s: [0.01, 0.07 * Rc, 0.2 * Rc], r: [0.7, 0, 0], decal: true });
+    B.add(ball(10, 6), PURE, { p: [Cc[0] + th / 2 + 0.002, Cc[1] + 0.6 * Rc, 0.36 * Rc], s: [0.01, 0.05 * Rc, 0.2 * Rc], r: [-0.75, 0, 0], decal: true });
     const fa = { c: [Cc[0] + th / 2 - 0.03 * Rc, Cc[1], 0], r: [0.03 * Rc, Rc, Rc] };
     f.eyes = [-1, 1].map((s) => anchor(fa.c, fa.r, s * 0.3, 0.2));
     f.mouthAt = anchor(fa.c, fa.r, 0, -0.32);
@@ -768,7 +768,7 @@ const HEAD_ACC = {
     B.add(new THREE.SphereGeometry(1, sg(24, 12), sg(8, 5), 0, 2 * PI, 0, PI * 0.5), (x, y, z) => (Math.abs(z) < 0.07 && x > 0 ? steelDk : mix(steel, shade(steel, 1.2), sm(0.3, 1, y))), { p: hc, s: hs });
     // gold rim band with rivets
     B.add(ellRing(hs[0], hs[2], 0.075 * R, 0, 32, 6), '#d9a23a', { p: [hc[0], hc[1] + 0.02 * R, 0] });
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < (SEG < 0.6 ? 0 : 8); i++) {
       const a = (i / 8) * 2 * PI + 0.2;
       B.add(ball(5, 3), '#fff0b0', { p: [hc[0] + Math.cos(a) * hs[0] * 1.03, hc[1] + 0.02 * R, Math.sin(a) * hs[2] * 1.03], s: [0.035 * R, 0.035 * R, 0.035 * R] });
     }
@@ -1114,7 +1114,8 @@ function buildBody(hero, L, sz) {
   let neckY = 0.4 * sz + lift;
   const main = col.main;
   const torsoCol = L.top === 'hoodie' ? L.hoodie : L.top === 'tank' ? col.accent : main;
-  const mittCol = fam === 'dog' || fam === 'cat' || fam === 'squirrel' ? col.second : fam === 'coin' ? WHITE : fam === 'penguin' ? main : fam === 'goat' ? main : shade(main, 1.08);
+  const creamC = L.cream || col.second;
+  const mittCol = fam === 'dog' || fam === 'cat' || fam === 'squirrel' ? creamC : fam === 'coin' ? WHITE : fam === 'penguin' ? main : fam === 'goat' ? main : shade(main, 1.08);
   const arm = { sleeve: torsoCol, mitt: mittCol, thick: L.arm || 1, cuff: null };
   if (L.top === 'tank') arm.sleeve = main;
   if (L.top === 'hoodie') arm.cuff = shade(L.hoodie, 0.82);
@@ -1191,8 +1192,8 @@ function buildBody(hero, L, sz) {
     } else if (feet === 'boot') {
       B.add(rbox(0.17 * sz, 0.1 * sz, 0.11 * sz, 0.35), (x, y) => (y > 0.03 * sz ? '#e8dcc8' : '#7a4a2a'), { p: fp });
     } else if (feet === 'paw') {
-      ell(col.second, fp, [0.085 * sz, 0.045 * sz, 0.062 * sz], [10, 7]);
-      for (const dz of [-1, 1]) B.add(capsule(0.004, 0.03 * sz, 4, 1), shade(col.second, 0.7), { p: [fp[0] + 0.075 * sz, fp[1] + 0.01 * sz, fp[2] + dz * 0.017 * sz], r: [0, 0, PI / 2 - 0.4], decal: true });
+      ell(creamC, fp, [0.085 * sz, 0.045 * sz, 0.062 * sz], [10, 7]);
+      for (const dz of [-1, 1]) B.add(capsule(0.004, 0.03 * sz, 4, 1), L.ink ? INK : shade(creamC, 0.7), { p: [fp[0] + 0.075 * sz, fp[1] + 0.01 * sz, fp[2] + dz * 0.017 * sz], r: [0, 0, PI / 2 - 0.4], decal: true });
     }
   }
   // tails
@@ -1594,7 +1595,7 @@ export function makeCharacter(id = DEFAULT_CHARACTER, { outline = true, thicknes
       headRollV += ((lean * 0.08 - headRoll) * 120 - headRollV * 9) * hs;
       headRoll += headRollV * hs;
     }
-    headPivot.rotation.set(headRoll, -lean * 0.25, cheer * 0.25);
+    headPivot.rotation.set(headRoll + (L.tilt || 0) * (1 - cheer), -lean * 0.25, cheer * 0.25);
     if (expression === 'dizzy') {
       headPivot.rotation.x += Math.sin(t * 9) * 0.14;
       headPivot.rotation.z += Math.cos(t * 7) * 0.08;
@@ -1669,13 +1670,22 @@ export function makeHeroLite(id, { wheel = DEFAULT_WHEEL } = {}) {
     const len = dir.length();
     dir.normalize();
     const g = armGeo.clone();
+    g.deleteAttribute('outlineNormal');
     const k = Math.max(0.75, Math.min(1.3, len / L0));
     g.applyMatrix4(new THREE.Matrix4().compose(sh, new THREE.Quaternion().setFromUnitVectors(X, dir), new THREE.Vector3(k, 1, 1)));
     body.B.main.push(g);
   }
   armGeo.dispose();
   const bodyGeo = body.B.build({ ao: { strength: 0.3, downStrength: 0.3 } });
-  const headBase = head.base.build({ ao: { strength: 0.2, downStrength: 0.35 } });
+  let headBase = head.base.build({ ao: { strength: 0.2, downStrength: 0.35 } });
+  if (L.shades) { // MOG keeps its pixel shades on the light head too
+    const ea = head.face.eyes[0];
+    const sh = buildShades(anchor(ea.c, ea.r, 0, ea.el + (1.8 * 0.034 * (head.R / 0.2) * 0.72) / ea.r[1]), head.R);
+    const m = mergeGeometries([headBase, sh], false);
+    headBase.dispose();
+    sh.dispose();
+    headBase = m;
+  }
   const variants = new Map();
   entry = {
     hero, bodyGeo, neckY: body.neckY, outlineMul: L.outlineMul || 1, shades: !!L.shades, pop: !!L.pop, noBlink: !!L.noBlink,

@@ -837,8 +837,8 @@ export function buildMoonRocks(track, heightAt, site, { quality = 'medium', outl
       for (let j = 0; j < nR; j++) {
         const x = cx + (rand() - 0.5) * 3;
         const z = cz + (rand() - 0.5) * 3;
-        const s = (j === 0 ? 0.55 : 0.3) + rand() * (j === 0 ? 0.8 : 0.4);
-        if (ok(x, z, s)) spots.push([x, z, s]);
+        const s = (j === 0 ? 0.7 : 0.35) + rand() * (j === 0 ? 0.9 : 0.45);
+        if (ok(x, z, s)) spots.push([x, z, s, true]);
       }
     }
   }
@@ -850,12 +850,14 @@ export function buildMoonRocks(track, heightAt, site, { quality = 'medium', outl
   const e = new THREE.Euler();
   const c = new THREE.Color();
   const tones = [P.rock, '#8c88a3', '#7c7896', '#a7a2bb', '#9a8fc0', '#6a6590'];
-  spots.forEach(([x, z, s], i) => {
+  const nearTones = ['#6a6590', '#7c7896', '#5e5880', '#8c88a3'];
+  spots.forEach(([x, z, s, near], i) => {
     e.set((rand() - 0.5) * 0.5, rand() * TAU, (rand() - 0.5) * 0.5);
     qt.setFromEuler(e);
     m4.compose(new THREE.Vector3(x, heightAt(x, z) + s * 0.05, z), qt, new THREE.Vector3(s * (0.9 + rand() * 0.5), s * (0.7 + rand() * 0.5), s * (0.9 + rand() * 0.5)));
     mesh.setMatrixAt(i, m4);
-    c.set(tones[Math.floor(rand() * tones.length)]).multiplyScalar(0.9 + rand() * 0.2);
+    // trackside boulders are a little darker than the regolith so they read at speed
+    c.set(near ? nearTones[Math.floor(rand() * nearTones.length)] : tones[Math.floor(rand() * tones.length)]).multiplyScalar(0.9 + rand() * 0.2);
     mesh.setColorAt(i, c);
   });
   mesh.count = spots.length;

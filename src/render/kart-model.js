@@ -34,7 +34,7 @@
 import * as THREE from 'three';
 import { BOT_PROFILES, DEFAULT_PLAYER_LIVERY } from '../sim/liveries.js';
 import { makeToonMaterial, addOutline, ensureOutlineNormals, setOutlineVisible } from './toon.js';
-import { makeCharacter, characterById, DEFAULT_CHARACTER } from './characters.js';
+import { makeCharacter, makeHeroLite, disposeHeroCaches, characterById, DEFAULT_CHARACTER } from './characters.js';
 import {
   makeKartBody, KART_BODY_IDS, DEFAULT_BODY, WHEEL_LAYOUT, EXHAUST_POINT, ATLAS,
   xf, tube, roundBox, sphere, cyl, mergeParts, liveryPalette, drawCoinLogo as drawSticker,
@@ -130,302 +130,102 @@ function getWheelHullGeometry() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Placeholder hero (used while characters.js is the multi-mesh stub). Proportions per
-// ART.md: seated height ~0.8 m, head ~50%, mitts on the wheel, noodle arms.
-const NECK_Y = 0.33; // above the hips
-const HEAD_R = 0.21;
-const EAR_KIND = {
-  shiba: 'pointy', dog: 'pointy', 'shiba-pup': 'pointy', cat: 'pointy', squirrel: 'tuft',
-  'pygmy-hippo': 'round', goat: 'side', frog: 'none', 'blob-frog': 'none', toad: 'none',
-  penguin: 'none', coin: 'none', 'gas-cloud': 'none',
-};
-const TAILED = new Set(['shiba', 'dog', 'shiba-pup', 'cat', 'squirrel']);
-const FROGGY = new Set(['frog', 'blob-frog', 'toad']);
+// LITE hero (bots): characters.js makeHeroLite() gives a cached light torso (+ arms gripping
+// the wheel at rest) that is merged into the kart shell, and cached head variants swapped on
+// ONE head mesh (blink / expressions / POPCAT pop). Geometry is shared by every kart that
+// uses the same hero + body (never disposed per kart; disposeKartCaches() frees it).
 export const HERO_EXPRESSIONS = ['happy', 'angry', 'shocked', 'dizzy', 'blink'];
 
-function heroLook(hero) {
-  const c = hero.colors;
-  return { main: c.main, second: c.second, accent: c.accent, eye: c.eye, ink: '#1b1030', white: '#fffaf0', pink: '#ff8fab' };
-}
-
-/** Torso, arms, mitts, legs, tail and body props in KART coordinates (merged into the shell). */
-function heroTorsoParts(hero, layout) {
-  const C = heroLook(hero);
-  const [sx, sy] = layout.seat;
+function liteWheel(layout) {
   const st = layout.steer;
-  const P = [];
-  const add = (g, k) => P.push({ g, k });
-  const sp = hero.species;
-  const torsoColor = hero.prop === 'hoodie' || hero.id === 'turbo' ? C.accent : C.main;
-  const small = sp === 'coin' ? 0.62 : hero.id === 'mew' ? 0.85 : 1;
-  if (hero.id === 'mew') add(xf(roundBox(0.36, 0.08, 0.34, 0.04, 1), [sx, sy - 0.01, 0]), C.accent); // cushion
-  if (sp === 'gas-cloud') {
-    add(xf(sphere(0.16, 8, 6), [sx - 0.02, sy + 0.14, 0]), C.main);
-    add(xf(sphere(0.11, 8, 6), [sx + 0.05, sy + 0.08, 0.1]), C.second);
-    add(xf(sphere(0.11, 8, 6), [sx + 0.05, sy + 0.08, -0.1]), C.second);
-  } else {
-    add(xf(new THREE.CapsuleGeometry(0.14 * small, 0.12 * small, 2, 7), [sx - 0.02, sy + 0.16 * small, 0], [0, 0, 0.12], [0.95, 1, 1.08]), torsoColor);
-    add(xf(sphere(0.11 * small, 6, 5), [sx + 0.07, sy + 0.13 * small, 0], [0, 0, 0], [0.55, 1, 1]), C.second);
-  }
-  // arms: shoulder -> elbow (dropped) -> mitt on the steering-wheel rim
-  const armR = hero.id === 'turbo' ? 0.055 : 0.036;
-  for (const s of [-1, 1]) {
-    const sh = [sx + 0.02, sy + 0.27 * small, 0.14 * s];
-    const hand = [st.x - 0.02, st.y + 0.03, (st.r - 0.01) * s];
-    const el = [(sh[0] + hand[0]) / 2, Math.min(sh[1], hand[1]) - 0.06, 0.2 * s];
-    add(tube(sh, el, armR, 5), torsoColor === C.accent && hero.id !== 'turbo' ? C.accent : C.main);
-    add(tube(el, hand, armR * 0.9, 5), C.main);
-    add(xf(sphere(0.05, 6, 4), hand, [0, 0, 0], [1, 1.1, 1.15]), sp === 'penguin' ? C.main : C.white);
-    // legs + big feet
-    const hip = [sx + 0.06, sy + 0.05, 0.08 * s];
-    const foot = [sx + 0.42, sy - 0.02, 0.1 * s];
-    add(tube(hip, foot, 0.048, 5), C.main);
-    add(xf(sphere(0.07, 6, 4), [foot[0] + 0.03, foot[1], foot[2]], [0, 0, 0], [1.4, 0.8, 1]), sp === 'penguin' ? C.accent : C.second);
-  }
-  if (TAILED.has(sp)) {
-    if (sp === 'squirrel') add(xf(sphere(0.15, 8, 6), [sx - 0.26, sy + 0.36, 0], [0, 0, 0.35], [0.7, 1.7, 0.75]), C.main);
-    else {
-      add(xf(sphere(0.065, 6, 4), [sx - 0.22, sy + 0.17, 0.02], [0, 0, 0.6], [1, 1.5, 1]), C.second);
-    }
-  }
-  if (hero.prop === 'bat') add(tube([sx + 0.02, sy + 0.12, 0.2], [sx - 0.28, sy + 0.62, 0.26], 0.025, 6, 0.055), C.accent);
-  if (hero.prop === 'peanut') {
-    add(xf(sphere(0.06, 6, 5), [sx + 0.15, sy + 0.2, -0.03], [0, 0, 0], [1, 1.2, 1]), C.accent);
-    add(xf(sphere(0.055, 6, 5), [sx + 0.15, sy + 0.12, 0.02], [0, 0, 0], [1, 1.2, 1]), C.accent);
-  }
-  if (hero.prop === 'scarf') {
-    add(xf(new THREE.TorusGeometry(0.11, 0.04, 5, 10), [sx - 0.01, sy + NECK_Y - 0.02, 0], [Math.PI / 2, 0, 0]), C.accent);
-    add(xf(roundBox(0.06, 0.2, 0.08, 0.02, 1), [sx - 0.14, sy + 0.24, 0.08], [0.2, 0, 0.5]), C.accent);
-  }
-  return P;
+  return { center: [st.x - layout.seat[0], st.y - layout.seat[1], 0], radius: st.r, tilt: st.tilt };
 }
 
-/** Head geometry (head-local: origin at the neck, faces +x) for one expression. */
-function buildHeadParts(hero, expr) {
-  const C = heroLook(hero);
-  const P = [];
-  const add = (g, k) => P.push({ g, k });
-  const sp = hero.species;
-  const frog = FROGGY.has(sp);
-  const cy = 0.2; // head centre above the neck
-  // ---- skull / face base
-  let eyeY = cy + 0.04;
-  let eyeX = 0.165;
-  let eyeZ = 0.085;
-  let eyeR = 0.062;
-  let mouth = [0.2, cy - 0.07, 0];
-  let mouthW = 0.05;
-  if (sp === 'coin') {
-    add(xf(cyl(0.23, 0.23, 0.09, 14), [0, cy, 0], [0, 0, Math.PI / 2]), C.main);
-    add(xf(new THREE.TorusGeometry(0.2, 0.018, 4, 14), [0.047, cy, 0], [0, Math.PI / 2, 0]), C.second);
-    eyeX = 0.03;
-    eyeR = 0.05;
-    mouth = [0.05, cy - 0.08, 0];
-  } else if (sp === 'gas-cloud') {
-    add(xf(sphere(HEAD_R, 10, 8), [0, cy, 0]), C.main);
-    for (const [x, y, z, r] of [[-0.05, cy + 0.15, 0.1, 0.11], [-0.04, cy + 0.17, -0.09, 0.1], [-0.08, cy + 0.04, 0.17, 0.1], [-0.08, cy + 0.04, -0.17, 0.1], [-0.12, cy + 0.12, 0, 0.12]]) add(xf(sphere(r, 7, 5), [x, y, z]), C.second);
-  } else if (frog) {
-    add(xf(sphere(HEAD_R, 10, 8), [0, cy - 0.02, 0], [0, 0, 0], [1.0, 0.8, 1.2]), C.main);
-    add(xf(sphere(0.13, 8, 6), [0.08, cy - 0.08, 0], [0, 0, 0], [0.9, 0.55, 1.4]), C.second);
-    for (const s of [-1, 1]) add(xf(sphere(0.085, 8, 6), [0.05, cy + 0.13, 0.1 * s]), C.main);
-    eyeY = cy + 0.15;
-    eyeX = 0.1;
-    eyeZ = 0.1;
-    eyeR = 0.068;
-    mouth = [0.19, cy - 0.06, 0];
-    mouthW = 0.085;
-  } else {
-    add(xf(sphere(HEAD_R, 10, 7), [0, cy, 0], [0, 0, 0], [1, 0.95, 1.06]), C.main);
-    if (sp === 'penguin') {
-      add(xf(sphere(0.18, 10, 7), [0.06, cy - 0.01, 0], [0, 0, 0], [0.85, 0.9, 1.05]), C.second);
-      add(xf(cyl(0.0, 0.05, 0.12, 6), [0.25, cy - 0.03, 0], [0, 0, -Math.PI / 2], [1, 1, 0.7]), C.accent);
-      mouth = [0.22, cy - 0.1, 0];
-    } else if (sp === 'pygmy-hippo') {
-      add(xf(sphere(0.14, 9, 6), [0.14, cy - 0.07, 0], [0, 0, 0], [0.85, 0.75, 1.2]), C.second);
-      for (const s of [-1, 1]) add(xf(sphere(0.018, 4, 3), [0.26, cy - 0.03, 0.05 * s]), C.ink);
-      mouth = [0.25, cy - 0.12, 0];
-      mouthW = 0.07;
-    } else if (sp === 'goat') {
-      add(xf(sphere(0.09, 8, 6), [0.17, cy - 0.08, 0], [0, 0, -0.3], [1.35, 0.8, 0.9]), C.second);
-      add(xf(sphere(0.022, 5, 4), [0.29, cy - 0.06, 0]), C.ink);
-      add(xf(cyl(0.05, 0.0, 0.13, 6), [0.2, cy - 0.21, 0]), C.second); // beard
-      for (const s of [-1, 1]) add(tube([-0.02, cy + 0.15, 0.08 * s], [-0.12, cy + 0.26, 0.16 * s], 0.035, 5, 0.012), C.second);
-      mouth = [0.25, cy - 0.13, 0];
-      mouthW = 0.035;
-    } else {
-      const muzzleR = sp === 'cat' || sp === 'squirrel' ? 0.075 : 0.095;
-      add(xf(sphere(muzzleR, 7, 5), [0.16, cy - 0.07, 0], [0, 0, 0], [0.9, 0.75, 1.15]), C.second);
-      add(xf(sphere(sp === 'cat' ? 0.022 : 0.032, 5, 3), [0.16 + muzzleR * 0.85, cy - 0.04, 0]), sp === 'cat' ? C.pink : C.ink);
-      mouth = [0.155 + muzzleR * 0.85, cy - 0.1, 0];
-      mouthW = 0.035;
-      if (sp === 'squirrel') add(xf(new THREE.BoxGeometry(0.02, 0.04, 0.04), [0.235, cy - 0.12, 0]), C.white);
-    }
-  }
-  // ---- ears
-  const ears = hero.prop === 'beanie' || hero.prop === 'ink-patch' ? 'floppy' : EAR_KIND[sp] || 'none';
-  for (const s of [-1, 1]) {
-    const earC = hero.prop === 'ink-patch' && s < 0 ? C.ink : C.main;
-    if (ears === 'pointy' || ears === 'tuft') {
-      const h = ears === 'tuft' ? 0.17 : 0.14;
-      add(xf(cyl(0.0, 0.07, h, 5), [-0.02, cy + 0.2, 0.12 * s], [0.38 * s, 0, 0]), earC);
-      add(xf(cyl(0.0, 0.04, h * 0.7, 4), [0.012, cy + 0.19, 0.12 * s], [0.38 * s, 0, 0]), ears === 'tuft' ? C.main : C.second);
-    } else if (ears === 'floppy') {
-      add(xf(sphere(0.065, 6, 4), [-0.02, cy + 0.02, 0.2 * s], [0.25 * s, 0, 0], [0.6, 1.5, 0.45]), earC);
-    } else if (ears === 'round') {
-      add(xf(sphere(0.045, 6, 4), [-0.04, cy + 0.17, 0.11 * s]), C.main);
-    } else if (ears === 'side') {
-      add(xf(sphere(0.05, 6, 4), [-0.02, cy + 0.06, 0.2 * s], [0, 0, 0], [0.6, 0.5, 1.5]), C.main);
-    }
-  }
-  // ---- eyes
-  const shades = hero.prop === 'pixel-shades' && expr !== 'shocked';
-  for (const s of [-1, 1]) {
-    const ez = eyeZ * s;
-    const ex = eyeX;
-    if (hero.prop === 'ink-patch' && s < 0) add(xf(sphere(eyeR * 1.35, 7, 5), [ex - 0.012, eyeY, ez], [0, 0, 0], [0.4, 1, 1]), C.ink);
-    if (shades) continue;
-    if (expr === 'blink') {
-      add(xf(sphere(eyeR * 0.95, 7, 5), [ex - 0.01, eyeY, ez], [0, 0, 0], [0.7, 1, 1]), frog ? C.main : C.main);
-      add(xf(new THREE.BoxGeometry(0.012, 0.014, eyeR * 1.6), [ex + eyeR * 0.6, eyeY - 0.005, ez]), C.ink);
-      continue;
-    }
-    const big = expr === 'shocked' ? 1.3 : 1;
-    add(xf(sphere(eyeR * big, 7, 5), [ex, eyeY, ez], [0, 0, 0], [0.75, 1.1, 1]), C.white);
-    const fx = ex + eyeR * big * 0.62;
-    if (expr === 'dizzy') {
-      for (const r of [0.8, -0.8]) add(xf(new THREE.BoxGeometry(0.012, eyeR * 1.4, 0.016), [fx, eyeY, ez], [r, 0, 0]), C.ink);
-      continue;
-    }
-    const derp = hero.id === 'fwog' ? 0.022 * s : 0;
-    const pr = expr === 'shocked' ? eyeR * 0.35 : eyeR * 0.52;
-    add(xf(sphere(pr, 5, 4), [fx, eyeY + (expr === 'angry' ? -0.008 : 0), ez + derp], [0, 0, 0], [0.5, 1, 1]), C.eye);
-    add(xf(sphere(pr * 0.35, 4, 2), [fx + pr * 0.2, eyeY + pr * 0.4, ez + derp - pr * 0.3]), C.white);
-    if (hero.id === 'brett' && expr === 'happy') {
-      add(xf(sphere(eyeR * 1.06, 7, 4, ), [ex + 0.004, eyeY + 0.01, ez], [0, 0, 0.5], [0.78, 0.6, 1.02]), C.main); // sleepy lids
-    }
-    if (expr === 'angry') add(xf(new THREE.BoxGeometry(0.02, 0.022, eyeR * 1.7), [fx - 0.01, eyeY + eyeR * 1.05, ez], [0.45 * s, 0, 0]), C.ink);
-    if (hero.id === 'doge' && expr !== 'angry') add(xf(sphere(0.02, 5, 4), [fx - 0.015, eyeY + eyeR * 1.2, ez * 0.9]), C.second);
-  }
-  if (shades) {
-    for (const s of [-1, 1]) add(xf(new THREE.BoxGeometry(0.03, 0.065, 0.11), [eyeX + 0.03, eyeY, eyeZ * s]), C.accent);
-    add(xf(new THREE.BoxGeometry(0.03, 0.02, 0.07), [eyeX + 0.035, eyeY + 0.02, 0]), C.accent);
-  }
-  // ---- mouth
-  const [mx, my, mz] = mouth;
-  if (hero.prop === 'big-lips' && expr !== 'shocked') {
-    add(xf(sphere(0.05, 8, 5), [mx + 0.005, my + 0.018, mz], [0, 0, 0], [0.55, 0.5, 1.6]), C.accent);
-    add(xf(sphere(0.05, 8, 5), [mx + 0.005, my - 0.018, mz], [0, 0, 0], [0.55, 0.5, 1.6]), C.accent);
-  } else if (expr === 'shocked' || (hero.prop === 'pop-mouth' && expr === 'dizzy')) {
-    const r = hero.prop === 'pop-mouth' ? 0.06 : 0.038;
-    add(xf(sphere(r, 8, 6), [mx, my - 0.01, mz], [0, 0, 0], [0.35, 1.2, 1]), '#5a1030');
-  } else if (expr === 'angry') {
-    add(xf(new THREE.BoxGeometry(0.02, 0.018, mouthW * 1.8), [mx, my, mz]), C.ink);
-  } else {
-    const t = new THREE.TorusGeometry(mouthW, 0.014, 3, 6, Math.PI);
-    t.rotateY(Math.PI / 2);
-    t.rotateX(expr === 'dizzy' ? 0 : Math.PI);
-    t.translate(mx, my + (expr === 'dizzy' ? -0.03 : 0.025), mz);
-    add(t, C.ink);
-    if (hero.id === 'fwog' || hero.id === 'popcat') add(xf(sphere(0.025, 5, 4), [mx + 0.005, my - 0.02, mz + 0.01], [0, 0, 0], [0.6, 1, 1]), C.pink);
-  }
-  if (hero.prop === 'fluff') for (const s of [-1, 1]) add(xf(sphere(0.075, 7, 5), [0.08, cy - 0.06, 0.15 * s]), C.second);
-  // ---- head props
-  const pr = hero.prop;
-  if (pr === 'headband') {
-    add(xf(new THREE.TorusGeometry(HEAD_R * 1.0, 0.025, 4, 14), [0, cy + 0.1, 0], [Math.PI / 2, 0.2, 0]), C.accent);
-    for (const s of [-1, 1]) add(xf(roundBox(0.14, 0.04, 0.02, 0.01, 1), [-0.24, cy + 0.08, 0.03 * s], [0.3 * s, 0, -0.5]), C.accent);
-  } else if (pr === 'beanie') {
-    add(xf(new THREE.SphereGeometry(HEAD_R * 1.07, 10, 5, 0, Math.PI * 2, 0, Math.PI / 2), [0, cy + 0.02, 0]), C.accent);
-    add(xf(new THREE.TorusGeometry(HEAD_R * 1.05, 0.03, 4, 12), [0, cy + 0.03, 0], [Math.PI / 2, 0, 0]), C.white);
-    add(xf(sphere(0.06, 6, 5), [0, cy + 0.26, 0]), C.white);
-  } else if (pr === 'viking-helmet') {
-    add(xf(new THREE.SphereGeometry(HEAD_R * 1.07, 10, 5, 0, Math.PI * 2, 0, Math.PI / 2), [0, cy + 0.04, 0]), C.accent);
-    add(xf(new THREE.TorusGeometry(HEAD_R * 1.06, 0.025, 4, 12), [0, cy + 0.05, 0], [Math.PI / 2, 0, 0]), '#ffc83d');
-    for (const s of [-1, 1]) add(tube([0, cy + 0.12, 0.17 * s], [0.02, cy + 0.3, 0.26 * s], 0.045, 6, 0.01), C.white);
-    add(xf(sphere(0.07, 6, 4), [0.17, cy - 0.17, 0], [0, 0, 0], [0.8, 1.2, 1]), '#c46a2a'); // beard tuft
-  } else if (pr === 'hoodie') {
-    add(xf(new THREE.SphereGeometry(HEAD_R * 1.16, 10, 6, -Math.PI * 0.5, Math.PI, 0, Math.PI * 0.72), [-0.05, cy + 0.01, 0]), C.accent);
-  } else if (pr === 'goggles') {
-    add(xf(new THREE.TorusGeometry(HEAD_R * 1.0, 0.02, 4, 14), [0, cy + 0.13, 0], [Math.PI / 2, -0.25, 0]), C.ink);
-    for (const s of [-1, 1]) {
-      add(xf(cyl(0.05, 0.05, 0.04, 8), [0.14, cy + 0.16, 0.075 * s], [0, 0, Math.PI / 2 - 0.5]), C.accent);
-      add(xf(new THREE.CircleGeometry(0.036, 8), [0.163, cy + 0.172, 0.075 * s], [0, Math.PI / 2, 0], [1, 1, 1]), '#a8f0ff');
-    }
-  } else if (pr === 'tiny-crown') {
-    add(xf(cyl(0.075, 0.085, 0.06, 7, true), [-0.01, cy + 0.215, 0.05], [0.3, 0, 0.15]), C.accent);
-    for (let i = 0; i < 5; i++) {
-      const a = (i / 5) * Math.PI * 2;
-      add(xf(cyl(0.0, 0.025, 0.05, 4), [-0.01 + Math.cos(a) * 0.07, cy + 0.27, 0.05 + Math.sin(a) * 0.07], [0.3, 0, 0.15]), C.accent);
-    }
-  }
-  return P;
+/** Light hero torso parts in KART coordinates (merged into the shell, vertex colours kept). */
+function heroTorsoParts(hero, layout) {
+  const lite = makeHeroLite(hero.id, { wheel: liteWheel(layout) });
+  const g = lite.bodyGeo.clone();
+  g.translate(layout.seat[0], layout.seat[1], 0);
+  return [{ g, k: 'vertex' }];
 }
 
-// cached head variants per hero id (shared by every kart using that hero; never per-kart)
-const headCache = new Map();
-function headGeometry(hero, expr) {
-  const key = `${hero.id}|${expr}`;
-  let g = headCache.get(key);
-  if (!g) {
-    g = mergeParts(buildHeadParts(hero, expr));
-    g.deleteAttribute('uv');
-    headCache.set(key, g);
-  }
-  return g;
-}
-
-function makePlaceholderHero(hero, layout, { outline, thickness = 0.025 }) {
+function makeLiteHero(hero, layout, { outline, thickness = 0.025 }) {
+  const lite = makeHeroLite(hero.id, { wheel: liteWheel(layout) });
   const driver = new THREE.Group();
   driver.name = 'driver';
   driver.position.set(layout.seat[0], layout.seat[1], 0);
   const head = new THREE.Group();
   head.name = 'head';
-  head.position.set(-0.02, NECK_Y, 0);
+  head.position.set(0, lite.neckY, 0);
   driver.add(head);
-  const mat = makeToonMaterial({ vertexColors: true, bands: 4, rim: 0.4 });
-  const headMesh = new THREE.Mesh(headGeometry(hero, 'happy'), mat);
+  const mat = makeToonMaterial({ vertexColors: true, bands: 4, rim: 0.42 });
+  const headMesh = new THREE.Mesh(lite.head('happy'), mat);
   headMesh.name = 'heroHead';
   head.add(headMesh);
-  const hulls = outline ? addOutline(headMesh, { thickness }) : [];
+  const hulls = outline ? addOutline(headMesh, { thickness: thickness * lite.outlineMul }) : [];
   let expression = 'happy';
-  let shown = 'happy';
-  let t = 0;
+  let shownKey = '';
+  let t = Math.random() * 10;
   let blinkIn = 1.5 + Math.random() * 2.5;
   let blinkT = 0;
+  let popT = 0;
+  let popIn = 1 + Math.random() * 2;
   let squash = 0;
-  const show = (e) => {
-    if (e === shown) return;
-    shown = e;
-    const g = headGeometry(hero, e);
+  let hold = 0;
+  const show = () => {
+    const blink = blinkT > 0 && !lite.noBlink && expression === 'happy';
+    const pop = popT > 0;
+    const key = `${expression}|${blink}|${pop}`;
+    if (key === shownKey) return;
+    shownKey = key;
+    const g = lite.head(expression, blink, pop);
     headMesh.geometry = g;
     for (const h of hulls) h.geometry = g;
   };
   const ctl = {
-    isPlaceholder: true,
-    setExpression(name) {
-      expression = HERO_EXPRESSIONS.includes(name) && name !== 'blink' ? name : 'happy';
-      show(expression);
+    isLite: true,
+    setExpression(name, holdS = 0) {
+      expression = HERO_EXPRESSIONS.includes(name) && name !== 'blink' ? name : ['smug', 'focused', 'cheer'].includes(name) ? name : 'happy';
+      hold = expression !== 'happy' ? holdS : 0;
+      show();
     },
     get expression() {
       return expression;
     },
+    skillPose(d = 0.8) {
+      if (lite.pop) popT = d;
+      else ctl.setExpression(hero.id === 'pepe' ? 'shocked' : 'focused', d);
+    },
     update(dt, { accel = 1, hit = false, boost = false } = {}) {
       t += dt;
-      if (hit) squash = 1;
+      if (hit) {
+        squash = 1;
+        if (lite.pop) popT = 0.35;
+      }
       squash = Math.max(0, squash - dt * 3);
-      // blink every 2-5 s (only from the neutral face)
+      if (hold > 0) {
+        hold -= dt;
+        if (hold <= 0) expression = 'happy';
+      }
       blinkIn -= dt;
-      if (blinkIn <= 0 && expression === 'happy') {
+      if (blinkIn <= 0) {
         blinkT = 0.12;
         blinkIn = 2 + Math.random() * 3;
       }
       if (blinkT > 0) blinkT -= dt;
-      show(blinkT > 0 && expression === 'happy' ? 'blink' : expression);
-      // engine bob + hit squash (head only: torso is part of the shell)
-      head.position.y = NECK_Y + Math.sin(t * (boost ? 26 : 13)) * 0.008 * (0.5 + accel);
+      if (lite.pop) {
+        if (popT > 0) popT -= dt;
+        popIn -= dt;
+        if (popIn <= 0) {
+          popT = 0.28;
+          popIn = 1.4 + Math.random() * 2.2;
+        }
+      }
+      show();
+      head.position.y = lite.neckY + Math.sin(t * (boost ? 26 : 13)) * 0.008 * (0.5 + accel);
       const sq = Math.sin(squash * Math.PI) * squash;
       head.scale.set(1 + sq * 0.22, 1 - sq * 0.25, 1 + sq * 0.22);
-      if (expression === 'dizzy') head.rotation.z = Math.sin(t * 9) * 0.22;
+      head.rotation.z = expression === 'dizzy' ? Math.sin(t * 9) * 0.22 : head.rotation.z * 0.85;
     },
     userData: { id: hero.id, hero, head, body: driver, armL: null, armR: null, dispose() {} },
   };
@@ -515,7 +315,7 @@ export function makeKart(livery = DEFAULT_PLAYER_LIVERY, opts = {}) {
     head = realHero.userData.head || driver;
     heroCtl = realHero;
   } else {
-    const ph = makePlaceholderHero(hero, layout, { outline });
+    const ph = makeLiteHero(hero, layout, { outline });
     driver = ph.driver;
     head = ph.head;
     heroCtl = ph.ctl;
@@ -616,6 +416,7 @@ export function makeKart(livery = DEFAULT_PLAYER_LIVERY, opts = {}) {
     spinF: 0, spinR: 0, lat: 0, lon: 0, prevSpeed: null, steer: 0, t: 0,
     sq: 0, sqV: 0, popT: 9, prevSpin: 0, prevSlow: 0, prevBoost: 0, prevOnGround: true, prevVy: 0,
     prevPlace: 0, expr: 'happy', exprHold: 0, wallCd: 0,
+    reset: 'none', chuteOpen: 0, chuteV: 0, autoReset: false, t2: Math.random() * 10,
   };
   g.userData.livery = livery;
   g.userData.character = character;
@@ -633,7 +434,25 @@ export function makeKart(livery = DEFAULT_PLAYER_LIVERY, opts = {}) {
   g.userData.anim = anim;
   g.userData.setOutlines = (on) => setOutlineVisible(g, on);
   g.userData.update = (kart, dt) => updateKart(g, kart, dt);
+  // RESET drop visuals: a striped parachute (hero accent + white) on 4 lines, built lazily
+  // the first time it is needed (+2 draw calls only while visible).
+  //   setResetState('lift' | 'fall' | 'land' | 'none'): 'lift' pops the canopy open,
+  //   'fall' keeps it open and swaying, 'land' collapses it onto the kart, 'none' hides it.
+  //   updateKart() drives it by itself from kart.resetTicks (> 26 fall, 1..26 land).
+  g.userData.parachute = null;
+  g.userData.setResetState = (phase) => {
+    const ph = RESET_PHASES.includes(phase) ? phase : 'none';
+    if (ph !== 'none' && !g.userData.parachute) {
+      g.userData.parachute = buildParachute(hero, outline);
+      g.add(g.userData.parachute);
+    }
+    if (ph === 'lift' && anim.reset !== 'lift' && anim.reset !== 'fall') anim.chuteOpen = 0.05;
+    anim.reset = ph;
+    return g;
+  };
+  g.userData.resetState = () => anim.reset;
   g.userData.dispose = () => {
+    g.userData.parachute?.userData.dispose();
     shellGroup.userData.dispose();
     realHero?.userData?.dispose?.();
     for (const x of owned) x.dispose();
@@ -641,6 +460,107 @@ export function makeKart(livery = DEFAULT_PLAYER_LIVERY, opts = {}) {
     owned.length = 0;
   };
   return g;
+}
+
+// ---------------------------------------------------------------------------------------
+// RESET parachute
+const RESET_PHASES = ['none', 'lift', 'fall', 'land'];
+const CHUTE_Y = 2.35; // canopy rim height above the kart origin when fully open
+function buildParachute(hero, outline) {
+  const accent = new THREE.Color(hero.colors.accent === '#111111' ? '#ff4d6d' : hero.colors.accent);
+  const main = new THREE.Color(hero.colors.main);
+  const white = new THREE.Color('#fffaf0');
+  const gores = 10;
+  const parts = [];
+  // canopy: shallow dome of gores alternating accent / white (one piece per gore keeps the
+  // stripes crisp), slightly scalloped rim; plus a darker flipped copy for the underside
+  const shape = (g) => {
+    const pos = g.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      const y = pos.getY(i);
+      const a = Math.atan2(z, x);
+      const rim = 1 - Math.max(0, Math.min(1, (y - 0.3) / 0.9));
+      const scallop = 1 + 0.06 * rim * Math.abs(Math.sin(a * gores * 0.5));
+      pos.setXYZ(i, x * scallop, y * 0.62, z * scallop);
+    }
+    g.computeVertexNormals();
+    return g;
+  };
+  for (let i = 0; i < gores; i++) {
+    const len = (Math.PI * 2) / gores;
+    const top = shape(new THREE.SphereGeometry(1.2, 4, 7, i * len, len, 0, Math.PI * 0.42));
+    const under = top.clone();
+    const idx = under.index;
+    for (let j = 0; j < idx.count; j += 3) {
+      const t = idx.getX(j);
+      idx.setX(j, idx.getX(j + 2));
+      idx.setX(j + 2, t);
+    }
+    const nn = under.attributes.normal;
+    for (let j = 0; j < nn.count; j++) nn.setXYZ(j, -nn.getX(j), -nn.getY(j), -nn.getZ(j));
+    under.scale(0.985, 0.985, 0.985);
+    parts.push({ g: top, k: i % 2 ? 'accent' : 'white' }, { g: under, k: i % 2 ? 'accentDk' : 'whiteDk' });
+  }
+  // vent cap on top + 4 lines to the kart corners + a little harness ring
+  parts.push({ g: xf(new THREE.SphereGeometry(0.16, 12, 6), [0, 1.2 * 0.62, 0], [0, 0, 0], [1, 0.5, 1]), k: 'main' });
+  const rimY = Math.cos(Math.PI * 0.42) * 1.2 * 0.62;
+  const rimR = Math.sin(Math.PI * 0.42) * 1.2;
+  for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    const a = Math.atan2(sz, sx);
+    parts.push({ g: tube([Math.cos(a) * rimR * 0.95, rimY, Math.sin(a) * rimR * 0.95], [0.32 * sx, -CHUTE_Y + 0.95, 0.24 * sz], 0.009, 4), k: 'line' });
+  }
+  parts.push({ g: xf(new THREE.TorusGeometry(0.12, 0.025, 5, 12), [0, -CHUTE_Y + 0.95, 0], [Math.PI / 2, 0, 0]), k: 'line' });
+  const pal = { accent, accentDk: accent.clone().multiplyScalar(0.62), white, whiteDk: white.clone().multiplyScalar(0.7), top: main, main, line: new THREE.Color('#2a2238') };
+  const geo = mergeParts(parts, pal);
+  const mat = makeToonMaterial({ vertexColors: true, rim: 0.3 });
+  const canopy = new THREE.Mesh(geo, mat);
+  canopy.name = 'parachuteCanopy';
+  const root = new THREE.Group();
+  root.name = 'parachute';
+  root.position.y = CHUTE_Y;
+  root.visible = false;
+  root.add(canopy);
+  if (outline) addOutline(canopy, { thickness: 0.02 });
+  root.userData = { canopy, dispose() { geo.dispose(); } };
+  return root;
+}
+
+function updateParachute(group, kart, dt) {
+  const ud = group.userData;
+  const a = ud.anim;
+  const rt = kart?.resetTicks ?? 0;
+  if (rt > 0) {
+    a.autoReset = true;
+    const ph = rt > 26 ? (a.reset === 'none' || a.reset === 'land' ? 'lift' : 'fall') : 'land';
+    if (ph !== a.reset) ud.setResetState(ph);
+    if (a.reset === 'lift' && a.chuteOpen > 0.8) a.reset = 'fall';
+  } else if (a.autoReset) {
+    a.autoReset = false;
+    ud.setResetState('none');
+  }
+  const P = ud.parachute;
+  if (!P) return;
+  const target = a.reset === 'lift' || a.reset === 'fall' ? 1 : 0;
+  const k = a.reset === 'lift' ? 260 : 120;
+  const h = Math.min(dt, 1 / 60);
+  for (let t = 0; t < dt - 1e-6; t += h) {
+    const st = Math.min(h, dt - t);
+    a.chuteV += ((target - a.chuteOpen) * k - a.chuteV * 14) * st;
+    a.chuteOpen += a.chuteV * st;
+  }
+  a.chuteOpen = Math.max(0, Math.min(1.25, a.chuteOpen));
+  a.t2 += dt;
+  const o = a.chuteOpen;
+  P.visible = o > 0.03 && a.reset !== 'none';
+  if (!P.visible) return;
+  // open: wide and high; collapsing: flattens and sinks onto the kart
+  const sway = a.reset === 'fall' ? 1 : 0.3;
+  P.position.y = 0.95 + (CHUTE_Y - 0.95) * Math.min(1, o);
+  P.scale.set(0.3 + 0.7 * o, 0.25 + 0.75 * Math.min(1, o), 0.3 + 0.7 * o);
+  P.rotation.x = Math.sin(a.t2 * 2.3) * 0.08 * sway;
+  P.rotation.z = Math.cos(a.t2 * 1.9) * 0.07 * sway;
 }
 
 function setExpr(ud, a, name, hold) {
@@ -747,6 +667,8 @@ export function updateKart(group, kart, dt = 1 / 60) {
     ud.head.rotation.y = -a.steer * 0.25;
     if (a.expr !== 'dizzy') ud.head.rotation.z *= 0.85;
   }
+  updateParachute(group, kart, dt);
+  if (a.reset === 'fall' || a.reset === 'lift') setExpr(ud, a, 'shocked', 0.6);
   ud.hero?.update?.(dt, {
     steer: a.steer, accel: kart.throttle ?? Math.min(1, speed / 20), hit, boost: boosting,
     overtake, finish: !!kart.finished, wheelAngle: ud.steeringWheel.rotation.x,
@@ -767,8 +689,7 @@ export function countTriangles(obj) {
 
 /** Frees the shared head geometries (tests / renderer teardown). */
 export function disposeKartCaches() {
-  for (const g of headCache.values()) g.dispose();
-  headCache.clear();
+  disposeHeroCaches();
   wheelHullGeo?.dispose();
   wheelHullGeo = null;
 }

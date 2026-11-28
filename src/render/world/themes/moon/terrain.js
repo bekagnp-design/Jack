@@ -72,6 +72,34 @@ export function craterProfile(u, depth, rim) {
   return rim * t * t;
 }
 
+/**
+ * Visible ground height for decals: the terrain, or the regolith verge strip (laid at road
+ * level from the kerb out past the wall line) where that is on top.
+ */
+export function decalGroundFn(track, heightAt) {
+  let hint = -1;
+  return (x, z) => {
+    const h = heightAt(x, z);
+    const i = track.nearestSample(hint, x, z);
+    hint = i;
+    const lat = Math.abs((x - track.px[i]) * track.nx[i] + (z - track.pz[i]) * track.nz[i]);
+    if (lat < track.pw[i] + KERB_WIDTH + track.pr[i] + 2.4) return Math.max(h, track.py[i] - 0.03);
+    return h;
+  };
+}
+
+/** Distance (m) from (x, z) to the kerb edge of the nearest part of the circuit. */
+function roadEdgeClearance(track) {
+  return (x, z) => {
+    let best = Infinity;
+    for (let i = 0; i < track.n; i += 3) {
+      const d = Math.hypot(track.px[i] - x, track.pz[i] - z) - (track.pw[i] + KERB_WIDTH);
+      if (d < best) best = d;
+    }
+    return best;
+  };
+}
+
 /** Distance (m) from (x, z) to the wall line of the nearest part of the circuit. */
 function clearanceFn(track) {
   return (x, z) => {
@@ -116,22 +144,24 @@ export function moonCraters(track, flats = []) {
   // decal craters (painted only, no bump): small and plentiful. Near-track ones come first
   // (the quality budget trims the list from the end), so the chase view always sees some.
   const decals = [];
-  const step = Math.max(1, Math.round(8 / (track.spacing || 1)));
+  const step = Math.max(1, Math.round(7 / (track.spacing || 1)));
+  const edgeClr = roadEdgeClearance(track);
   for (let i = 0; i < track.n; i += step) {
     for (const side of [-1, 1]) {
-      if (rand() > 0.42) continue;
-      const wall = track.pw[i] + KERB_WIDTH + track.pr[i];
-      const r = 1.1 + rand() * rand() * 3.2;
-      const off = (wall + r + 1.5 + rand() * 12) * side;
+      if (rand() > 0.68) continue;
+      // painted only (no bump): they may sit in the run-off between the kerb and the wall
+      const edge = track.pw[i] + KERB_WIDTH;
+      const r = 1.0 + rand() * rand() * 3.0;
+      const off = (edge + r + 1.0 + rand() * (track.pr[i] + 10)) * side;
       const x = track.px[i] + track.nx[i] * off + track.tx[i] * (rand() - 0.5) * 6;
       const z = track.pz[i] + track.nz[i] * off + track.tz[i] * (rand() - 0.5) * 6;
-      if (clr(x, z) < r + 1.2) continue;
+      if (edgeClr(x, z) < r + 0.8) continue;
       if (inFlat(x, z, r)) continue;
       decals.push({ x, z, r, v: Math.floor(rand() * 4), rot: rand() * Math.PI * 2 });
     }
   }
   const nearCount = decals.length;
-  for (let k = 0; k < 900 && decals.length < nearCount + 200; k++) {
+  for (let k = 0; k < 900 && decals.length < nearCount + 160; k++) {
     const x = b.minX - 80 + rand() * (b.maxX - b.minX + 160);
     const z = b.minZ - 80 + rand() * (b.maxZ - b.minZ + 160);
     const r = 1.6 + rand() * rand() * 6.5;
@@ -482,12 +512,12 @@ function craterAtlas() {
     ctx.arc(cx, cy, R, 0, Math.PI * 2);
     ctx.fill();
     // bowl
-    ctx.fillStyle = '#8f8aac';
+    ctx.fillStyle = '#8580a6';
     ctx.beginPath();
     ctx.arc(cx, cy, R * 0.82, 0, Math.PI * 2);
     ctx.fill();
     // inner shadow crescent
-    ctx.fillStyle = '#6f6a90';
+    ctx.fillStyle = '#5f5a84';
     ctx.beginPath();
     ctx.arc(cx, cy, R * 0.82, 0, Math.PI * 2);
     ctx.arc(cx + R * 0.22, cy + R * 0.2, R * 0.72, 0, Math.PI * 2, true);
@@ -607,7 +637,7 @@ function treadTexture() {
  */
 export function buildTyreTracks(track, heightAt, { count = 26, flats = [] } = {}) {
   const rand = prng(9191);
-  const clr = clearanceFn(track);
+  const clr = roadEdgeClearance(track);
   const pos = [];
   const uv = [];
   const idx = [];
@@ -616,8 +646,8 @@ export function buildTyreTracks(track, heightAt, { count = 26, flats = [] } = {}
   for (let t = 0; t < count; t++) {
     const i0 = Math.floor(rand() * track.n);
     const side = rand() < 0.5 ? -1 : 1;
-    const wall = track.pw[i0] + KERB_WIDTH + track.pr[i0];
-    let off = wall + 3 + rand() * 6;
+    // a kart that ran wide: the trail leaves the kerb, wanders over the run-off and beyond
+    let off = track.pw[i0] + KERB_WIDTH + 1.6 + rand() * (track.pr[i0] + 4);
     let x = track.px[i0] + track.nx[i0] * off * side;
     let z = track.pz[i0] + track.nz[i0] * off * side;
     let h = Math.atan2(track.tz[i0], track.tx[i0]) + side * (0.25 + rand() * 0.5) * (rand() < 0.5 ? 1 : -1);
@@ -625,7 +655,7 @@ export function buildTyreTracks(track, heightAt, { count = 26, flats = [] } = {}
     const turn = (rand() - 0.5) * 0.06;
     const pts = [];
     for (let d = 0; d <= len; d += 2) {
-      if (clr(x, z) < 2.5 || flats.some((f) => Math.hypot(x - f.x, z - f.z) < f.r + 2)) break;
+      if (clr(x, z) < 1.2 || flats.some((f) => Math.hypot(x - f.x, z - f.z) < f.r + 2)) break;
       pts.push([x, z, h]);
       h += turn + Math.sin(d * 0.08 + t) * 0.02;
       x += Math.cos(h) * 2;

@@ -56,7 +56,8 @@ const QUALITY = {
 // dips on hard braking, stays level in reverse; eases over a RESET drop.
 const CAM = {
   dist: 5.3, // m behind the kart at rest
-  distFast: 7.0, // at top speed
+  distFast: 6.6, // at top speed
+  follow: 0.8, // share of the kart's own motion the camera copies each frame (the rest lags)
   gasPull: 0.35, // extra metres while the gas is held and the kart is accelerating
   brakeLean: 1.1, // metres closer on a hard brake (smoothed)
   height: 2.45,
@@ -336,6 +337,7 @@ export function createRenderer(canvas, track, opts = {}) {
   let camYaw = 0;
   let camInit = false;
   let camInitReset = false;
+  const lastKart = new THREE.Vector3();
   let lookBlend = 0; // 0 = chase view, 1 = looking back (snapshot kart.lookBack)
   let shake = 0;
   let orbit = 0;
@@ -471,11 +473,23 @@ export function createRenderer(canvas, track, opts = {}) {
     ty = Math.max(ty, heightAt(tx, tz) + 0.9, y + 1.2);
     if (!camInit) {
       camPos.set(tx, ty, tz);
+      lastKart.set(x, y, z);
       camInit = true;
     }
     // a RESET teleports the kart: ease the camera over ~0.35 s instead of snapping/sweeping
     if (resetting && !wasResetting) camInitReset = true;
     wasResetting = resetting;
+    // carry the camera along with most of the kart's own motion so speed does not turn into
+    // metres of trailing lag (the kart stays a readable size); teleports (RESET) are eased
+    const mdx = x - lastKart.x;
+    const mdy = y - lastKart.y;
+    const mdz = z - lastKart.z;
+    if (!camInitReset && lb === 0 && mdx * mdx + mdz * mdz < 25) {
+      camPos.x += mdx * CAM.follow;
+      camPos.y += mdy * CAM.follow;
+      camPos.z += mdz * CAM.follow;
+    }
+    lastKart.set(x, y, z);
     const k = Math.min(1, dt * (camInitReset ? CAM.resetRate : CAM.posRate));
     if (camInitReset && Math.hypot(tx - camPos.x, tz - camPos.z) < 0.5) camInitReset = false;
     camPos.x += (tx - camPos.x) * k;

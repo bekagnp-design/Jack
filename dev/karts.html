@@ -25,6 +25,7 @@
       <button data-a="all">All 20 heroes</button>
       <button data-a="hit">Hit (dizzy)</button>
       <button data-a="jump">Jump + land</button>
+      <button data-a="reset">RESET drop</button>
       <button data-a="oil">Oil (angry)</button>
       <button data-a="turbo">Turbo all</button>
       <button data-a="shield">Shield all</button>
@@ -153,8 +154,14 @@
         const t = tick / 60;
         const ks = karts.map((k) => {
           const s = k.state;
+          // RESET drop (mirrors sim/reset.js): 72 ticks, parachute fall 72..27, bounce, settle
+          const rt = s.reset || 0;
+          let ry = 0;
+          if (rt > 26) { const p = (72 - rt) / 46; ry = 4 * (1 - p) * (1 - p); }
+          else if (rt > 12) { const p = (26 - rt) / 14; ry = 0.3 * 4 * p * (1 - p); }
           return {
-            id: k.id, x: k.x, y: s.air > 0 ? 0.3 : 0, z: k.z, heading: k.heading, vx: 0, vz: 0, speed: 9, yawRate: Math.sin(t * 1.3 + k.id) * 0.6,
+            resetTicks: rt, ghostTicks: s.ghost || 0,
+            id: k.id, x: k.x, y: (s.air > 0 ? 0.3 : 0) + ry, z: k.z, heading: k.heading, vx: 0, vz: 0, speed: 9, yawRate: Math.sin(t * 1.3 + k.id) * 0.6,
             steer: Math.sin(t * 1.3 + k.id) * 0.8, slip: 0, surface: 'road', throttle: 1,
             onGround: s.air <= 0, vy: s.air > 0 ? s.vy : 0, place: 0,
             shieldTicks: shieldAll > 0 ? 200 : 0, boostTicks: turboAll > 0 ? 30 : 0, spinTicks: s.spin, slowTicks: s.slow, livery: k.lv,
@@ -183,6 +190,9 @@
             k.heading += 0.12;
           }
           if (s.slow > 0) s.slow--;
+          if (qs.has('dropfreeze')) s.reset = +qs.get('dropfreeze');
+          else if (s.reset > 0) { s.reset--; if (s.reset === 0) s.ghost = 45; }
+          else if (s.ghost > 0) s.ghost--;
           if (s.air > 0) {
             s.air--;
             s.vy -= 0.25;
@@ -202,6 +212,7 @@
       function act(a) {
         if (a === 'hit') for (const k of karts) (k.state.spin = 70), pending.push({ type: 'hit', kartId: k.id, by: 0, cause: 'rocket' });
         if (a === 'jump') for (const k of karts) (k.state.air = 24), (k.state.vy = 3);
+        if (a === 'reset') for (const k of karts) k.state.reset = 72;
         if (a === 'oil') for (const k of karts) k.state.slow = 60;
         if (a === 'boom') pending.push({ type: 'bomb_explode', x: 0, z: 6, owner: 1 });
         if (a === 'turbo') {
