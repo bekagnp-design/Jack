@@ -3,15 +3,21 @@
 // race finishes) so the rest of the team can work against it; physics/AI/items live in
 // kart.js / ai.js / items.js.
 //
-// Tick order inside step() (keep it stable: replays depend on it):
+// Tick order inside step() (keep it stable: replays depend on it; ROUND3.md 4.5):
 //   1. state.tick++, clear state.events
-//   2. countdown handling (karts frozen until GO)
-//   3. for each kart by id: input (player or botInput) -> useItem -> stepKart
-//   4. collideKarts (kart-kart)
+//   2. countdown handling (karts frozen until GO; records the player's gas edge for the
+//      rocket start)
+//   3. for each kart by id: input (player or botInput) -> rocket start -> watchKart
+//      (auto-reset) -> reset edge
+//        resetting: stepReset, skip the rest of 3
+//        else: useItem -> useSkill -> stepKart -> surface / wall / hop / drift events
+//   4. collideKarts (kart-kart; skips resetting karts)
 //   5. track progress, checkpoints, laps, finish
-//   6. stepItems (move/expire/hit), pickupBoxes
-//   7. timers (shield/spin/boost/slow/itemCooldown) decrement
-//   8. ranking (state.positions), race end check
+//   6. stepItems (rocket, oil, bomb, ball, trap) -> pickupBoxes -> stepSkills (wind-ups,
+//      tether, ram contacts, bounce landing)
+//   7. timers (shield, spin, boost, slow, itemCooldown, skillTicks, ramTicks, ghostTicks,
+//      skillImmuneTicks, resetCooldown, hopTicks, overtakeCd) decrement
+//   8. ranking (state.positions) -> overtake + passive skill charge -> race end check
 //
 // Online puppets (kart.puppet = 'human' | 'bot', see puppet.js and NETCODE.md): karts
 // driven by another client. step() skips their input/physics/checkpoints (the net layer
@@ -22,16 +28,27 @@
 import {
   COUNTDOWN_TICKS,
   DT,
+  ITEM_CODE,
   KART_COUNT,
   LAPS,
   MAX_RACE_TICKS,
 } from './constants.js';
 import { createRng } from './rng.js';
+import { clamp, q } from './math.js';
 import { buildTrack, project, raceProgress, updateCheckpoint, CHECKPOINT_COUNT } from './track.js';
 import { stepKart, collideKarts, createKart } from './kart.js';
 import { botInput } from './ai.js';
 import { stepItems, useItem, pickupBoxes } from './items.js';
 import { BOT_PROFILES, DEFAULT_PLAYER_LIVERY } from './liveries.js';
+import { pickBotLineup } from './lineup.js';
+import { SKILL_FULL, SKILL_START, chargeSkills, heroOf, skillOf, stepSkills, useSkill } from './skills.js';
+import { canReset, startReset, stepReset, watchKart } from './reset.js';
+
+/** Rocket start (ROUND3.md 2): gas press edge inside [GO - 18, GO + 12] ticks. */
+export const ROCKET_START_EARLY = 18;
+export const ROCKET_START_LATE = 12;
+export const ROCKET_START_BOOST = 45;
+export const ROCKET_START_BOT_CHANCE = 0.6; // x botSkill
 
 /** Race ends this long after the player finishes (or when everybody has finished). */
 export const RACE_END_GRACE_TICKS = 10 * 60;
@@ -45,8 +62,12 @@ export const RACE_END_GRACE_TICKS = 10 * 60;
  * @property {boolean} useItem   edge or level; the sim fires only if item && itemCooldown===0
  * @property {boolean} [lookBack] looking back (camera flip); a rocket used meanwhile flies
  *                                backward. Missing = false (old replay logs stay valid).
+ * @property {boolean} [gas]      gas pedal. undefined = AUTO-GAS (legacy callers, v1 replays)
+ * @property {boolean|number} [brake]  brake pedal (true == 1); reverse at standstill; bots pass 0..1
+ * @property {boolean} [useSkill] hero skill button (edge)
+ * @property {boolean} [reset]    reset button (edge): lift + drop onto the road
  * @property {number} [steer]    optional analog steer -1 (left) .. 1 (right); overrides left/right
- * @property {number} [throttle] optional 0..1 (bots may lift); default 1 (auto-accelerate)
+ * @property {number} [throttle] optional analog 0..1, overrides gas (bots)
  */
 
 /**
@@ -67,6 +88,8 @@ export function createRace(opts) {
   const total = botCount + 1;
   const playerSlot = Math.min(opts.playerGridSlot ?? total - 1, total - 1);
   const rng = createRng(seed);
+  // bot heroes / bodies / names (own random stream: never shifts state.rng)
+  const lineup = pickBotLineup(seed, opts.player?.livery || {}, botCount);
 
   const karts = [];
   // bots fill the grid slots in profile order, skipping the player's slot
@@ -88,15 +111,21 @@ export function createRace(opts) {
       y: g.y,
       heading: g.heading,
       isPlayer,
-      name: isPlayer ? opts.player?.name || 'You' : prof.name,
+      name: isPlayer ? opts.player?.name || 'You' : lineup[id - 1].name,
       botSkill: isPlayer ? 0 : prof.skill,
-      livery: isPlayer ? { ...DEFAULT_PLAYER_LIVERY, ...(opts.player?.livery || {}) } : { ...prof.livery },
+      livery: isPlayer
+        ? { ...DEFAULT_PLAYER_LIVERY, ...(opts.player?.livery || {}) }
+        : { ...prof.livery, character: lineup[id - 1].character, body: lineup[id - 1].body },
     });
+    kart.hero = heroOf(kart.livery.character);
+    kart.skill = skillOf(kart.hero).id;
+    kart.skillCharge = SKILL_START * 100;
     kart.gridSlot = gridSlot;
     kart.trackIndex = g.i;
     kart.lastCheckpoint = CHECKPOINT_COUNT - 1;
     const p = project(track, kart.x, kart.z, g.i);
     kart.s = p.s;
+    kart.safeS = p.s;
     kart.progress = kartProgress(track, kart, p.s);
     karts.push(kart);
   }
@@ -122,6 +151,7 @@ export function createRace(opts) {
     nextItemId: 1,
   };
   rankKarts(state);
+  for (const k of karts) k._pp = k.place;
   return state;
 }
 
@@ -150,7 +180,14 @@ export function step(state, playerInput) {
       // frozen on the grid (kart.js / audio may still show engine revs); the player may
       // already look back (camera only: nothing to use yet)
       const pk = state.karts[state.playerId ?? 0];
-      if (pk) pk.lookBack = !!(playerInput && playerInput.lookBack);
+      if (pk) {
+        pk.lookBack = !!(playerInput && playerInput.lookBack);
+        // rocket start: remember the last gas PRESS (holding it through gives nothing)
+        const g = !!playerInput && playerInput.gas === true && playerInput.throttle == null;
+        if (g && !pk._pg) pk._startEdge = state.tick;
+        pk._pg = g;
+        pk.gas = g;
+      }
       return state;
     }
   }
@@ -158,15 +195,36 @@ export function step(state, playerInput) {
   // ---- karts ---------------------------------------------------------------
   for (const kart of state.karts) {
     if (kart.puppet) continue; // externally driven (puppet.js)
-    const input = kart.isPlayer && !kart.finished ? playerInput || NO_INPUT : botInput(state, kart);
+    const human = kart.isPlayer && !kart.finished;
+    const input = human ? playerInput || NO_INPUT : kart.resetTicks > 0 ? NO_INPUT : botInput(state, kart);
     kart.input = input;
     kart.lookBack = !!input.lookBack;
+    if (!kart._startDone) rocketStart(state, kart, input, human);
+    const resetEdge = !!input.reset && !kart._pr;
+    const skillEdge = !!input.useSkill && !kart._pk;
+    kart._pr = !!input.reset;
+    kart._pk = !!input.useSkill;
+    // auto-reset detectors first, then the button
+    if (kart.resetTicks === 0 && !watchKart(state, kart, input) && resetEdge && canReset(state, kart)) {
+      startReset(state, kart, 'manual');
+    }
+    if (kart.resetTicks > 0) {
+      stepReset(state, kart); // hanging under the parachute: no input, no physics
+      continue;
+    }
     if (input.useItem && kart.item && kart.itemCooldown === 0 && kart.spinTicks === 0) useItem(state, kart, kart.lookBack);
+    if (skillEdge) useSkill(state, kart);
     const prevSurface = kart.surface;
+    const prevReverse = kart.reverse;
     stepKart(kart, input, track, DT);
     if (kart.surface !== prevSurface) state.events.push({ type: 'surface', kartId: kart.id, surface: kart.surface });
     // barrier hits (kart.js cannot reach state.events): b = -1 means "wall"
     if (kart.wallImpact > 0.5) state.events.push({ type: 'collide', a: kart.id, b: -1, impulse: kart.wallImpact });
+    if (kart._evHop) state.events.push({ type: 'hop', kartId: kart.id });
+    if (kart._evDriftEnd) state.events.push({ type: 'drift_end', kartId: kart.id, ticks: kart._evDriftEnd });
+    if (kart._evBoost) state.events.push({ type: 'boost', kartId: kart.id, cause: 'drift' });
+    if (kart._evSkid) state.events.push({ type: 'brake_skid', kartId: kart.id, speed: kart.speed });
+    if (kart.reverse !== prevReverse) state.events.push({ type: 'reverse', kartId: kart.id, on: kart.reverse });
   }
   collideKarts(state);
 
@@ -180,6 +238,7 @@ export function step(state, playerInput) {
       puppetProgress(state, kart);
       continue;
     }
+    if (kart.resetTicks > 0) continue; // under the parachute: checkpoints / laps / progress untouched
     if (!kart.finished && updateCheckpoint(track, kart, p.s) === 'lap') {
       kart.lapTicks.push(state.tick);
       if (kart.lap > state.laps && !kart.finished) {
@@ -201,6 +260,7 @@ export function step(state, playerInput) {
   // ---- items ---------------------------------------------------------------
   stepItems(state);
   pickupBoxes(state);
+  stepSkills(state);
 
   // ---- timers --------------------------------------------------------------
   for (const k of state.karts) {
@@ -209,10 +269,28 @@ export function step(state, playerInput) {
     if (k.boostTicks > 0) k.boostTicks--;
     if (k.slowTicks > 0) k.slowTicks--;
     if (k.itemCooldown > 0) k.itemCooldown--;
+    if (k.skillTicks > 0 && --k.skillTicks === 0) {
+      k.tetherTo = -1;
+      k.ramTicks = 0;
+      k.bounceAir = false;
+      k.skillWindup = 0;
+      state.events.push({ type: 'skill_end', kartId: k.id, skill: k.skill });
+    }
+    if (k.ramTicks > 0) k.ramTicks--;
+    if (k.ghostTicks > 0) k.ghostTicks--;
+    if (k.skillImmuneTicks > 0) k.skillImmuneTicks--;
+    if (k.resetCooldown > 0) k.resetCooldown--;
+    if (k.overtakeCd > 0) k.overtakeCd--;
+    if (k.hopTicks > 0) {
+      k.hopTicks--;
+      const p = k.hopTicks / 10;
+      k.hop = q(4 * p * (1 - p));
+    } else if (k.hop !== 0) k.hop = 0;
   }
 
-  // ---- ranking / end -------------------------------------------------------
+  // ---- ranking / skill charge / end ----------------------------------------
   rankKarts(state);
+  chargeSkills(state);
   const allDone = state.finishedCount === state.karts.length;
   const grace =
     state.playerFinishTick >= 0 &&
@@ -241,7 +319,33 @@ function waitingForHumans(state) {
   return false;
 }
 
+// (no gas field: a missing input means auto-gas, like every legacy caller)
 const NO_INPUT = Object.freeze({ left: false, right: false, useItem: false, lookBack: false });
+
+/**
+ * Rocket start. Player: a gas PRESS inside [GO - 18, GO + 12] ticks (still held) boosts;
+ * holding the gas through the countdown gives nothing. Bots: one state.rng draw at GO.
+ */
+function rocketStart(state, kart, input, human) {
+  const go = COUNTDOWN_TICKS;
+  const fire = () => {
+    kart.boostTicks = Math.max(kart.boostTicks, ROCKET_START_BOOST);
+    state.events.push({ type: 'boost', kartId: kart.id, cause: 'start' });
+  };
+  if (!human) {
+    kart._startDone = true;
+    if (!kart.isPlayer && state.tick === go && state.rng.next() < kart.botSkill * ROCKET_START_BOT_CHANCE) fire();
+    return;
+  }
+  if (typeof input.gas !== 'boolean' || input.throttle != null || state.tick > go + ROCKET_START_LATE) {
+    kart._startDone = true; // auto-gas / analog: no rocket start
+    return;
+  }
+  if (!input.gas) return;
+  if (!kart._pg) kart._startEdge = state.tick;
+  kart._startDone = true;
+  if (kart._startEdge >= go - ROCKET_START_EARLY) fire();
+}
 
 /**
  * Anti-shortcut race distance. The lap distance s is measured relative to the last
@@ -366,7 +470,6 @@ export function estimateFinishTicks(state) {
 }
 
 /** FNV-1a checksum over the karts' quantized physics state, world items and rng state. */
-const ITEM_CODE = { rocket: 1, oil: 2, turbo: 3, shield: 4, bomb: 5 };
 export function stateHash(state) {
   let h = 0x811c9dc5;
   const mix = (v) => {
@@ -390,6 +493,9 @@ export function stateHash(state) {
     mix(k.finishTick);
     mix(k.spinTicks);
     mix(ITEM_CODE[k.item] ?? 0);
+    mix(k.resetTicks || 0);
+    mix((k.skillCharge || 0) / 1000);
+    mix(k.skillTicks || 0);
   }
   mix(state.items.length);
   for (const it of state.items) {
@@ -454,6 +560,29 @@ export function snapshot(state) {
       spinTicks: k.spinTicks,
       boostTicks: k.boostTicks,
       slowTicks: k.slowTicks,
+      // round 3: pedals / drift
+      gas: !!k.gas,
+      reverse: !!k.reverse,
+      hop: k.hop ?? 0,
+      hopTicks: k.hopTicks ?? 0,
+      drift: k.drift ?? 0,
+      driftTicks: k.driftTicks ?? 0,
+      // round 3: reset
+      resetTicks: k.resetTicks ?? 0,
+      resetCooldown: k.resetCooldown ?? 0,
+      ghostTicks: k.ghostTicks ?? 0,
+      resetCount: k.resetCount ?? 0,
+      // round 3: hero skill
+      hero: k.hero,
+      skill: k.skill,
+      skillCharge01: clamp((k.skillCharge || 0) / (SKILL_FULL * 100), 0, 1),
+      skillReady: (k.skillCharge || 0) >= SKILL_FULL * 100,
+      skillTicks: k.skillTicks ?? 0,
+      skillWindup: k.skillWindup ?? 0,
+      ramTicks: k.ramTicks ?? 0,
+      tetherTo: k.tetherTo ?? -1,
+      skillImmuneTicks: k.skillImmuneTicks ?? 0,
+      bounceAir: !!k.bounceAir,
       isPlayer: k.isPlayer,
       puppet: k.puppet || false,
       livery: k.livery,

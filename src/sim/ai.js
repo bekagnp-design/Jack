@@ -12,14 +12,26 @@
 //     ahead (v_target(d) = sqrt(v_c^2 + 2 * decel * d)); lift/brake when above it.
 //   - avoidance: karts ahead on a collision course and oil / bombs on the track shift the
 //     lateral target.
+//   - pedals: analog throttle + brake (rear + front brake, see kart.js): lift when the
+//     corner speed profile says so, brake when more than 2 m/s over it (before tight
+//     corners), steer mirrored while rolling backwards.
 //   - items: rocket when a target is ahead within 60 m, oil/bomb when someone is close
-//     behind, shield when a rocket is incoming, turbo on straights.
+//     behind, shield when a rocket is incoming, turbo on straights, ball forward at a kart
+//     6-40 m ahead on a straight or backward (lookBack) at a kart 3-25 m behind.
+//   - hero skill (ROUND3.md 4.5): used when charged and the archetype has a target, after a
+//     reaction delay of 12-40 ticks scaled by 1 - botSkill (dice, no RNG).
+//   - reset: presses the reset button after 150 stuck ticks (auto-reset fires at 240).
 //   - skill: botSkill (0..1) scales cornering grip, braking, line precision and reactions.
 //   - rubber-banding: mild (bots ahead of the player give up <= 9 %, bots behind gain <= 5 %) based on distance to the player.
 
 import { angleDiff, atan2, clamp, cos, sin } from './math.js';
 import { hashSeed } from './rng.js';
 import { sampleAt, wrapS } from './track.js';
+import { untouchable } from './items.js';
+import {
+  GRAPPLE_MAX_GAP, GRAPPLE_MIN_GAP, SKILLS, SKILL_FULL, SMASH_PUSH_RADIUS, SMASH_SPIN_RADIUS, grappleTarget, magnetTarget,
+} from './skills.js';
+import { BOT_RESET_STUCK_TICKS } from './reset.js';
 
 /** Driving tuning (read-only at runtime; tests/tools may inspect it). */
 export const AI_TUNE = {
@@ -246,6 +258,8 @@ export function botInput(state, kart) {
   let steer = err * AI_TUNE.steerP + (desiredYaw - kart.yawRate) * AI_TUNE.steerD;
   if (Math.abs(err) > 1.2) steer = err > 0 ? 1 : -1;
   steer = clamp(steer, -1, 1);
+  // rolling backwards (after a hit / against a wall): the wheel works mirrored
+  if (speed < -0.5) steer = -steer;
 
   // ---- speed control ------------------------------------------------------------
   const aLat = AI_TUNE.aLat + AI_TUNE.aLatSkill * skill;
@@ -282,8 +296,90 @@ export function botInput(state, kart) {
     ? wantsItem(state, kart, skill, absV)
     : 0;
 
-  // use === 2: rocket over the shoulder (lookBack for this tick only)
-  return { left: steer < -0.15, right: steer > 0.15, steer, throttle, brake, useItem: use > 0, lookBack: use === 2 };
+  // ---- hero skill / reset ---------------------------------------------------------
+  const useSkill = !kart.finished && kart.skillCharge >= SKILL_FULL * 100 && kart.skillTicks === 0 && kart.spinTicks === 0
+    ? wantsSkill(state, kart, skill, absV)
+    : false;
+  const reset = !kart.finished && kart.stuckTicks >= BOT_RESET_STUCK_TICKS && kart.resetCooldown === 0;
+
+  // use === 2: rocket / ball over the shoulder (lookBack for this tick only)
+  return {
+    left: steer < -0.15,
+    right: steer > 0.15,
+    steer,
+    throttle,
+    brake,
+    gas: throttle > 0.5,
+    useItem: use > 0,
+    lookBack: use === 2,
+    useSkill,
+    reset,
+  };
+}
+
+/** True when the next `dist` metres are (nearly) straight: |curvature| below 1/80 m. */
+export function straightAhead(track, s, dist) {
+  const ck = trackAI(track).ck;
+  for (let d = 0; d <= dist; d += 4) if (ck[idx(track, s + d)] > 0.0125) return false;
+  return true;
+}
+
+/** Nearest racing kart with a race-distance gap in [lo, hi] ahead (dir 1) / behind (dir -1). */
+function kartInGap(state, kart, dir, lo, hi) {
+  for (const o of state.karts) {
+    if (o.id === kart.id || o.finished || o.resetTicks > 0) continue;
+    const gap = (o.progress - kart.progress) * dir;
+    if (gap >= lo && gap <= hi) return o;
+  }
+  return null;
+}
+
+/** Use the hero skill now? One decision per tick; randomness only via dice. */
+function wantsSkill(state, kart, skill, absV) {
+  const sk = SKILLS[kart.skill];
+  if (!sk) return false;
+  // reaction delay: 12 ticks (skill 1) .. 40 ticks (skill 0) on average
+  if (dice(state, kart, 7) >= 1 / (12 + 28 * (1 - skill))) return false;
+  switch (sk.archetype) {
+    case 'burst':
+      return kart.boostTicks === 0 && kart.surface !== 'grass' && absV > 8 && straightAhead(state.track, kart.s, 40);
+    case 'smash': {
+      const r = (sk.variant === 'push' ? SMASH_PUSH_RADIUS : SMASH_SPIN_RADIUS) * 0.8;
+      for (const o of state.karts) {
+        if (o.id === kart.id || untouchable(o)) continue;
+        const dx = o.x - kart.x;
+        const dz = o.z - kart.z;
+        if (dx * dx + dz * dz < r * r) return true;
+      }
+      return false;
+    }
+    case 'grapple':
+      return grappleTarget(state, kart) >= 0 && kart.surface !== 'grass';
+    case 'trap':
+      return absV > 8 && kartInGap(state, kart, -1, 3, 14) != null;
+    case 'ram': {
+      if (sk.variant !== 'bounce') return kartInGap(state, kart, 1, 2, 8) != null;
+      if (absV < 10) return false;
+      if (kartInGap(state, kart, 1, 4, 10)) return true;
+      const fx = cos(kart.heading);
+      const fz = sin(kart.heading);
+      for (const it of state.items) {
+        if (it.type !== 'oil' && it.type !== 'trap') continue;
+        if (it.type === 'trap' && it.owner === kart.id) continue;
+        const dx = it.x - kart.x;
+        const dz = it.z - kart.z;
+        const along = dx * fx + dz * fz;
+        const side = -dx * fz + dz * fx;
+        if (along >= 4 && along <= 10 && side > -2.5 && side < 2.5) return true;
+      }
+      return false;
+    }
+    case 'magnet':
+      if (kart.item != null) return false;
+      return magnetTarget(state, kart) >= 0 || dice(state, kart, 8) < 0.05;
+    default:
+      return false;
+  }
 }
 
 /** Rocket backward? A kart close behind is a threat and nobody is ahead in range. */
@@ -338,6 +434,13 @@ function wantsItem(state, kart, skill, absV) {
         }
       }
       return idle && dice(state, kart, 4) < 0.5;
+    }
+    case 'ball': {
+      // forward at a kart 6-40 m ahead on a straight ...
+      if (kartInGap(state, kart, 1, 6, 40)) return react && straightAhead(state.track, kart.s, 30) ? 1 : 0;
+      // ... or over the shoulder at a chaser when nobody is ahead in range
+      if (kartInGap(state, kart, -1, 3, 25)) return react ? 2 : 0;
+      return idle ? 1 : 0;
     }
     case 'turbo': {
       if (kart.spinTicks > 0 || kart.surface === 'grass') return false;

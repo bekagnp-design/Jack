@@ -40,16 +40,15 @@ export const DEFAULT_SETTINGS = Object.freeze({
   sfx: true,
   haptics: true,
   quality: 'medium',
-  controls: 'pair', // 'pair' = ◀ ▶ both bottom-left; 'split' = ◀ bottom-left, ▶ bottom-right
+  autoGas: false, // assist: the UI sends gas = !brake (ROUND3.md 6.6); an old `controls` value is ignored
   lang: null, // null = auto-detect
 });
 
 export function sanitizeSettings(s) {
   const o = { ...DEFAULT_SETTINGS };
   if (s && typeof s === 'object') {
-    for (const k of ['music', 'sfx', 'haptics']) if (typeof s[k] === 'boolean') o[k] = s[k];
+    for (const k of ['music', 'sfx', 'haptics', 'autoGas']) if (typeof s[k] === 'boolean') o[k] = s[k];
     if (['low', 'medium', 'high'].includes(s.quality)) o.quality = s.quality;
-    if (['pair', 'split'].includes(s.controls)) o.controls = s.controls;
     if (['ka', 'en'].includes(s.lang)) o.lang = s.lang;
   }
   return o;

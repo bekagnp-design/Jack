@@ -34,6 +34,8 @@ function runRace(seed, { buttons = false, recorder = null } = {}) {
       const a = botInput(s, s.karts[0]);
       input = { left: a.steer < 0, right: a.steer > 0, steer: a.steer, throttle: a.throttle, useItem: a.useItem };
     }
+    // recorded races use the v2 pedal contract: explicit gas (auto-gas cannot round-trip)
+    if (recorder) input = { ...input, gas: true, brake: false };
     if (recorder) recorder.push(input);
     step(s, input);
     for (const e of s.events) counts[e.type] = (counts[e.type] || 0) + 1;

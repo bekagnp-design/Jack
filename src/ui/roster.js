@@ -89,15 +89,17 @@ const KA_TAUNT = {
   fart: 'მერე გიყნოსავ!',
 };
 
+// Short card names (one line at 14 px on a 4-column grid); the description says the rest.
+const EN_BODY_SHORT = { barrel: 'Barrel', cart: 'Cart', chair: 'Chair' };
 const KA_BODY = {
   classic: ['კლასიკა', 'მსხვილი კარტი დიდი ბამპერით და უკანა ფრთით.'],
   rocket: ['რაკეტა', 'პატარა მულტ-რაკეტა ფარფლებით და ცეცხლოვანი საქშენით.'],
   bathtub: ['აბაზანა', 'ფეხებიანი აბაზანა ბუშტებით და რეზინის იხვით.'],
   banana: ['ბანანი', 'გამოფუღუროებული გიგანტური ბანანი, კანი გვერდებზე.'],
-  barrel: ['მონეტების კასრი', 'ოქროს მონეტებით სავსე ხის კასრი.'],
-  cart: ['საყიდლების ურიკა', 'მავთულის ურიკა, გმირი კალათაში ზის.'],
+  barrel: ['კასრი', 'ოქროს მონეტებით სავსე ხის კასრი.'],
+  cart: ['ურიკა', 'საყიდლების მავთულის ურიკა, გმირი კალათაში ზის.'],
   sofa: ['დივანი', 'ფუმფულა დივანი ბალიშის ბამპერებით და ლამპით.'],
-  chair: ['საოფისე სკამი', 'მბრუნავი სავარძელი მაგიდის ვენტილატორით.'],
+  chair: ['სკამი', 'საოფისე მბრუნავი სავარძელი მაგიდის ვენტილატორით.'],
 };
 
 const TRACK_TEXT = {
@@ -134,7 +136,7 @@ export function bodyInfo(lang, id) {
   const ka = lang === 'ka' && KA_BODY[b.id];
   return {
     id: b.id,
-    name: ka ? ka[0] : b.name,
+    name: ka ? ka[0] : EN_BODY_SHORT[b.id] || b.name,
     description: ka ? ka[1] : b.description,
     index: BODY_IDS.indexOf(b.id),
   };

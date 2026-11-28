@@ -6,55 +6,146 @@ import { coinById } from '../sim/liveries.js';
 const svg = (vb, body, cls = '') =>
   `<svg class="${cls}" viewBox="${vb}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">${body}</svg>`;
 
+const INK = '#1b1030';
+const O = `stroke="${INK}" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"`;
+// a light stroke with an ink underlay (reads on any button colour)
+const line = (d, w = 5, col = '#fffaf0') =>
+  `<path d="${d}" fill="none" stroke="${INK}" stroke-width="${w + 5}" stroke-linecap="round" stroke-linejoin="round"/>` +
+  `<path d="${d}" fill="none" stroke="${col}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
+
+// Pickup items (ROUND3.md 5.2): 64 box, 3 px ink outline, original shapes.
 export const ITEM_ICONS = {
   rocket: svg(
     '0 0 64 64',
     `<g transform="rotate(45 32 32)">
-      <path d="M32 4c9 8 12 20 10 34H22C20 24 23 12 32 4z" fill="#f0f2f8"/>
-      <path d="M32 4c5 4 8 9 9 16H23c1-7 4-12 9-16z" fill="#e8304a"/>
-      <circle cx="32" cy="26" r="4.5" fill="#2fb8e0" stroke="#123" stroke-width="2"/>
-      <path d="M22 30l-8 12 9-2zM42 30l8 12-9-2z" fill="#e8304a"/>
-      <path d="M25 38h14l-3 6h-8z" fill="#555c6e"/>
-      <path d="M27 44h10c0 7-5 13-5 13s-5-6-5-13z" fill="#ffd23f"/>
-      <path d="M29.5 44h5c0 4-2.5 8-2.5 8s-2.5-4-2.5-8z" fill="#ff7a1a"/>
+      <path d="M26 41h12c0 8-6 18-6 18s-6-10-6-18z" fill="#ffd23f" ${O}/>
+      <path d="M29.6 43h4.8c0 4-2.4 8-2.4 8s-2.4-4-2.4-8z" fill="#ff7a1a"/>
+      <path d="M22 30L12 45l11-3zM42 30l10 15-11-3z" fill="#ff4d4d" ${O}/>
+      <path d="M32 4c9 8 12 21 10 37H22C20 25 23 12 32 4z" fill="#fffaf0" ${O}/>
+      <path d="M32 4c5 4.5 8 10 9.3 17H22.700C24 14 27 8.5 32 4z" fill="#ff4d4d" ${O}/>
+      <circle cx="32" cy="29" r="4.5" fill="#61f3ff" stroke="${INK}" stroke-width="2.5"/>
     </g>`
   ),
   oil: svg(
     '0 0 64 64',
-    `<path d="M10 42c0-6 7-8 12-7 2-6 10-8 15-4 5-3 15-1 15 6 5 1 6 9 0 11-4 6-14 5-18 3-6 4-17 3-20-1-5 0-6-6-4-8z" fill="#1a1a22" stroke="#6b6f88" stroke-width="2"/>
-     <path d="M20 41c3-3 8-3 11 0" stroke="#8a5cf6" stroke-width="2.5" fill="none" stroke-linecap="round"/>
-     <path d="M34 45c3-2 7-2 10 1" stroke="#2fb8e0" stroke-width="2.5" fill="none" stroke-linecap="round"/>
-     <path d="M32 6c5 8 8 12 8 17a8 8 0 0 1-16 0c0-5 3-9 8-17z" fill="#22232c" stroke="#6b6f88" stroke-width="2"/>
-     <ellipse cx="29" cy="22" rx="2" ry="3.5" fill="#9aa0bb"/>`
+    `<path d="M8 45c0-6 7-9 13-7 3-6 12-7 17-3 6-3 16 0 16 7 6 2 6 10-1 12-5 5-14 4-19 2-7 4-18 3-22-2-5-1-6-6-4-9z" fill="#2b2540" ${O}/>
+     <path d="M17 45c4-4 9-4 13-1" stroke="#b18cff" stroke-width="3" fill="none" stroke-linecap="round"/>
+     <path d="M33 50c4-3 9-3 13 0" stroke="#61f3ff" stroke-width="3" fill="none" stroke-linecap="round"/>
+     <path d="M32 4c6 9 10 14 10 19a10 10 0 0 1-20 0c0-5 4-10 10-19z" fill="#2b2540" ${O}/>
+     <path d="M27.5 20c-1.5 3-1.5 6 .5 8" stroke="#fffaf0" stroke-width="3" fill="none" stroke-linecap="round"/>`
   ),
   turbo: svg(
     '0 0 64 64',
-    `<circle cx="44" cy="17" r="12" fill="#f5e663"/>
-     <circle cx="40" cy="14" r="2.5" fill="#d9c94a"/><circle cx="48" cy="21" r="3" fill="#d9c94a"/>
-     <g transform="rotate(45 26 38)">
-       <path d="M26 16c6 6 7 14 6 22H20c-1-8 0-16 6-22z" fill="#f0f2f8"/>
-       <path d="M26 16c3 3 5 6 5.5 10h-11c.5-4 2.5-7 5.5-10z" fill="#ff5a1f"/>
-       <path d="M20 32l-5 8 6-1zM32 32l5 8-6-1z" fill="#ff5a1f"/>
-       <path d="M21 39h10c0 6-5 14-5 14s-5-8-5-14z" fill="#ffd23f"/>
-     </g>
-     <path d="M4 60l10-10M10 62l8-8M2 52l8-8" stroke="#ffd23f" stroke-width="3" stroke-linecap="round"/>`
+    `<circle cx="43" cy="20" r="15" fill="#ffd23f" ${O}/>
+     <circle cx="38" cy="15" r="3" fill="#f2a91e"/><circle cx="49" cy="24" r="4" fill="#f2a91e"/><circle cx="46" cy="11" r="1.8" fill="#f2a91e"/>
+     ${line('M5 47l8-8M4 59l9-9M15 60l6-6', 3.5)}
+     <g transform="rotate(45 30 36)">
+       <path d="M25 44h10c0 6-5 13-5 13s-5-7-5-13z" fill="#ff7a1a" ${O}/>
+       <path d="M22 36l-7 11 8-2zM38 36l7 11-8-2z" fill="#ff4d4d" ${O}/>
+       <path d="M30 14c7 6 9 16 8 30H22c-1-14 1-24 8-30z" fill="#fffaf0" ${O}/>
+       <path d="M30 14c4 3.5 6 8 7 13H23c1-5 3-9.5 7-13z" fill="#ff4d4d" ${O}/>
+     </g>`
   ),
   shield: svg(
     '0 0 64 64',
-    `<path d="M32 4l22 8v16c0 15-10 26-22 32C20 54 10 43 10 28V12z" fill="#2fb8e0" stroke="#e8fbff" stroke-width="3"/>
-     <path d="M32 10l16 6v12c0 11-7 19-16 24z" fill="#1b7fa8"/>
-     <path d="M22 31l7 7 13-15" stroke="#fff" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`
+    `<circle cx="32" cy="32" r="26" fill="#61f3ff" ${O}/>
+     <circle cx="32" cy="32" r="19.5" fill="#b9fbff"/>
+     <path d="M13 26c2-8 8-13 15-14" stroke="#fff" stroke-width="4.5" fill="none" stroke-linecap="round"/>
+     <path d="M32.0 19.5 L35.4 28.3 L44.8 28.8 L37.5 34.8 L39.9 43.9 L32.0 38.8 L24.1 43.9 L26.5 34.8 L19.2 28.8 L28.6 28.3Z" fill="#ffd23f" stroke="${INK}" stroke-width="2.5" stroke-linejoin="round"/>`
   ),
   bomb: svg(
     '0 0 64 64',
-    `<circle cx="28" cy="38" r="20" fill="#23252f" stroke="#6b6f88" stroke-width="2"/>
-     <circle cx="21" cy="31" r="5" fill="#4a4e63"/>
-     <rect x="34" y="14" width="10" height="9" rx="2" transform="rotate(35 39 18)" fill="#555c6e"/>
-     <path d="M42 14c4-6 9-6 12-3" stroke="#c99a2e" stroke-width="3" fill="none" stroke-linecap="round"/>
-     <path d="M56 6l2 4 4 1-4 2-1 4-2-4-4-1 4-2z" fill="#ffd23f"/>
-     <text x="28" y="45" font-size="14" font-weight="900" text-anchor="middle" fill="#ff5a1f" font-family="system-ui,sans-serif">$</text>`
+    `${line('M40 17c3-8 9-10 14-6', 3.5, '#ff9f1c')}
+     <path d="M55.0 1.0 L57.1 5.9 L62.0 8.0 L57.1 10.1 L55.0 15.0 L52.9 10.1 L48.0 8.0 L52.9 5.9Z" fill="#ffd23f" stroke="${INK}" stroke-width="2" stroke-linejoin="round"/>
+     <rect x="33" y="13" width="12" height="10" rx="2.5" transform="rotate(32 39 18)" fill="#8f86ad" ${O}/>
+     <circle cx="28" cy="39" r="21" fill="#4a3478" ${O}/>
+     <path d="M12 33c2-7 7-11 13-12" stroke="#b9a6e6" stroke-width="4" fill="none" stroke-linecap="round"/>
+     <path d="M14 36l11 5v3.500a5.5 5.5 0 0 1-11-1zM42 36l-11 5v3.500a5.5 5.5 0 0 0 11-1z" fill="#fffaf0" stroke="${INK}" stroke-width="2.5" stroke-linejoin="round"/>
+     <circle cx="21.5" cy="43" r="2.4" fill="${INK}"/><circle cx="34.5" cy="43" r="2.4" fill="${INK}"/>
+     <path d="M22 53q6-4 12 0" stroke="${INK}" stroke-width="3" fill="none" stroke-linecap="round"/>`
+  ),
+  ball: svg(
+    '0 0 64 64',
+    `<path d="M9 40q-3 9 3 17M3 31q-4 14 2 26" stroke="${INK}" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+     <circle cx="37" cy="31" r="22" fill="#ff8c1a" ${O}/>
+     <path d="M17.5 28l6.5 8 6.5-8 6.5 8 6.5-8 6.5 8 6-7.4" fill="none" stroke="${INK}" stroke-width="10" stroke-linejoin="round" stroke-linecap="butt"/>
+     <path d="M17 28l7 8 6.5-8 6.5 8 6.5-8 6.5 8 6.6-8" fill="none" stroke="#fff3d6" stroke-width="5" stroke-linejoin="round" stroke-linecap="butt"/>
+     <circle cx="37" cy="31" r="22" fill="none" ${O}/>
+     <path d="M23 20c3-5 8-8 13-8.5" stroke="#ffd9a8" stroke-width="4" fill="none" stroke-linecap="round"/>`
   ),
 };
+
+// Hero skill behaviours (ROUND3.md 4.4): light shapes with ink outlines, drawn to sit on
+// the hero's accent colour.
+export const SKILL_ICONS = {
+  burst: svg(
+    '0 0 64 64',
+    `${line('M4 22h12M2 34h10M6 46h12', 3.5)}
+     <path d="M41 3L18 35h14l-7 26 27-34H37l8-24z" fill="#ffd23f" ${O}/>`
+  ),
+  smash: svg(
+    '0 0 64 64',
+    `<path d="M48.8 1.2 L50.6 9.8 L59.1 7.8 L54.3 15.2 L61.8 19.8 L53.2 21.6 L55.2 30.1 L47.8 25.3 L43.2 32.8 L41.4 24.2 L32.9 26.2 L37.7 18.8 L30.2 14.2 L38.8 12.4 L36.8 3.9 L44.2 8.7Z" fill="#ffd23f" ${O}/>
+     <g transform="rotate(38 30 36)">
+       <rect x="27" y="40" width="7" height="20" rx="3.5" fill="#b9793f" ${O}/>
+       <rect x="23" y="6" width="15" height="38" rx="7.5" fill="#ffd9a0" ${O}/>
+       <path d="M27 14v20" stroke="#fffaf0" stroke-width="3" stroke-linecap="round"/>
+     </g>`
+  ),
+  pop: svg(
+    '0 0 64 64',
+    `${line('M32 5a27 27 0 0 1 27 27M32 59A27 27 0 0 1 5 32', 4)}
+     ${line('M32 15a17 17 0 1 1-.1 0z', 4.5, '#ffd23f')}
+     <circle cx="32" cy="32" r="8" fill="#fffaf0" ${O}/>`
+  ),
+  grapple: svg(
+    '0 0 64 64',
+    `${line('M45 13v24a13 13 0 0 1-26 0v-6', 6.5)}
+     <path d="M9 34l10-13 10 13z" fill="#ffd23f" ${O}/>
+     <circle cx="45" cy="9" r="5.5" fill="none" stroke="${INK}" stroke-width="8"/>
+     <circle cx="45" cy="9" r="5.5" fill="none" stroke="#fffaf0" stroke-width="3.5"/>`
+  ),
+  trap: svg(
+    '0 0 64 64',
+    `<path d="M5 50c0-5 7-8 14-7 5-4 16-4 21-1 8-2 19 1 19 7 0 6-9 9-19 8-7 3-19 3-24 0-6 0-11-3-11-7z" fill="#61f3ff" ${O}/>
+     <path d="M15 51c4-3 9-3 13-1" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round"/>
+     <path d="M32 4l19 33H13z" fill="#ffd23f" ${O}/>
+     <path d="M32 15v11" stroke="${INK}" stroke-width="4.5" stroke-linecap="round"/><circle cx="32" cy="32" r="2.6" fill="${INK}"/>`
+  ),
+  ram: svg(
+    '0 0 64 64',
+    `<path d="M15 34C4 31 1 19 6 8c3 9 8 14 16 16zM49 34c11-3 14-15 9-26-3 9-8 14-16 16z" fill="#fffaf0" ${O}/>
+     <path d="M11 46a21 21 0 0 1 42 0v8H11z" fill="#c9ccdc" ${O}/>
+     <path d="M11 46h42v8H11z" fill="#ffd23f" ${O}/>
+     <path d="M28 25h8v26l-4 6-4-6z" fill="#ffd23f" ${O}/>
+     <circle cx="19" cy="50" r="1.8" fill="${INK}"/><circle cx="45" cy="50" r="1.8" fill="${INK}"/>`
+  ),
+  bounce: svg(
+    '0 0 64 64',
+    `${line('M17 59h30L17 50l30-8-30-8 15-5', 4.5)}
+     <path d="M32 3l15 17H38v8H26v-8h-9z" fill="#ffd23f" ${O}/>`
+  ),
+  magnet: svg(
+    '0 0 64 64',
+    `<g transform="rotate(-24 32 34)">
+       <path d="M11 12v22a21 21 0 0 0 42 0V12H38v22a6 6 0 0 1-12 0V12z" fill="#ff4d4d" ${O}/>
+       <path d="M11 12h15v11H11zM38 12h15v11H38z" fill="#fffaf0" ${O}/>
+     </g>
+     ${line('M10 5l2 6M3 13l6 3M52 3l1 6M61 9l-5 3', 3, '#ffd23f')}`
+  ),
+};
+
+/** RESET button / banner: a kart under a parachute. */
+export const RESET_ICON = svg(
+  '0 0 64 64',
+  `<path d="M7 29l25 21M57 29L32 50M23.5 29L32 50M40.5 29L32 50" stroke="${INK}" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+   <path d="M5 30a27 25 0 0 1 54 0q-6.750-6-13.5 0q-6.750-6-13.5 0q-6.750-6-13.5 0q-6.750-6-13.5 0z" fill="#fffaf0" ${O}/>
+   <path d="M18.5 30C19 17 24 8 32 5c8 3 13 12 13.5 25q-6.750-6-13.5 0q-6.750-6-13.5 0z" fill="#ff4d4d" ${O}/>
+   <path d="M32 5v25" stroke="${INK}" stroke-width="2.5"/>
+   <rect x="21" y="47" width="22" height="10" rx="4" fill="#ffd23f" ${O}/>
+   <circle cx="24" cy="58" r="3.5" fill="${INK}"/><circle cx="40" cy="58" r="3.5" fill="${INK}"/>`,
+  'be-reset-icon'
+);
 
 /** Look-back button: a cartoon rear-view mirror with an eye in it (ink outlines). */
 export const LOOKBACK_ICON = svg(

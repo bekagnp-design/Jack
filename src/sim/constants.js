@@ -11,7 +11,9 @@ export const FINISH_GRACE_TICKS = 12 * TICK_RATE;
 /** Hard cap on race length (safety for replay verification). */
 export const MAX_RACE_TICKS = 6 * 60 * TICK_RATE;
 
-export const ITEM_TYPES = /** @type {const} */ (['rocket', 'oil', 'turbo', 'shield', 'bomb']);
+export const ITEM_TYPES = /** @type {const} */ (['rocket', 'oil', 'turbo', 'shield', 'bomb', 'ball']);
+/** Wire / hash codes of the held item (append only). */
+export const ITEM_CODE = Object.freeze({ rocket: 1, oil: 2, turbo: 3, shield: 4, bomb: 5, ball: 6 });
 
 /** Item box respawn delay after pickup. */
 export const BOX_RESPAWN_TICKS = Math.round(4.5 * TICK_RATE); // items.js BOX_RESPAWN is authoritative
@@ -43,4 +45,24 @@ export const EVENT_TYPES = /** @type {const} */ ([
   'finish', // {kartId, rank, tick}
   'collide', // {a, b, impulse}  kart-kart, or {a, b:-1, impulse} kart-wall
   'surface', // {kartId, surface} when a kart's surface type changes (tyre/grass sfx)
+  // ---- round 3 (ROUND3.md) ----
+  'reset_start', // {kartId, reason, auto, fromX, fromY, fromZ, x, y, z}  kart lifted + teleported above the road
+  'reset_lift', // {kartId, reason, auto, x, y, z}  same tick as reset_start: the OLD place (hook / balloon pop)
+  'reset_drop', // {kartId, x, y, z}  same tick: the NEW place, y = road + 4 m (parachute opens)
+  'reset_land', // {kartId, x, z}  touchdown
+  'skill_ready', // {kartId}
+  'skill_use', // {kartId, skill, hero, archetype, variant, targetId}
+  'skill_hit', // {kartId (victim), by, skill}   plus the usual hit {cause:'skill'|'trap'}
+  'skill_end', // {kartId, skill}
+  'skill_land', // {kartId, x, z}   bounce touchdown
+  'skill_steal', // {kartId, from, item}
+  'item_pop', // {item, x, z}   world item removed by a push skill / bomb blast
+  'trap_drop', // {kartId, x, z, skin, item}
+  'hop', // {kartId}
+  'drift_end', // {kartId, ticks}
+  'ball_throw', // {kartId, backward, item}
+  'ball_bounce', // {item, x, z}
+  'ball_hit', // {kartId (victim), by, item, x, z}   plus hit {cause:'ball'} when it lands
+  'brake_skid', // {kartId, speed}  hard pedal braking at speed (edge + every 20 ticks while held)
+  'reverse', // {kartId, on}
 ]);

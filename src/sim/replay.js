@@ -2,9 +2,13 @@
 // livery, input log). The server re-runs it headless (Node) and compares the result.
 //
 // Input log: one byte per RACING-or-COUNTDOWN tick, starting at tick 1:
-//   bit0 = left, bit1 = right, bit2 = useItem, bit3 = lookBack (added later: logs written
-//   before it never set bit3, so they decode with lookBack = false and replay unchanged).
+//   v1: bit0 = left, bit1 = right, bit2 = useItem, bit3 = lookBack
+//   v2: + bit4 = gas, bit5 = brake, bit6 = useSkill, bit7 = reset   (REPLAY_VERSION = 2)
 // Encoded as a base64 string for transport (encodeLog/decodeLog).
+//
+// Replay header: { v, seed, track, livery, log, hash }. A missing `v` means version 1.
+// A v1 log replays as AUTO-GAS (gas held every tick, no brake / skill / reset) under the
+// CURRENT rules: result hashes of races recorded before round 3 are not reproduced.
 
 import { createRace, step } from './race.js';
 import { MAX_RACE_TICKS } from './constants.js';
@@ -14,18 +18,52 @@ import { buildTrack } from './track.js';
 /** Track definitions by id (every registered track can be verified). */
 export const TRACKS = Object.freeze(Object.fromEntries(TRACK_LIST.map((t) => [t.id, t])));
 
-export function encodeInput(input) {
-  return (input.left ? 1 : 0) | (input.right ? 2 : 0) | (input.useItem ? 4 : 0) | (input.lookBack ? 8 : 0);
+export const REPLAY_VERSION = 2;
+
+/** Version of a replay header ({v, seed, track, livery, log, hash}); missing v = 1. */
+export function replayVersion(header) {
+  return header?.v ?? 1;
 }
 
-export function decodeInput(b) {
-  return { left: (b & 1) !== 0, right: (b & 2) !== 0, useItem: (b & 4) !== 0, lookBack: (b & 8) !== 0 };
+/** One byte per tick (always the v2 layout; a v1 reader only looks at bits 0-3). */
+export function encodeInput(input) {
+  const gas = input.throttle != null ? input.throttle > 0.5 : input.gas === undefined || !!input.gas;
+  const brake = input.brake === true || (typeof input.brake === 'number' && input.brake >= 0.5);
+  return (
+    (input.left ? 1 : 0) |
+    (input.right ? 2 : 0) |
+    (input.useItem ? 4 : 0) |
+    (input.lookBack ? 8 : 0) |
+    (gas ? 16 : 0) |
+    (brake ? 32 : 0) |
+    (input.useSkill ? 64 : 0) |
+    (input.reset ? 128 : 0)
+  );
+}
+
+/**
+ * @param {number} b
+ * @param {number} [version=REPLAY_VERSION]  1: bits 4-7 are ignored, gas is always on
+ */
+export function decodeInput(b, version = REPLAY_VERSION) {
+  const v1 = version < 2;
+  return {
+    left: (b & 1) !== 0,
+    right: (b & 2) !== 0,
+    useItem: (b & 4) !== 0,
+    lookBack: (b & 8) !== 0,
+    gas: v1 ? true : (b & 16) !== 0,
+    brake: v1 ? false : (b & 32) !== 0,
+    useSkill: v1 ? false : (b & 64) !== 0,
+    reset: v1 ? false : (b & 128) !== 0,
+  };
 }
 
 /** Recorder used by the client during a race. */
 export function createRecorder() {
   const bytes = [];
   return {
+    version: REPLAY_VERSION,
     push(input) {
       bytes.push(encodeInput(input));
     },
@@ -80,7 +118,8 @@ export function decodeLog(str) {
  * "no buttons" until the race finishes (or MAX_RACE_TICKS).
  * @param {number|string} seed
  * @param {ArrayLike<number>|string} inputLog bytes or base64
- * @param {{trackId?:string, track?:Object, player?:Object, botCount?:number, playerGridSlot?:number}} [opts]
+ * @param {{version?:number, trackId?:string, track?:Object, player?:Object, botCount?:number, playerGridSlot?:number, laps?:number}} [opts]
+ *   version: replay version of the log (default REPLAY_VERSION; pass replayVersion(header))
  * @returns {import('./race.js').RaceResult}
  */
 export function record(seed, inputLog, opts = {}) {
@@ -100,9 +139,10 @@ export function record(seed, inputLog, opts = {}) {
     laps: opts.laps,
   });
   let t = 0;
-  const idle = { left: false, right: false, useItem: false, lookBack: false };
+  const version = opts.version ?? REPLAY_VERSION;
+  const idle = decodeInput(0, version); // v1: auto-gas, no buttons; v2: nothing pressed
   while (state.phase !== 'finished' && state.tick < MAX_RACE_TICKS) {
-    const input = t < log.length ? decodeInput(log[t]) : idle;
+    const input = t < log.length ? decodeInput(log[t], version) : idle;
     t++;
     step(state, input);
   }

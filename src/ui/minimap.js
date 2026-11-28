@@ -40,7 +40,7 @@ export function createMinimap(canvas) {
       if (z < minZ) minZ = z;
       if (z > maxZ) maxZ = z;
     }
-    const pad = 8;
+    const pad = 11;
     const scale = Math.min((cssW - 2 * pad) / (maxX - minX || 1), (cssH - 2 * pad) / (maxZ - minZ || 1));
     fit = {
       scale,
@@ -54,7 +54,7 @@ export function createMinimap(canvas) {
     g.scale(dpr, dpr);
     const lake = track.scenery?.lake;
     if (lake) {
-      g.fillStyle = 'rgba(60,150,220,.45)';
+      g.fillStyle = '#2f6fb8';
       g.beginPath();
       g.ellipse(fit.ox + lake.cx * scale, fit.oz + lake.cz * scale, lake.rx * scale, lake.rz * scale, 0, 0, Math.PI * 2);
       g.fill();
@@ -68,21 +68,24 @@ export function createMinimap(canvas) {
     }
     path.closePath();
     g.lineJoin = 'round';
-    g.strokeStyle = 'rgba(0,0,0,.55)';
-    g.lineWidth = 7;
+    g.lineCap = 'round';
+    g.strokeStyle = '#1b1030';
+    g.lineWidth = 8.5;
     g.stroke(path);
-    g.strokeStyle = 'rgba(255,255,255,.85)';
-    g.lineWidth = 3.5;
+    g.strokeStyle = '#fffaf0';
+    g.lineWidth = 4;
     g.stroke(path);
     // start line
     const sx = fit.ox + track.px[0] * scale;
     const sz = fit.oz + track.pz[0] * scale;
-    g.strokeStyle = '#ffd23f';
-    g.lineWidth = 3;
-    g.beginPath();
-    g.moveTo(sx - track.nx[0] * 6, sz - track.nz[0] * 6);
-    g.lineTo(sx + track.nx[0] * 6, sz + track.nz[0] * 6);
-    g.stroke();
+    for (const [col, lw, len] of [['#1b1030', 6.5, 7.5], ['#ffd23f', 3.5, 6.5]]) {
+      g.strokeStyle = col;
+      g.lineWidth = lw;
+      g.beginPath();
+      g.moveTo(sx - track.nx[0] * len, sz - track.nz[0] * len);
+      g.lineTo(sx + track.nx[0] * len, sz + track.nz[0] * len);
+      g.stroke();
+    }
     cache = c;
   }
 
@@ -109,10 +112,10 @@ export function createMinimap(canvas) {
           continue;
         }
         ctx.fillStyle = k.livery?.color || '#ccc';
-        ctx.strokeStyle = 'rgba(0,0,0,.7)';
-        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = '#1b1030';
+        ctx.lineWidth = 1.8;
         ctx.beginPath();
-        ctx.arc(ox + k.x * scale, oz + k.z * scale, 3.2, 0, Math.PI * 2);
+        ctx.arc(ox + k.x * scale, oz + k.z * scale, 3.4, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       }
@@ -121,16 +124,19 @@ export function createMinimap(canvas) {
         const y = oz + me.z * scale;
         const c = Math.cos(me.heading);
         const s = Math.sin(me.heading);
-        ctx.fillStyle = me.livery?.color || '#e8304a';
-        ctx.strokeStyle = '#fff';
-        ctx.lineWidth = 2;
+        // the player: a big yellow arrow with an ink outline (always on top)
+        ctx.lineJoin = 'round';
         ctx.beginPath();
-        ctx.moveTo(x + c * 7, y + s * 7);
-        ctx.lineTo(x - c * 4 - s * 4.5, y - s * 4 + c * 4.5);
-        ctx.lineTo(x - c * 4 + s * 4.5, y - s * 4 - c * 4.5);
+        ctx.moveTo(x + c * 8.5, y + s * 8.5);
+        ctx.lineTo(x - c * 5 - s * 5.5, y - s * 5 + c * 5.5);
+        ctx.lineTo(x - c * 2.2, y - s * 2.2);
+        ctx.lineTo(x - c * 5 + s * 5.5, y - s * 5 - c * 5.5);
         ctx.closePath();
-        ctx.fill();
+        ctx.strokeStyle = '#1b1030';
+        ctx.lineWidth = 4.5;
         ctx.stroke();
+        ctx.fillStyle = '#ffd23f';
+        ctx.fill();
       }
     },
   };

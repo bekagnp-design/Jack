@@ -3,7 +3,8 @@
 // Arcade-realistic single-track ("bicycle") model, integrated with 4 fixed substeps per
 // 60 Hz tick:
 //   - body-frame state: u (forward m/s), v (lateral m/s, + = right), r (yaw rate, + = right)
-//   - auto throttle -> engine torque curve (rpm locked to rear wheel speed, no gearbox,
+//   - pedals (gas / brake / reverse, ROUND3.md section 2; a missing input.gas means
+//     auto-gas for legacy callers) -> engine torque curve (rpm locked to rear wheel speed, no gearbox,
 //     centrifugal clutch at low speed), rev limiter, aero drag + rolling resistance
 //   - front / rear lateral tyre forces from slip angles with a saturating "Pacejka-lite"
 //     curve (peak, then a gentle fall-off => slides hold instead of snapping back)
@@ -27,9 +28,19 @@
 //   brake   0..1 applied rear brake (input.brake + steer-brake aid; brake-light / sfx)
 //   _ps / _gy / _spinLeft / _spinPrev / _spinDir  internal (keep them, replays need them)
 //
-// Inputs read: steer (analog, overrides left/right), left, right, throttle (default 1),
-// brake (optional 0..1, rear brake; bots may use it). Driver aids for one-touch steering:
-// holding full lock at speed lifts the throttle and trail-brakes the rear (=> slide + scrub).
+// Inputs read: steer (analog, overrides left/right), left, right, gas (bool; undefined =
+// auto-gas), brake (bool or 0..1), throttle (analog 0..1, overrides gas; bots).
+//   throttle = input.throttle ?? (input.gas === undefined || input.gas ? 1 : 0)
+//   brake    = input.brake === true ? 1 : number ? clamp : 0
+// Pedal rules (non-analog inputs): gas + brake together => the brake wins; brake held at
+// standstill with the gas off for REVERSE_DELAY_TICKS => reverse (kart.reverse); a brake
+// press EDGE with gas + steer held above 12 m/s => hop + drift (kart.drift = -1 | +1).
+// Driver aids for one-touch steering: holding full lock at speed lifts the throttle and
+// trail-brakes the rear (=> slide + scrub); halved (manualAidScale) for pedal drivers.
+//
+// Round-3 kart fields written here: gas, reverse, hop / hopTicks (set at the drift hop,
+// counted down by race.js), drift, driftTicks, and the one-tick event hints _evHop,
+// _evDriftEnd (ticks), _evBoost, _evSkid that race.js turns into events.
 
 import { DT, KART_COUNT } from './constants.js';
 import { approach, atan, atan2, clamp, cos, q, sin, TAU, wrapAngle } from './math.js';
@@ -79,7 +90,7 @@ import { surfaceAt } from './track.js';
  */
 
 /** @returns {Kart} */
-export function createKart({ id, x, z, y, heading, isPlayer, name, botSkill, livery }) {
+export function createKart({ id, x, z, y, heading, isPlayer, name, botSkill, livery, hero }) {
   return {
     id,
     name,
@@ -126,6 +137,52 @@ export function createKart({ id, x, z, y, heading, isPlayer, name, botSkill, liv
     livery,
     input: null,
     gridSlot: 0,
+    // ---- round 3: pedals / drift (kart.js)
+    gas: false, // resolved throttle > 0.5 this tick
+    reverse: false,
+    hop: 0, // 0..1 cosmetic hop height hint
+    hopTicks: 0,
+    drift: 0, // -1 left, +1 right, 0 none
+    driftTicks: 0,
+    // ---- round 3: reset (reset.js)
+    resetTicks: 0,
+    resetCooldown: 0,
+    ghostTicks: 0,
+    safeS: -1,
+    stuckTicks: 0,
+    wallTicks: 0,
+    wrongTicks: 0,
+    outTicks: 0,
+    airTicks: 0,
+    rollTicks: 0,
+    resetCount: 0,
+    // ---- round 3: hero skill (skills.js)
+    hero: hero || 'doge',
+    skill: '',
+    skillCharge: 0, // 1/100 points, full = SKILL_FULL * 100
+    skillTicks: 0,
+    skillWindup: 0,
+    ramTicks: 0,
+    tetherTo: -1,
+    skillImmuneTicks: 0,
+    overtakeCd: 0,
+    bounceAir: false,
+    _ramHit: 0,
+    _pp: id + 1, // place one tick ago (overtake charge)
+    // input edges / pedal state
+    _pb: false, // brake pedal held last tick
+    _pg: false, // gas pedal held last tick
+    _pr: false, // reset button held last tick
+    _pk: false, // skill button held last tick
+    _rev: 0, // ticks at standstill with the brake held (reverse delay)
+    _driftRel: 0, // ticks without brake and steer while drifting
+    _skidTicks: 0,
+    _startEdge: -1000, // tick of the last gas press edge (rocket start)
+    _startDone: false,
+    _evHop: 0,
+    _evDriftEnd: 0,
+    _evBoost: 0,
+    _evSkid: 0,
     // internal physics state
     _ps: 0, // speed value written last tick (detects external edits of kart.speed)
     _gy: y, // ground-follow height without kerb bump
@@ -176,6 +233,20 @@ export const KART_PARAMS = {
   autoLift: 0.8, // driver aid: throttle lift at full lock and high speed
   steerBrake: 0.6, // driver aid: rear brake at full lock and high speed (0..1 of brakeForce)
   brakeForce: 2600, // N max rear brake force
+  frontBrake: 800, // N extra front brake of the brake pedal / analog brake (not the steer aid)
+  engineBrake: 420, // N engine braking with the throttle closed above 2 m/s
+  reverseForce: 0.45, // x peakForce while reversing
+  reverseTop: 7, // m/s reverse top speed
+  manualAidScale: 0.5, // autoLift / steerBrake factor for pedal drivers
+  driftMinSpeed: 12, // m/s to start a drift
+  driftEndSpeed: 8, // m/s below which a drift ends
+  driftGrip: 0.8, // rear grip factor while drifting
+  driftYaw: 0.55, // rad/s yaw assist towards the drift side
+  driftYawGain: 800, // N m per rad/s of driftYaw
+  driftStabSoft: 0.45, // rad body slip allowed while drifting (stabSoft otherwise)
+  launchBoost: 0.45, // extra drive at standstill, fading to 0 at launchSpeed (0-20 m/s in ~3 s)
+  launchSpeed: 14, // m/s
+  gasBrake: 1500, // N: the gas pedal brakes a backward roll before it drives forward
   autoLiftFrom: 12, // m/s where auto-lift starts (full effect 12 m/s later)
   // effects
   boostForce: 1500, // N extra thrust while boostTicks > 0 ("to the moon")
@@ -192,6 +263,33 @@ const IDLE_RPM = 2200;
 const SUBSTEPS = 4;
 const AIR_LAUNCH = 1.1; // launch when the crest needs more than this many g downwards
 const U_MIN = 1.5; // m/s floor for slip-angle denominators
+export const REVERSE_DELAY_TICKS = 12;
+export const HOP_TICKS = 10;
+export const DRIFT_RELEASE_TICKS = 12;
+export const DRIFT_TURBO_1 = 66; // ticks of drift for the small mini-turbo (36 ticks)
+export const DRIFT_TURBO_2 = 132; // ... for the big one (60 ticks)
+
+/** End the current drift (if any). turbo = it ended cleanly with the gas still held. */
+function endDrift(kart, turbo) {
+  if (!kart.drift) return;
+  const t = kart.driftTicks;
+  kart._evDriftEnd = t > 0 ? t : 1;
+  if (turbo && t >= DRIFT_TURBO_1) {
+    const b = t >= DRIFT_TURBO_2 ? 60 : 36;
+    if (kart.boostTicks < b) kart.boostTicks = b;
+    kart._evBoost = 1;
+  }
+  kart.drift = 0;
+  kart.driftTicks = 0;
+  kart._driftRel = 0;
+}
+
+/** Drop a drift without any reward (reset, external cancel). */
+export function cancelDrift(kart) {
+  kart.drift = 0;
+  kart.driftTicks = 0;
+  kart._driftRel = 0;
+}
 
 /**
  * Surface tables: grip factor, extra rolling-resistance coefficient, extra drag N per m/s
@@ -271,6 +369,10 @@ export function stepKart(kart, input, track, dt = DT) {
 
   // --- spin-out bookkeeping
   const spinning = kart.spinTicks > 0;
+  kart._evHop = 0;
+  kart._evDriftEnd = 0;
+  kart._evBoost = 0;
+  kart._evSkid = 0;
   if (spinning) {
     if (kart._spinPrev <= 0 || kart.spinTicks > kart._spinPrev) {
       // new spin (or re-hit while spinning): add a full turn in the slide direction
@@ -289,27 +391,82 @@ export function stepKart(kart, input, track, dt = DT) {
   if (spinning) target = 0;
   const fwd0 = kart.vx * cos(kart.heading) + kart.vz * sin(kart.heading);
   const spd0 = fwd0 < 0 ? -fwd0 : fwd0;
+
+  // --- pedals (ROUND3.md 1.1): analog throttle (bots) > gas boolean > auto-gas (legacy)
+  const analog = input.throttle != null;
+  const thrIn = analog ? clamp(input.throttle, 0, 1) : input.gas === undefined ? 1 : input.gas ? 1 : 0;
+  const brakeIn = input.brake === true ? 1 : typeof input.brake === 'number' ? clamp(input.brake, 0, 1) : 0;
+  const pedals = !analog && typeof input.gas === 'boolean';
+  const gasHeld = thrIn > 0.5;
+  const brakeHeld = brakeIn >= 0.5;
+  kart.gas = gasHeld;
+
+  // --- hop + drift (pedal drivers only; bots do not drift)
+  const steerDir = target > 0.3 ? 1 : target < -0.3 ? -1 : 0;
+  if (kart.drift !== 0) {
+    if (spinning || !kart.onGround) endDrift(kart, false);
+    else if (!gasHeld || fwd0 < P.driftEndSpeed) endDrift(kart, false);
+    else if (!brakeHeld && steerDir === 0) {
+      if (++kart._driftRel >= DRIFT_RELEASE_TICKS) endDrift(kart, true);
+    } else kart._driftRel = 0;
+  } else if (pedals && !spinning && brakeHeld && !kart._pb && gasHeld && steerDir !== 0 && fwd0 > P.driftMinSpeed && kart.onGround) {
+    kart.drift = steerDir;
+    kart.driftTicks = 0;
+    kart._driftRel = 0;
+    kart.hopTicks = HOP_TICKS;
+    kart._evHop = 1;
+  }
+  const drifting = kart.drift !== 0;
+  if (drifting) {
+    kart.driftTicks++;
+    // steering the drift way tightens, the other way widens; the wheel never flips side
+    target = kart.drift * clamp(0.5 + 0.5 * target * kart.drift, 0.1, 1);
+  }
+
+  // --- reverse: brake held at standstill with the gas off
+  if (!analog && !spinning && !drifting && brakeHeld && !gasHeld) {
+    if (!kart.reverse) {
+      if (spd0 < 0.6) {
+        if (++kart._rev >= REVERSE_DELAY_TICKS) kart.reverse = true;
+      } else kart._rev = 0;
+    }
+  } else {
+    kart.reverse = false;
+    kart._rev = 0;
+  }
+  const reversing = kart.reverse;
   const towardLock = target * kart.steer >= 0 && (target < 0 ? -target : target) > (kart.steer < 0 ? -kart.steer : kart.steer);
   const rate = (towardLock ? P.steerRateIn : P.steerRateOut) / (1 + spd0 / 45);
   kart.steer = approach(kart.steer, target, rate * dt);
 
-  let throttle = spinning ? 0 : input.throttle != null ? clamp(input.throttle, 0, 1) : 1;
-  // auto-accelerate driver aid: lift a little when holding full lock at speed (like a real
-  // driver would), which also lets the slide scrub speed for hairpins
+  let throttle = spinning || reversing ? 0 : thrIn;
+  // the brake pedal: wins over the gas (no drive), does nothing while drifting / reversing
+  let pedalBrake = spinning || reversing || drifting ? 0 : brakeIn;
+  if (!analog && pedalBrake >= 0.5) throttle = 0;
+  // one-touch driver aid: lift a little when holding full lock at speed (like a real
+  // driver would), which also lets the slide scrub speed for hairpins. Pedal drivers get
+  // half of it; none while drifting.
   const st = kart.steer < 0 ? -kart.steer : kart.steer;
-  const aidK = st * st * st * clamp((spd0 - P.autoLiftFrom) / 12, 0, 1);
+  let aidK = st * st * st * clamp((spd0 - P.autoLiftFrom) / 12, 0, 1);
+  if (pedals) aidK *= P.manualAidScale;
+  if (drifting || reversing) aidK = 0;
   throttle *= 1 - P.autoLift * aidK;
   kart.throttle = throttle;
-  let brake = spinning ? 0 : input.brake != null ? clamp(input.brake, 0, 1) : 0;
-  brake += P.steerBrake * aidK;
+  let brake = pedalBrake + P.steerBrake * aidK;
   if (brake > 1) brake = 1;
   kart.brake = brake;
+  // hard pedal braking at speed: skid hint (race.js -> brake_skid event)
+  if (pedalBrake >= 0.5 && fwd0 > 10 && kart.onGround) {
+    if (kart._skidTicks % 20 === 0) kart._evSkid = 1;
+    kart._skidTicks++;
+  } else kart._skidTicks = 0;
 
   const sf = SURF[kart.surface] || SURF.road;
   const boosting = kart.boostTicks > 0;
   const slowed = kart.slowTicks > 0;
   const inAir = !kart.onGround;
-  const gripScale = inAir ? 0 : sf.grip;
+  // a bounce-skill jump keeps half of the steering in the air
+  const gripScale = inAir ? (kart.bounceAir ? 0.5 : 0) : sf.grip;
 
   // --- integrate body dynamics in substeps
   const h = dt / SUBSTEPS;
@@ -357,19 +514,19 @@ export function stepKart(kart, input, track, dt = DT) {
     if (lt > 1) lt = 1;
     const loadGrip = 1 - P.loadSens * lt * lt;
     const maxF = P.muFront * fzF * gripScale * loadGrip;
-    const maxR = P.muRear * fzR * gripScale * loadGrip;
+    const maxR = P.muRear * fzR * gripScale * loadGrip * (drifting ? P.driftGrip : 1);
 
     // steering angle: speed-sensitive lock + counter-steer assist towards the velocity
     const au = u < 0 ? -u : u;
     let delta = kart.steer * maxSteerAngle(u);
-    if (au > 3) {
+    if (u > 3) {
       const beta = atan2(v, au);
       let cs = beta * P.counterSteer;
       if (cs > P.counterSteerMax) cs = P.counterSteerMax;
       else if (cs < -P.counterSteerMax) cs = -P.counterSteerMax;
       delta += cs;
     }
-    if (u < 0) delta = -delta;
+    // (reverse keeps the same wheel angle: the kart backs the other way, like a real one)
     const cd = cos(delta);
     const sd = sin(delta);
 
@@ -388,11 +545,19 @@ export function stepKart(kart, input, track, dt = DT) {
     let drive = throttle * P.peakForce * torqueCurve(engRpm);
     if (rpmWheel > limiter) drive = 0;
     else if (rpmWheel > limiter - 400) drive *= (limiter - rpmWheel) / 400;
+    if (u >= 0 && u < P.launchSpeed) drive *= 1 + P.launchBoost * (1 - u / P.launchSpeed);
     if (slowed) drive *= P.slowPower;
-    if (u < -0.5) drive *= 0.6; // rolling backwards: clutch slips
+    if (u < -0.5) drive = drive * 0.6 + throttle * P.gasBrake; // rolling backwards: clutch slips, gas brakes the roll
+    if (reversing) {
+      // reverse gear: gentle drive backwards, fading out at the reverse top speed
+      drive = -P.reverseForce * P.peakForce * brakeIn;
+      if (u < -(P.reverseTop - 1.5)) drive *= clamp((P.reverseTop + u) / 1.5, 0, 1);
+      if (slowed) drive *= P.slowPower;
+    }
     // rear friction circle
     // rear friction circle (the clutch/tyre never spend more than tractionShare on drive)
     if (drive > maxR * P.tractionShare) drive = maxR * P.tractionShare;
+    else if (drive < -maxR * P.tractionShare) drive = -maxR * P.tractionShare;
     // rocket thrust fades out approaching the boost top speed
     let thrust = 0;
     if (boosting && u < P.boostTopSpeed) {
@@ -402,13 +567,23 @@ export function stepKart(kart, input, track, dt = DT) {
     // rear-axle brake (karts brake the rear only): explicit input + steer-brake aid.
     // Uses the rear friction circle, so braking into a corner unsettles the rear (slide).
     let fx = drive;
+    let fFront = 0; // front brake (pedal only): longitudinal, outside the rear circle
     if (brake > 0 && au > 0.3) {
       let fb = brake * P.brakeForce;
       if (fb > maxR * 0.95) fb = maxR * 0.95;
+      let ff = pedalBrake * P.frontBrake;
+      if (ff > maxF * 0.6) ff = maxF * 0.6;
       const maxFb = (au * m) / h; // never reverse within a substep
-      if (fb > maxFb) fb = maxFb;
+      if (fb + ff > maxFb) {
+        const k = maxFb / (fb + ff);
+        fb *= k;
+        ff *= k;
+      }
       fx -= u > 0 ? fb : -fb;
+      fFront = u > 0 ? -ff : ff;
     }
+    // engine braking with the throttle closed (not below 2 m/s: the kart keeps rolling)
+    if (throttle === 0 && !reversing && !boosting && u > 2 && !inAir) fx -= P.engineBrake;
 
     const vrl = v - b * r;
     const ur = u < 0 ? -u : u;
@@ -437,16 +612,19 @@ export function stepKart(kart, input, track, dt = DT) {
     const fGrav = inAir ? 0 : -m * g * grade;
 
     // forces in body frame
-    const fxB = fx + thrust - fyF * sd + rx + fGrav;
+    const fxB = fx + fFront + thrust - fyF * sd + rx + fGrav;
     const fyB = fyF * cd + fyR + ry;
     ax = fxB / m;
     ay = fyB / m;
     let torque = a * fyF * cd - b * fyR - P.yawDamp * r;
+    // drift: yaw assist towards the drift side (as if the damper aimed at driftYaw rad/s)
+    if (drifting) torque += kart.drift * P.driftYaw * P.driftYawGain;
     // arcade stabiliser: past stabSoft of body slip, pull the nose back towards the velocity
     if (au > 3) {
       const beta = atan2(v, au);
-      if (beta > P.stabSoft) torque += P.stabGain * (beta - P.stabSoft) * (au < 12 ? au / 12 : 1);
-      else if (beta < -P.stabSoft) torque += P.stabGain * (beta + P.stabSoft) * (au < 12 ? au / 12 : 1);
+      const soft = drifting ? P.driftStabSoft : P.stabSoft;
+      if (beta > soft) torque += P.stabGain * (beta - soft) * (au < 12 ? au / 12 : 1);
+      else if (beta < -soft) torque += P.stabGain * (beta + soft) * (au < 12 ? au / 12 : 1);
     }
 
     // integrate (semi-implicit: velocity first, then heading/position)
@@ -463,7 +641,7 @@ export function stepKart(kart, input, track, dt = DT) {
       v *= 1 - wgt * 0.5;
     }
     // very low speed: tyres hold the kart (prevents creeping / pirouettes at standstill)
-    if (sp < 0.6 && throttle === 0) {
+    if (sp < 0.6 && throttle === 0 && !reversing) {
       u *= 0.9;
       v *= 0.9;
       r *= 0.8;
@@ -516,6 +694,7 @@ export function stepKart(kart, input, track, dt = DT) {
       }
       r *= 0.5;
       kart.wallImpact = vn;
+      if (kart.drift !== 0) endDrift(kart, false);
     }
     s = surfaceAt(track, kart.x, kart.z, kart.trackIndex, _surf);
     kart.trackIndex = s.i;
@@ -591,6 +770,8 @@ export function stepKart(kart, input, track, dt = DT) {
   if (rpmTarget > lim + 300) rpmTarget = lim + 300;
   kart.rpm = kart.rpm + (rpmTarget - kart.rpm) * 0.3;
 
+  kart._pb = brakeHeld;
+  kart._pg = gasHeld;
   quantizeKart(kart);
   kart._ps = kart.speed;
 }
@@ -736,6 +917,8 @@ export function collideKarts(state) {
   const n = ks.length < KART_COUNT * 4 ? ks.length : KART_COUNT * 4;
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
+      // karts hanging under the reset parachute touch nobody
+      if (ks[i].resetTicks > 0 || ks[j].resetTicks > 0) continue;
       // online puppets (externally driven, see sim/puppet.js) only push the local kart
       if (ks[i].puppet || ks[j].puppet) {
         if (ks[i].puppet && ks[j].puppet) continue;

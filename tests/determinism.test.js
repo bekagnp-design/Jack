@@ -146,7 +146,8 @@ test('replay: verify() reproduces a live recorded race with button input; tamper
   const m = masher(seed);
   while (s.phase !== 'finished') {
     // autopilot for most of the race, mashing for a stretch (walls, spins, items)
-    const inp = s.tick > COUNTDOWN_TICKS + 1200 && s.tick < COUNTDOWN_TICKS + 2400 ? m() : autopilot(s);
+    // v2 pedal contract: explicit gas (an auto-gas input cannot round-trip through the log)
+    const inp = { ...(s.tick > COUNTDOWN_TICKS + 1200 && s.tick < COUNTDOWN_TICKS + 2400 ? m() : autopilot(s)), gas: true };
     rec.push(inp);
     step(s, inp);
   }

@@ -21,13 +21,14 @@ function racingRace(seed, extraTicks = 120) {
 
 test('lookBack: input bit 3, old bytes decode with lookBack = false', () => {
   for (let b = 0; b < 8; b++) {
-    const d = decodeInput(b);
+    const d = decodeInput(b, 1); // version-1 byte: auto-gas, no pedals / skill / reset
     assert.equal(d.lookBack, false);
-    // encoding without the field reproduces the old byte exactly
-    assert.equal(encodeInput({ left: d.left, right: d.right, useItem: d.useItem }), b);
-    assert.equal(encodeInput({ ...d, lookBack: false }), b);
-    assert.equal(encodeInput({ ...d, lookBack: true }), b | 8);
-    assert.deepEqual(decodeInput(b | 8), { ...d, lookBack: true });
+    assert.equal(d.gas, true);
+    // encoding without the lookBack field keeps bits 0-3 of the old byte (bit 4 = gas, v2)
+    assert.equal(encodeInput({ left: d.left, right: d.right, useItem: d.useItem }) & 15, b);
+    assert.equal(encodeInput({ ...d, lookBack: false }), b | 16);
+    assert.equal(encodeInput({ ...d, lookBack: true }), b | 8 | 16);
+    assert.deepEqual(decodeInput(b | 8, 1), { ...d, lookBack: true });
   }
 });
 
@@ -107,6 +108,8 @@ test('lookBack: a live race with lookBack inputs replays and verifies from its l
       right: phase === 3,
       useItem: t % 150 === 0,
       lookBack: t % 300 < 80,
+      gas: true,
+      brake: false,
     };
     rec.push(input);
     step(st, input);
@@ -128,19 +131,22 @@ test('lookBack: logs without lookBack replay identically (missing field == false
     const seg = ((i / 97) | 0) % 3;
     bytes.push((seg === 0 ? 1 : seg === 1 ? 2 : 0) | (i % 240 === 0 ? 4 : 0));
   }
-  // step-by-step: decoded bytes (lookBack:false), old-shape objects (no field) -> same states
+  // step-by-step: decoded v1 bytes (lookBack:false, auto-gas) and objects without the
+  // lookBack field (gas held) -> same states
   const a = createRace({ seed: 5, track });
   const b = createRace({ seed: 5, track });
   for (const byte of bytes) {
-    step(a, decodeInput(byte));
-    const d = decodeInput(byte);
-    step(b, { left: d.left, right: d.right, useItem: d.useItem });
+    step(a, decodeInput(byte, 1));
+    const d = decodeInput(byte, 1);
+    step(b, { left: d.left, right: d.right, useItem: d.useItem, gas: true });
     assert.equal(stateHash(a), stateHash(b));
   }
-  // pinned results for a fixed old-format log (update only on an intentional sim change)
+  // pinned results for a fixed old-format (v1) log (update only on an intentional sim change;
+  // round 3 changed the rules, so these are the round-3 values)
   const log = encodeLog(bytes);
-  const pinned = { lake: record(7, log, { trackId: 'lake' }).hash, moon: record(7, log, { trackId: 'moon' }).hash };
-  assert.equal(record(7, log, { trackId: 'lake' }).hash, pinned.lake);
+  const v1 = { version: 1 };
+  const pinned = { lake: record(7, log, { trackId: 'lake', ...v1 }).hash, moon: record(7, log, { trackId: 'moon', ...v1 }).hash };
+  assert.equal(record(7, log, { trackId: 'lake', ...v1 }).hash, pinned.lake);
   assert.deepEqual(pinned, PINNED);
   assert.ok(TRACKS.lake && TRACKS.moon);
 });

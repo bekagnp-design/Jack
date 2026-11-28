@@ -61,7 +61,7 @@ test('replay: verify() equals the live result on every registered track', () => 
     const s = createRace({ seed, track: BUILT[def.id], laps: 1 });
     const rec = createRecorder();
     while (s.phase !== 'finished') {
-      const inp = centerline(s);
+      const inp = { ...centerline(s), gas: true }; // v2 pedal contract: explicit gas
       rec.push(inp);
       step(s, inp);
     }

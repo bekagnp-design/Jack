@@ -7,7 +7,10 @@
 //     showMenu(), showGarage(), showHud(), hideAll(),
 //     updateHud(snapshot, playerId),        // call once per rendered frame
 //     showResults(result),                  // RaceResult from sim/race.js makeResult
-//     getInput() -> {left, right, useItem, lookBack}  // polled once per sim tick; useItem = edge, lookBack = held
+//     getInput() -> {left, right, gas, brake, useItem, useSkill, lookBack, reset}
+//                            // polled once per sim tick; useItem / useSkill / reset = edges,
+//                            // the rest held; all false while paused (ROUND3.md 1.3)
+//     layoutRects(w, h)      // HUD boxes for a w x h safe area (ROUND3.md 6.1, layout.js)
 //     getLivery(), setLivery(l),
 //     // extras
 //     showSettings(), showLeaderboard(),
@@ -20,6 +23,7 @@
 //   }
 //   handlers: { onStart(livery, trackId), onRestart(), onMenu(), onToggleMusic(on), onToggleSfx(on),
 //     onQuality?(level), onLanguage?(lang), onPause?(paused), onLiveryChange?(livery),
+//     onToggleAutoGas?(on),
 //     onTrackChange?(trackId), track?,
 //     preview?(hostElement, livery) -> {update(livery), dispose()} | void }
 //   livery = garage selection {character, body, color, coin, number} (roster.js
@@ -43,7 +47,9 @@ import {
   leaderboardStub,
   createWrongWay,
 } from './format.js';
-import { ITEM_ICONS, FLAME_LOGO, LOOKBACK_ICON, coinSticker, kartCard } from './icons.js';
+import { ITEM_ICONS, SKILL_ICONS, RESET_ICON, FLAME_LOGO, LOOKBACK_ICON, coinSticker } from './icons.js';
+import { layoutRects, layoutK } from './layout.js';
+import { skillById, skillForHero, skillText } from './skills.js';
 import { ITEM_COOLDOWN_TICKS } from '../sim/constants.js';
 import { initTelegram, haptic as rawHaptic, tgLanguageCode, tgUserName } from './telegram.js';
 import { createControls } from './controls.js';
@@ -59,8 +65,11 @@ const K_STATS = 'be.stats';
 const K_TRACK = 'be.track';
 const K_BEST = (id) => `be.best.${id}`; // written by main.js (best finish per track)
 const GARAGE_TABS = ['hero', 'kart', 'paint'];
-const ITEM_ORDER = ['rocket', 'oil', 'turbo', 'shield', 'bomb'];
-const SPEED_MAX_KMH = 120;
+const K_COACH = 'be.coach'; // set once the first-race coach card has been dismissed
+const ITEM_ORDER = ['rocket', 'oil', 'turbo', 'shield', 'bomb', 'ball'];
+const SPEED_MAX_KMH = 140;
+const RESET_COOLDOWN_TICKS = 180; // sim/reset.js (ROUND3.md 3)
+const RESET_REASON_KEY = { stuck: 'reset_stuck', wall: 'reset_stuck', flipped: 'reset_stuck', wrong_way: 'reset_wrong_way', out: 'reset_out' };
 
 const load = (k) => {
   try {
@@ -132,6 +141,7 @@ export function createUI(root, handlers = {}) {
     for (const n of wrap.querySelectorAll('[data-t]')) n.textContent = tr(n.dataset.t);
     for (const n of wrap.querySelectorAll('[data-lang-btn]')) n.classList.toggle('is-on', n.dataset.langBtn === lang);
     renderItemName();
+    renderHudLang();
     if (screen === 'leaderboard') renderLeaderboard();
     if (screen === 'results' && lastResult) renderResults(lastResult);
     if (screen === 'garage') renderGarage();
@@ -224,6 +234,10 @@ export function createUI(root, handlers = {}) {
       if (k === 'music') handlers.onToggleMusic?.(settings.music);
       if (k === 'sfx') handlers.onToggleSfx?.(settings.sfx);
       if (k === 'haptics' && settings.haptics) rawHaptic('medium');
+      if (k === 'autoGas') {
+        applyAutoGas();
+        handlers.onToggleAutoGas?.(settings.autoGas);
+      }
       renderSettings();
     },
     quality: (el) => {
@@ -231,12 +245,6 @@ export function createUI(root, handlers = {}) {
       save(K_SETTINGS, settings);
       handlers.onQuality?.(settings.quality);
       renderSettings();
-    },
-    controls: (el) => {
-      settings.controls = el.dataset.v;
-      save(K_SETTINGS, settings);
-      renderSettings();
-      applyControlsLayout();
     },
     pause: () => setPaused(!paused),
     resume: () => setPaused(false),
@@ -273,7 +281,7 @@ export function createUI(root, handlers = {}) {
   const heroStrip = $('heroStrip');
   heroStrip.innerHTML = HEROES.map(
     (h) => `<button class="be-chip" data-a="hero" data-v="${h.id}" style="--hc:${h.colors.main};--hc2:${h.colors.accent}"
-      aria-label="${escapeHtml(h.name)}">${heroFace(h, 'be-face')}<b>${escapeHtml(h.ticker)}</b></button>`
+      aria-label="${escapeHtml(h.name)}">${heroFace(h, 'be-face')}</button>`
   ).join('');
   const bodiesEl = $('bodies');
   const tracksEl = $('trackCards');
@@ -328,6 +336,15 @@ export function createUI(root, handlers = {}) {
     setText($('heroLine'), hero.personality);
     setText($('heroTaunt'), `“${hero.taunt}”`);
     setText($('heroCount'), tr('hero_of', { i: hero.index + 1, n: HERO_IDS.length }));
+    const sk = skillForHero(hero.id);
+    const skTxt = skillText(lang, sk);
+    const skIcon = $('heroSkillIcon');
+    if (skIcon.dataset.icon !== sk.icon) {
+      skIcon.dataset.icon = sk.icon;
+      skIcon.innerHTML = SKILL_ICONS[sk.icon] || '';
+    }
+    setText($('heroSkillName'), skTxt.name);
+    setText($('heroSkillDesc'), skTxt.desc);
     for (const b of heroStrip.children) b.classList.toggle('is-on', b.dataset.v === hero.id);
 
     // kart bodies (icons follow the paint colour)
@@ -504,7 +521,6 @@ export function createUI(root, handlers = {}) {
       b.querySelector('.be-tog-label').textContent = on ? tr('on') : tr('off');
     }
     for (const b of wrap.querySelectorAll('[data-a="quality"]')) b.classList.toggle('is-on', b.dataset.v === settings.quality);
-    for (const b of wrap.querySelectorAll('[data-a="controls"]')) b.classList.toggle('is-on', b.dataset.v === settings.controls);
   }
 
   // ----------------------------------------------------- leaderboard
@@ -535,7 +551,19 @@ export function createUI(root, handlers = {}) {
     itemName: $('itemName'),
     itemRing: $('itemRing'),
     lookBack: $('lookBack'),
-    lbTag: $('lbTag'),
+    status: $('status'),
+    statusText: $('statusText'),
+    skill: $('skill'),
+    skillIcon: $('skillIcon'),
+    skillRing: $('skillRing'),
+    reset: $('reset'),
+    resetRing: $('resetRing'),
+    gas: $('gas'),
+    brake: $('brake'),
+    brakeLabel: $('brakeLabel'),
+    resetBanner: $('resetBanner'),
+    resetWhy: $('resetWhy'),
+    coach: $('coach'),
     center: $('center'),
     banner: $('banner'),
     toast: $('toast'),
@@ -547,10 +575,15 @@ export function createUI(root, handlers = {}) {
   const controls = createControls({
     leftBtn: $('left'),
     rightBtn: $('right'),
+    gasBtn: R.gas,
+    brakeBtn: R.brake,
     itemBtn: R.item,
+    skillBtn: R.skill,
+    resetBtn: R.reset,
     backBtn: R.lookBack,
     onLookBack: (on) => {
       hud.classList.toggle('is-lookback', on);
+      renderHudLang();
       if (on) {
         lookedBack = true;
         R.lookBack.classList.remove('is-hint');
@@ -559,15 +592,77 @@ export function createUI(root, handlers = {}) {
     },
     isActive: () => screen === 'hud' && !paused,
     onItemPress: () => curItem && haptic('medium'),
+    onSkillPress: () => {
+      if (hs && hs.skillReady) haptic('medium');
+      else restartAnim(R.skill, 'is-nope');
+    },
+    onResetPress: () => haptic('medium'),
+    onPedal: (which, down) => {
+      if (!down) return;
+      haptic('light');
+      dismissCoach();
+    },
   });
   const minimap = createMinimap(R.mini);
   if (track) minimap.setTrack(track);
 
-  function applyControlsLayout() {
-    hud.classList.toggle('ctl-split', settings.controls === 'split');
-    hud.classList.toggle('ctl-pair', settings.controls !== 'split');
+  // ---- HUD layout: every [data-h] box is placed from layout.js (ROUND3.md 6.1)
+  const hboxes = [...hud.querySelectorAll('[data-h]')];
+  const safeProbe = $('safe');
+  function safeArea() {
+    let l = 0, r = 0, tp = 0, b = 0;
+    try {
+      const cs = getComputedStyle(safeProbe);
+      l = parseFloat(cs.paddingLeft) || 0;
+      r = parseFloat(cs.paddingRight) || 0;
+      tp = parseFloat(cs.paddingTop) || 0;
+      b = parseFloat(cs.paddingBottom) || 0;
+    } catch {}
+    const box = wrap.getBoundingClientRect();
+    return { l, t: tp, w: Math.max(0, box.width - l - r), h: Math.max(0, box.height - tp - b) };
   }
-  applyControlsLayout();
+  function applyHudLayout() {
+    const sa = safeArea();
+    if (!sa.w || !sa.h) return;
+    const rects = layoutRects(sa.w, sa.h, { autoGas: settings.autoGas });
+    for (const el of hboxes) {
+      const q = rects[el.dataset.h];
+      el.hidden = !q;
+      if (!q) continue;
+      el.style.left = sa.l + q.x + 'px';
+      el.style.top = sa.t + q.y + 'px';
+      el.style.width = q.w + 'px';
+      el.style.height = q.h + 'px';
+    }
+    hud.style.setProperty('--k', layoutK(sa.h).toFixed(3));
+    // coach card: the free strip between the steer pair and the right-thumb cluster
+    const x0 = rects.right.x + rects.right.w + 10;
+    const x1 = Math.min(rects.skill.x, rects.brake.x) - 10;
+    R.coach.style.left = sa.l + x0 + 'px';
+    R.coach.style.width = Math.max(200, x1 - x0) + 'px';
+    R.coach.style.bottom = `calc(${Math.round(sa.h - (rects.left.y + rects.left.h))}px + var(--sb))`;
+    R.coach.style.maxHeight = Math.max(80, rects.left.y + rects.left.h - (rects.center.y + rects.center.h) - 6) + 'px';
+  }
+  function applyAutoGas() {
+    controls.setAutoGas(settings.autoGas);
+    hud.classList.toggle('is-autogas', settings.autoGas);
+    applyHudLayout();
+  }
+  const onResize = () => screen === 'hud' && applyHudLayout();
+  window.addEventListener('resize', onResize);
+  applyAutoGas();
+
+  // ---- first-race coach card (GAS, BRAKE = reverse when stopped, RESET), dismissed by GAS
+  let coachDone = !!load(K_COACH);
+  function showCoach() {
+    hud.classList.toggle('is-coach', !coachDone);
+  }
+  function dismissCoach() {
+    if (coachDone || screen !== 'hud' || !hud.classList.contains('is-coach')) return;
+    coachDone = true;
+    save(K_COACH, 1);
+    hud.classList.remove('is-coach');
+  }
 
   let hs = null; // per-race HUD state
   let curItem = null;
@@ -589,8 +684,26 @@ export function createUI(root, handlers = {}) {
       lastCollideHaptic: 0,
       cd: -1,
       ready: null,
+      skillId: null,
+      skillRing: null,
+      skillReady: false,
+      skillActive: false,
+      skillMax: 0,
+      resetRing: null,
+      resetting: false,
+      resetWhy: '',
+      pendingWhy: '',
+      reverse: false,
+      status: '',
     };
-    hud.classList.remove('is-lookback');
+    hud.classList.remove('is-lookback', 'is-resetting', 'is-reverse');
+    R.skill.classList.remove('is-ready', 'is-active');
+    R.reset.classList.remove('is-cool');
+    R.skillRing.setAttribute('stroke-dasharray', '0 100');
+    R.resetRing.setAttribute('stroke-dasharray', '0 100');
+    applyHudLayout();
+    showCoach();
+    renderHudLang();
     R.lookBack.classList.remove('is-hint');
     if (R.itemRing) R.itemRing.setAttribute('stroke-dasharray', '0 100');
     wrongWay.reset();
@@ -626,9 +739,24 @@ export function createUI(root, handlers = {}) {
     R.banner.className = 'be-banner ' + cls;
     restartAnim(R.banner, 'is-anim');
   }
+  // texts that depend on the language and on HUD state (brake label, status tag)
+  function renderHudLang() {
+    const rev = !!(hs && hs.reverse);
+    setText(R.brakeLabel, rev ? 'R' : tr('brake'));
+    R.brake.classList.toggle('is-reverse', rev);
+    const look = hud.classList.contains('is-lookback');
+    const st = look ? 'looking_back' : rev ? 'reverse' : '';
+    setText(R.statusText, st ? tr(st) : '');
+    R.status.className = 'be-hbox be-status' + (st ? ' is-on ' + (look ? 'look' : 'rev') : '');
+    if (hs) setText(R.resetWhy, hs.resetWhy ? tr(hs.resetWhy) : '');
+  }
+  function playerSkill(me) {
+    return (me && skillById(me.skill)) || skillForHero((me && (me.hero || me.livery?.character)) || livery.character);
+  }
   let toastTimer = 0;
-  function toast(text) {
+  function toast(text, kind = '') {
     R.toast.textContent = text;
+    R.toast.className = 'be-toast ' + kind;
     restartAnim(R.toast, 'is-anim');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => R.toast.classList.remove('is-anim'), 1800);
@@ -679,7 +807,7 @@ export function createUI(root, handlers = {}) {
         if (e.kartId === pid) {
           haptic('heavy');
           flash('red');
-          toast(tr('hit'));
+          toast(tr('hit'), 'warn');
         }
         break;
       case 'oil_spin':
@@ -708,7 +836,45 @@ export function createUI(root, handlers = {}) {
       case 'oil_drop':
       case 'bomb_drop':
       case 'shield_on':
+      case 'ball_throw':
+      case 'trap_drop':
         if (e.kartId === pid) haptic('medium');
+        break;
+      case 'skill_ready':
+        if (e.kartId === pid) {
+          haptic('success');
+          restartAnim(R.skill, 'is-pop');
+        }
+        break;
+      case 'skill_use':
+        if (e.kartId === pid) {
+          const s = skillById(e.skill) || skillForHero(e.hero);
+          toast(skillText(lang, s).name, 'skill');
+          flash('gold');
+          haptic('heavy');
+        } else if (e.targetId === pid) {
+          toast('! ' + tr('skill_warn'), 'warn');
+          haptic('warning');
+        }
+        break;
+      case 'skill_steal':
+        if (e.from === pid) {
+          toast(tr('item_stolen'), 'warn');
+          haptic('warning');
+        }
+        break;
+      case 'reset_start':
+        if (e.kartId === pid && hs) {
+          hs.pendingWhy = e.auto ? RESET_REASON_KEY[e.reason] || 'reset_stuck' : '';
+          haptic('medium');
+        }
+        break;
+      case 'reset_land':
+        if (e.kartId === pid) haptic('heavy');
+        break;
+      case 'hop':
+      case 'skill_land':
+        if (e.kartId === pid) haptic('light');
         break;
       case 'countdown':
         haptic(e.n === 0 ? 'heavy' : 'light');
@@ -749,10 +915,10 @@ export function createUI(root, handlers = {}) {
     setText(R.timer, formatTime(raceClockTicks(snap.tick, me)));
     const kmh = Math.round(Math.abs(me.speed) * 3.6);
     setText(R.speed, kmh);
-    const pct = Math.min(100, (kmh / SPEED_MAX_KMH) * 100).toFixed(1);
+    const pct = Math.min(1, kmh / SPEED_MAX_KMH).toFixed(3);
     if (R.gauge.dataset.p !== pct) {
       R.gauge.dataset.p = pct;
-      R.gauge.setAttribute('stroke-dasharray', `${pct} 100`);
+      R.gauge.style.transform = `scaleX(${pct})`;
     }
 
     // lap tracking
@@ -784,6 +950,58 @@ export function createUI(root, handlers = {}) {
     if (ready !== hs.ready) {
       hs.ready = ready;
       R.item.classList.toggle('is-ready', ready);
+    }
+
+    // hero skill: icon + accent colour, charge ring (drains while the skill is active)
+    const sk = playerSkill(me);
+    if (sk.id !== hs.skillId) {
+      hs.skillId = sk.id;
+      R.skillIcon.innerHTML = SKILL_ICONS[sk.icon] || '';
+      R.skill.dataset.icon = sk.icon;
+      R.skill.style.setProperty('--sc', heroInfo(lang, sk.hero).colors?.accent || '#ff9f1c');
+    }
+    const skTicks = me.skillTicks | 0;
+    const active = skTicks > 0;
+    hs.skillMax = active ? Math.max(hs.skillMax, skTicks) : 0;
+    const charge = Math.max(0, Math.min(1, Number(me.skillCharge01) || 0));
+    const skReady = !active && snap.phase === 'racing' && !me.finished && (me.skillReady ?? charge >= 1);
+    const ringV = (active ? (skTicks / hs.skillMax) * 100 : skReady ? 100 : charge * 100).toFixed(1);
+    if (ringV !== hs.skillRing) {
+      hs.skillRing = ringV;
+      R.skillRing.setAttribute('stroke-dasharray', `${ringV} 100`);
+    }
+    if (skReady !== hs.skillReady || active !== hs.skillActive) {
+      hs.skillReady = skReady;
+      hs.skillActive = active;
+      R.skill.classList.toggle('is-ready', skReady);
+      R.skill.classList.toggle('is-active', active);
+    }
+
+    // reset: cooldown ring + the parachute banner while the kart is being dropped
+    const resetting = (me.resetTicks | 0) > 0;
+    const rcd = Math.max(0, Math.min(RESET_COOLDOWN_TICKS, me.resetCooldown | 0));
+    const rRing = ((rcd / RESET_COOLDOWN_TICKS) * 100).toFixed(1);
+    if (rRing !== hs.resetRing) {
+      hs.resetRing = rRing;
+      R.resetRing.setAttribute('stroke-dasharray', `${rRing} 100`);
+      R.reset.classList.toggle('is-cool', rcd > 0 || resetting);
+    }
+    if (resetting !== hs.resetting) {
+      hs.resetting = resetting;
+      hs.resetWhy = resetting ? hs.pendingWhy || '' : '';
+      hs.pendingWhy = '';
+      R.reset.classList.toggle('is-cool', rcd > 0 || resetting);
+      hud.classList.toggle('is-resetting', resetting);
+      if (resetting) restartAnim(R.resetBanner, 'is-anim');
+      renderHudLang();
+    }
+
+    // reverse gear: brake label "R" + status tag
+    const reverse = !!me.reverse && !resetting && !me.finished;
+    if (reverse !== hs.reverse) {
+      hs.reverse = reverse;
+      hud.classList.toggle('is-reverse', reverse);
+      renderHudLang();
     }
 
     // rear-view hint: the first time a kart sits close behind, point at the look-back button
@@ -958,7 +1176,12 @@ export function createUI(root, handlers = {}) {
     updateHud,
     showResults,
     getInput: () =>
-      paused ? (controls.getInput(), { left: false, right: false, useItem: false, lookBack: false }) : controls.getInput(),
+      paused
+        ? (controls.getInput(),
+          { left: false, right: false, gas: false, brake: false, useItem: false, useSkill: false, lookBack: false, reset: false })
+        : controls.getInput(),
+    /** HUD boxes (ROUND3.md 6.1) for a w x h safe area: {name: {x, y, w, h}}. */
+    layoutRects: (w, h) => layoutRects(w, h, { autoGas: settings.autoGas }),
     getLivery: () => ({ ...livery }),
     setLivery: (l) => updateLivery(l, { silent: true }),
     setTrack(tk) {
@@ -1001,6 +1224,7 @@ export function createUI(root, handlers = {}) {
       closePreview();
       window.removeEventListener('keydown', onEsc);
       window.removeEventListener('keydown', onGarageKey);
+      window.removeEventListener('resize', onResize);
       document.removeEventListener('gesturestart', prevent);
       document.removeEventListener('touchstart', onTouchStart);
       clearInterval(rouletteTimer);
@@ -1062,6 +1286,10 @@ const TEMPLATE = /* html */ `
             <p class="be-hero-taunt" data-r="heroTaunt"></p>
             <small class="be-hero-count" data-r="heroCount"></small>
           </div>
+          <div class="be-hero-skill">
+            <span class="be-hero-skill-icon" data-r="heroSkillIcon"></span>
+            <span class="be-hero-skill-txt"><b><i data-t="hero_skill"></i><span data-r="heroSkillName"></span></b><small data-r="heroSkillDesc"></small></span>
+          </div>
           <button class="be-arrow be-arrow-r" data-a="heroStep" data-d="1" aria-label="next">›</button>
         </div>
         <div class="be-strip" data-r="heroStrip"></div>
@@ -1102,13 +1330,11 @@ const TEMPLATE = /* html */ `
     <div class="be-row"><span data-t="music"></span><button class="be-tog" data-a="toggle" data-k="music"><i></i><b class="be-tog-label"></b></button></div>
     <div class="be-row"><span data-t="sfx"></span><button class="be-tog" data-a="toggle" data-k="sfx"><i></i><b class="be-tog-label"></b></button></div>
     <div class="be-row"><span data-t="haptics"></span><button class="be-tog" data-a="toggle" data-k="haptics"><i></i><b class="be-tog-label"></b></button></div>
-    <div class="be-row"><span data-t="quality"></span><div class="be-seg">
+    <div class="be-row be-row-hint"><span><span data-t="auto_gas"></span><small data-t="auto_gas_hint"></small></span><button class="be-tog" data-a="toggle" data-k="autoGas"><i></i><b class="be-tog-label"></b></button></div>
+    <div class="be-row be-row-wide"><span data-t="quality"></span><div class="be-seg">
       <button data-a="quality" data-v="low" data-t="q_low"></button><button data-a="quality" data-v="medium" data-t="q_medium"></button><button data-a="quality" data-v="high" data-t="q_high"></button>
     </div></div>
-    <div class="be-row"><span data-t="controls"></span><div class="be-seg">
-      <button data-a="controls" data-v="pair" data-t="ctl_pair"></button><button data-a="controls" data-v="split" data-t="ctl_split"></button>
-    </div></div>
-    <div class="be-row"><span data-t="language"></span><div class="be-seg">
+    <div class="be-row be-row-wide"><span data-t="language"></span><div class="be-seg">
       <button data-a="lang" data-lang-btn="ka">ქართული</button><button data-a="lang" data-lang-btn="en">English</button>
     </div></div>
   </div>
@@ -1120,47 +1346,58 @@ const TEMPLATE = /* html */ `
   <ol class="be-lb be-scroll" data-r="lbList"></ol>
 </section>
 
-<section class="be-screen be-hud ctl-pair" data-r="hud">
+<section class="be-screen be-hud" data-r="hud">
+  <div class="be-safe" data-r="safe"></div>
   <div class="be-flash" data-r="flash"></div>
-  <div class="be-hud-tl">
-    <div class="be-pos"><b data-r="pos">1</b><sup data-r="posOrd"></sup><span data-r="posTotal">/8</span></div>
-    <div class="be-lap"><span data-t="lap"></span> <b data-r="lap">1</b><span data-r="laps">/3</span></div>
-  </div>
-  <div class="be-hud-tc">
-    <div class="be-timer" data-r="timer">0:00.00</div>
-    <div class="be-laptime" data-r="lapTime"></div>
-    <div class="be-lbtag" data-r="lbTag"><span class="be-lbtag-eye">👁</span><b data-t="looking_back"></b></div>
-  </div>
-  <div class="be-hud-tr">
-    <canvas class="be-mini" data-r="mini"></canvas>
-    <button class="be-pausebtn" data-a="pause" aria-label="pause"><i></i><i></i></button>
-  </div>
-  <div class="be-center" data-r="center"></div>
-  <div class="be-banner" data-r="banner"></div>
-  <div class="be-toast" data-r="toast"></div>
-  <div class="be-wrong" data-r="wrong"><span>⟲</span><b data-t="wrong_way"></b></div>
-  <div class="be-speedo">
-    <svg viewBox="0 0 120 70" aria-hidden="true">
-      <path d="M12 64 A50 50 0 0 1 108 64" class="be-gauge-bg" pathLength="100"/>
-      <path d="M12 64 A50 50 0 0 1 108 64" class="be-gauge" data-r="gauge" pathLength="100" stroke-dasharray="0 100"/>
-    </svg>
-    <div class="be-speed"><b data-r="speed">0</b><small data-t="kmh"></small></div>
-  </div>
-  <button class="be-steer be-left" data-r="left" aria-label="left"><svg viewBox="0 0 40 40"><path d="M28 5L9 20l19 15z"/></svg></button>
-  <button class="be-steer be-right" data-r="right" aria-label="right"><svg viewBox="0 0 40 40"><path d="M12 5l19 15-19 15z"/></svg></button>
-  <button class="be-lookback" data-r="lookBack" aria-label="look back">${LOOKBACK_ICON}</button>
-  <button class="be-item" data-r="item" aria-label="spell">
-    <svg class="be-item-ring" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="46" pathLength="100" data-r="itemRing" stroke-dasharray="0 100"/></svg>
-    <span class="be-item-q" aria-hidden="true">?</span>
+  <div class="be-hbox be-pos" data-h="pos"><b data-r="pos">1</b><span class="be-pos-side"><i data-r="posOrd"></i><em data-r="posTotal">/8</em></span></div>
+  <div class="be-hbox be-lap" data-h="lap"><span data-t="lap"></span><b data-r="lap">1</b><i data-r="laps">/3</i></div>
+  <div class="be-hbox be-timer" data-h="timer" data-r="timer">0:00.00</div>
+  <div class="be-hbox be-laptime" data-h="lapTime" data-r="lapTime"></div>
+  <div class="be-hbox be-status" data-h="status" data-r="status"><b data-r="statusText"></b></div>
+  <button class="be-hbox be-hbtn be-resetbtn" data-h="reset" data-r="reset" aria-label="reset">${RESET_ICON}<svg class="be-ring " viewBox="0 0 100 100" aria-hidden="true"><circle class="be-ring-bg" cx="50" cy="50" r="44"/><circle class="be-ring-fg" cx="50" cy="50" r="44" pathLength="100" data-r="resetRing" stroke-dasharray="0 100"/></svg></button>
+  <button class="be-hbox be-hbtn be-pausebtn" data-h="pause" data-a="pause" aria-label="pause"><i></i><i></i></button>
+  <div class="be-hbox be-miniwrap" data-h="minimap"><canvas class="be-mini" data-r="mini"></canvas></div>
+  <button class="be-hbox be-hbtn be-lookback" data-h="lookBack" data-r="lookBack" aria-label="look back">${LOOKBACK_ICON}</button>
+  <button class="be-hbox be-hbtn be-item" data-h="item" data-r="item" aria-label="item">
+    <span class="be-item-slot" aria-hidden="true"></span>
     <span class="be-item-icon" data-r="itemIcon"></span>
-    <span class="be-item-name" data-r="itemName"></span>
+    <svg class="be-ring " viewBox="0 0 100 100" aria-hidden="true"><circle class="be-ring-bg" cx="50" cy="50" r="44"/><circle class="be-ring-fg" cx="50" cy="50" r="44" pathLength="100" data-r="itemRing" stroke-dasharray="0 100"/></svg>
+    <span class="be-pill be-item-name" data-r="itemName"></span>
   </button>
+  <button class="be-hbox be-hbtn be-skill" data-h="skill" data-r="skill" aria-label="skill">
+    <span class="be-skill-icon" data-r="skillIcon"></span>
+    <svg class="be-ring " viewBox="0 0 100 100" aria-hidden="true"><circle class="be-ring-bg" cx="50" cy="50" r="44"/><circle class="be-ring-fg" cx="50" cy="50" r="44" pathLength="100" data-r="skillRing" stroke-dasharray="0 100"/></svg>
+    <span class="be-pill be-skill-ready" data-t="ready"></span>
+  </button>
+  <button class="be-hbox be-pedal be-brake" data-h="brake" data-r="brake" aria-label="brake"><span class="be-pedal-grip" aria-hidden="true"></span><b data-r="brakeLabel"></b></button>
+  <button class="be-hbox be-pedal be-gas" data-h="gas" data-r="gas" aria-label="gas"><span class="be-pedal-grip" aria-hidden="true"></span><b data-t="gas"></b></button>
+  <button class="be-hbox be-hbtn be-steer be-left" data-h="left" data-r="left" aria-label="left"><svg viewBox="0 0 40 40"><path d="M28 5L9 20l19 15z"/></svg></button>
+  <button class="be-hbox be-hbtn be-steer be-right" data-h="right" data-r="right" aria-label="right"><svg viewBox="0 0 40 40"><path d="M12 5l19 15-19 15z"/></svg></button>
+  <div class="be-hbox be-speedo" data-h="speedo">
+    <div class="be-speed"><b data-r="speed">0</b><small data-t="kmh"></small></div>
+    <div class="be-speedbar"><i data-r="gauge"></i></div>
+  </div>
+  <div class="be-hbox be-zone" data-h="center">
+    <div class="be-center" data-r="center"></div>
+    <div class="be-banner" data-r="banner"></div>
+    <div class="be-resetbanner" data-r="resetBanner">${RESET_ICON}<span><b data-t="reset"></b><small data-r="resetWhy"></small></span></div>
+  </div>
+  <div class="be-hbox be-toastbox" data-h="toast"><span class="be-toast" data-r="toast"></span></div>
+  <div class="be-hbox be-wrong" data-h="wrong" data-r="wrong"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a7 7 0 1 1-6.6 4.7" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/><path d="M2 5.5l3.5 6 5-4.5z" fill="currentColor"/></svg><b data-t="wrong_way"></b></div>
+  <div class="be-coach" data-r="coach">
+    <h4 data-t="coach_title"></h4>
+    <p class="g"><i></i><span data-t="coach_gas"></span></p>
+    <p class="b"><i></i><span data-t="coach_brake"></span></p>
+    <p class="r"><i></i><span data-t="coach_reset"></span></p>
+  </div>
   <div class="be-pause" data-r="pauseOv">
     <div class="be-pause-box">
       <h2 data-t="paused"></h2>
       <button class="be-btn be-btn-play" data-a="resume" data-t="resume"></button>
-      <button class="be-btn" data-a="retry" data-t="retry"></button>
-      <button class="be-btn" data-a="menu" data-t="quit"></button>
+      <div class="be-pause-row">
+        <button class="be-btn" data-a="retry" data-t="retry"></button>
+        <button class="be-btn" data-a="menu" data-t="quit"></button>
+      </div>
     </div>
   </div>
 </section>

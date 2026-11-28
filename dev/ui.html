@@ -23,7 +23,7 @@
       #dev button { font: inherit; padding: 3px 7px; border-radius: 5px; border: 1px solid #556;
         background: #1c2230; color: #fff; }
       #dev.min button:not(#devToggle) { display: none; }
-      #log { position: fixed; z-index: 999; left: 4px; bottom: 4px; font: 10px monospace; opacity: .7; pointer-events: none; }
+      #log { position: fixed; z-index: 999; left: 4px; top: 100px; font: 10px monospace; opacity: .7; pointer-events: none; }
     </style>
   </head>
   <body>
@@ -40,6 +40,16 @@
       <button data-s="final">Race: final lap</button>
       <button data-s="wrong">Race: wrong way</button>
       <button data-s="hit">Race: hit</button>
+      <button data-s="tracks">Tracks</button>
+      <button data-s="empty">Race: no item</button>
+      <button data-s="ready">Race: skill ready</button>
+      <button data-s="active">Race: skill active</button>
+      <button data-s="reset">Race: reset drop</button>
+      <button data-s="reverse">Race: reverse</button>
+      <button data-s="coach">Race: first-race coach</button>
+      <button data-s="pause">Race: paused</button>
+      <button data-s="finish">Race: finish</button>
+      <button data-s="autogas">Toggle auto gas</button>
       <button data-s="results">Results</button>
       <button data-s="lang">Toggle lang</button>
     </div>
@@ -51,6 +61,9 @@
       import { BOT_PROFILES } from '../src/sim/liveries.js';
       import { COUNTDOWN_TICKS } from '../src/sim/constants.js';
 
+      // the first-race coach card shows only with ?coach=1 (it is stored as seen otherwise)
+      if (new URLSearchParams(location.search).get('coach') === '1') localStorage.removeItem('be.coach');
+      else localStorage.setItem('be.coach', '1');
       const track = buildTrack(lakeForest);
       const log = (m) => (document.getElementById('log').textContent = m);
       const ui = createUI(document.getElementById('ui'), {
@@ -63,6 +76,7 @@
         onLanguage: (l) => log('lang ' + l),
         onPause: (p) => { log('pause ' + p); paused = p; },
         onLiveryChange: (l) => log('livery ' + JSON.stringify(l)),
+        onToggleAutoGas: (on) => log('autoGas ' + on),
         track,
       });
       window.__ui = ui;
@@ -106,12 +120,20 @@
           const s = ((progress % L) + L) % L;
           const p = sampleAt(track, s);
           let heading = Math.atan2(p.tz, p.tx);
+          const me = id === 0;
+          const charge = mode === 'ready' ? 1 : mode === 'empty' ? 0.4 : mode === 'active' ? 0 : Math.min(1, (rt % 1500) / 1200);
           if (mode === 'wrong' && id === 0) heading += Math.PI;
           const lap = progress < 0 ? 0 : Math.floor(progress / L) + 1;
           return { id, name: names[id], x: p.x + p.nx * ((id % 3) - 1) * 2, y: p.y, z: p.z + p.nz * ((id % 3) - 1) * 2,
-            heading, speed: id === 0 && mode === 'wrong' ? 6 : speed, s, progress, lap: Math.min(3, lap),
-            place: 0, finished: false, finishTick: -1,
-            item: id === 0 && racing ? ['rocket', 'oil', 'turbo', 'shield', 'bomb'][Math.floor(rt / 240) % 5] : null,
+            heading, speed: me && mode === 'wrong' ? 6 : me && mode === 'reverse' ? -4.2 : me && mode === 'reset' ? 0 : speed, s, progress,
+            hero: me ? ui.getLivery().character : undefined,
+            skillCharge01: me && racing ? charge : 0.25, skillReady: me && racing && charge >= 1,
+            skillTicks: me && mode === 'active' ? 108 - (rt % 108) : 0,
+            resetTicks: me && mode === 'reset' ? 72 - (rt % 72) : 0,
+            resetCooldown: me && mode === 'reset' ? 180 - (rt % 72) : 0,
+            reverse: me && mode === 'reverse', gas: lastIn.gas, brake: lastIn.brake, lap: Math.min(3, lap),
+            place: 0, finished: mode === 'finish' && me && rt > 40, finishTick: mode === 'finish' && me && rt > 40 ? COUNTDOWN_TICKS + 7300 : -1,
+            item: me && racing && mode !== 'empty' ? (mode === 'ready' ? 'ball' : ['rocket', 'oil', 'turbo', 'shield', 'bomb', 'ball'][Math.floor(rt / 240) % 6]) : null,
             shieldTicks: 0, spinTicks: 0, boostTicks: mode === 'race' && rt % 600 < 90 ? 10 : 0, slowTicks: 0,
             isPlayer: id === 0, livery: liv };
         });
@@ -119,17 +141,27 @@
         order.forEach((k, i) => (k.place = i + 1));
         const events = [];
         if (mode === 'hit' && rt === 60) events.push({ type: 'hit', kartId: 0, by: 3, cause: 'rocket' });
+        if (mode === 'reset' && rt % 72 === 0) events.push({ type: 'reset_start', kartId: 0, auto: true, reason: 'stuck' });
+        if (mode === 'active' && rt % 108 === 0) events.push({ type: 'skill_use', kartId: 0, hero: ui.getLivery().character, targetId: -1 });
         return { tick, phase: racing ? 'racing' : 'countdown', laps: 3,
           countdownTicks: Math.max(0, COUNTDOWN_TICKS - tick), positions: order.map((k) => k.id), karts, items: [], boxes: [], events, result: null };
       }
+      let lastIn = {};
+      const edges = { useItem: 0, useSkill: 0, reset: 0 };
+      window.__dev = { get lastIn() { return lastIn; }, edges };
       function stop() { clearInterval(timer); timer = 0; }
       function run(startTick) {
         stop();
         tick = startTick;
         ui.showHud();
         timer = setInterval(() => {
+          lastIn = ui.getInput();
+          for (const k of ['useItem', 'useSkill', 'reset']) if (lastIn[k]) edges[k]++;
+          log(JSON.stringify(lastIn).replace(/"|false|true/g, (m) => (m === 'true' ? '1' : m === 'false' ? '0' : '')) + ' edges ' + JSON.stringify(edges));
           if (!paused) tick++;
-          ui.updateHud(makeSnap(), 0);
+          const snap = makeSnap();
+          for (const e of snap.events) ui.event(e, 0);
+          ui.updateHud(snap, 0);
         }, 1000 / 60);
       }
       function fakeResult() {
@@ -154,6 +186,13 @@
           case 'final': run(COUNTDOWN_TICKS + 20); break;
           case 'wrong': run(COUNTDOWN_TICKS + 600); break;
           case 'hit': run(COUNTDOWN_TICKS); break;
+          case 'tracks': stop(); ui.showTracks(); break;
+          case 'empty': case 'ready': case 'active': case 'reverse': run(COUNTDOWN_TICKS + 20 * 60); break;
+          case 'reset': run(COUNTDOWN_TICKS + 72 * 20 - 1); break;
+          case 'finish': run(COUNTDOWN_TICKS); break;
+          case 'coach': location.search = '?coach=1&s=countdown'; break;
+          case 'pause': mode = 'race'; run(COUNTDOWN_TICKS + 30 * 60); ui.pause(true); break;
+          case 'autogas': document.querySelector('[data-a="toggle"][data-k="autoGas"]').click(); break;
           case 'results': stop(); ui.showResults(fakeResult()); break;
           case 'lang': ui.setLanguage(ui.getLanguage() === 'ka' ? 'en' : 'ka'); break;
         }
@@ -166,7 +205,8 @@
       });
       const q = new URLSearchParams(location.search);
       if (q.get('lang')) ui.setLanguage(q.get('lang'));
-      if (q.get('nodev')) document.getElementById('dev').style.display = 'none';
+      if (q.get('hero')) ui.setLivery({ ...ui.getLivery(), character: q.get('hero') });
+      if (q.get('nodev')) for (const id of ['dev', 'log']) document.getElementById(id).style.display = 'none';
       scenario(q.get('s') || 'menu');
     </script>
   </body>
