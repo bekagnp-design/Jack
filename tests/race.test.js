@@ -258,7 +258,7 @@ test('items: rocket homes onto the kart ahead and spins it; shield blocks one hi
   assert.equal(hitKart(s, ahead, 'rocket', 3), true);
 });
 
-test('items: bomb fuse 1.5 s + 4 m blast, oil spins, turbo boosts, boxes respawn in 3 s', () => {
+test('items: bomb fuse 1.5 s + 4 m blast, oil spins, turbo boosts, boxes respawn in 4.5 s', () => {
   const s = racingState(2);
   const k = s.karts[1];
   k.item = 'bomb';
@@ -310,7 +310,7 @@ test('items: bomb fuse 1.5 s + 4 m blast, oil spins, turbo boosts, boxes respawn
   step(s3, IDLE);
   assert.ok(box.activeAtTick > s3.tick, 'taken');
   assert.equal(box.activeAtTick - s3.tick, BOX_RESPAWN - 0);
-  assert.equal(BOX_RESPAWN, 180);
+  assert.equal(BOX_RESPAWN, 270);
 });
 
 test('snapshot: plain copy, not read back', () => {

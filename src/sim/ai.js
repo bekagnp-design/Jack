@@ -33,8 +33,6 @@ export const AI_TUNE = {
   velSteer: 0, // 1 = steer the velocity vector instead of the nose (worse with kart.js)
   throttleRate: 0.05, // max pedal change per tick
   slideThrottle: 0.3, // keep some drive while sliding (stabilises the rear)
-  vMax: 1e3, // m/s cruise cap for a skill-0 bot (bots lift a little on long straights)
-  vMaxSkill: 0, // + per unit of skill
   rubber: 0.05, // max fraction of target speed a bot BEHIND the player gains (rubber band)
   rubberAhead: 0.09, // max fraction of target speed a bot AHEAD of the player gives up
   rubberRange: 200, // m of race distance for the full rubber-band effect
@@ -253,10 +251,6 @@ export function botInput(state, kart) {
   const aLat = AI_TUNE.aLat + AI_TUNE.aLatSkill * skill;
   const decel = AI_TUNE.decel + AI_TUNE.decelSkill * skill;
   let vt = targetSpeed(track, kart.s, aLat, decel, absV * AI_TUNE.lead);
-  if (!kart.isPlayer) {
-    const cap = AI_TUNE.vMax + AI_TUNE.vMaxSkill * skill;
-    if (vt > cap) vt = cap;
-  }
   // sliding or far off the line: back off a bit
   const slip = Math.abs(kart.slip || 0);
   if (slip > 0.12) vt = Math.min(vt, absV * (1 - Math.min(0.15, (slip - 0.12) * 0.6)));

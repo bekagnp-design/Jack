@@ -22,6 +22,9 @@ Kart.
 - Phone budget: < ~120 draw calls total, few materials (share via `toon.js` caches),
   textures <= 1024 px, DPR cap 2 (`low` = 1), merged/instanced geometry, no realtime
   shadows except the optional player blob/one small shadow map on `high`.
+  Long instanced/merged world meshes are culled per frame by `render/instance-lod.js`
+  (nothing to do in builders); give big repeated props a cheap far geometry with
+  `mesh.userData.lodFar = {geometry, distance}` (same attributes, same material).
 - `src/sim` untouched by art work except the new track files (data only, deterministic).
 
 ## 1. Palettes (hex)

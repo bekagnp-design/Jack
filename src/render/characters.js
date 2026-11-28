@@ -960,9 +960,16 @@ export function makeCharacter(id = DEFAULT_CHARACTER, { outline = true, thicknes
     if (overtake) root.setExpression('smug', 1.4);
     if (L.pop && boost && !prevBoost) popT = 0.35;
     prevBoost = boost;
-    // squash spring (ease-out-back like overshoot)
-    sqV += (-260 * sq - 13 * sqV) * dt;
-    sq += sqV * dt;
+    // squash spring (ease-out-back like overshoot). Springs are sub-stepped (<= 1/60 s,
+    // semi-implicit Euler): one long frame (GC hitch, slow GPU) used to blow them up and
+    // the hero's scale ran off to infinity, i.e. the driver vanished from the kart.
+    const nSub = Math.max(1, Math.ceil(dt * 60));
+    const hs = dt / nSub;
+    for (let i = 0; i < nSub; i++) {
+      sqV += (-260 * sq - 13 * sqV) * hs;
+      sq += sqV * hs;
+    }
+    sq = Math.max(-1, Math.min(1, sq));
     const cheering = cheerOn || finish;
     cheer += ((cheering ? 1 : 0) - cheer) * Math.min(1, dt * 6);
     const bob = Math.sin(t * (boost ? 24 : 9)) * 0.01 * (0.4 + accel) + cheer * Math.abs(Math.sin(t * 7)) * 0.07;
@@ -972,8 +979,10 @@ export function makeCharacter(id = DEFAULT_CHARACTER, { outline = true, thicknes
     lean += (steer - lean) * Math.min(1, dt * 8);
     rig.rotation.x = lean * 0.12;
     rig.rotation.z = boost ? 0.06 : 0;
-    headRollV += ((lean * 0.08 - headRoll) * 120 - headRollV * 9) * dt;
-    headRoll += headRollV * dt;
+    for (let i = 0; i < nSub; i++) {
+      headRollV += ((lean * 0.08 - headRoll) * 120 - headRollV * 9) * hs;
+      headRoll += headRollV * hs;
+    }
     headPivot.rotation.set(headRoll, -lean * 0.25, cheer * 0.25);
     if (expression === 'dizzy') {
       headPivot.rotation.x += Math.sin(t * 9) * 0.14;
@@ -995,8 +1004,10 @@ export function makeCharacter(id = DEFAULT_CHARACTER, { outline = true, thicknes
     applyHead();
     if (shades) {
       const target = expression === 'shocked' || expression === 'dizzy' ? 1 : 0;
-      shadesV += ((target - shadesOff) * 90 - shadesV * 8) * dt;
-      shadesOff += shadesV * dt;
+      for (let i = 0; i < nSub; i++) {
+        shadesV += ((target - shadesOff) * 90 - shadesV * 8) * hs;
+        shadesOff += shadesV * hs;
+      }
       shades.position.set(-0.02 * shadesOff, 0.16 * shadesOff, 0);
       shades.rotation.z = 0.5 * shadesOff;
     }

@@ -476,20 +476,26 @@ function addWaterfall(pb, wf, heightAt) {
 }
 
 // ---------------------------------------------------------------------------------------
-function critterGeometry() {
+// very low spheres for the far critter (~84 triangles in all)
+const FAR_BODY = new THREE.SphereGeometry(1, 5, 3);
+const FAR_HEAD = new THREE.SphereGeometry(1, 6, 4);
+const FAR_EAR = new THREE.SphereGeometry(1, 4, 2);
+
+function critterGeometry(far = false) {
   // big-head cartoon critter, facing +x. anim[0] = tint flag, anim[2] = wave (arms)
+  // far: the ~10 px version instance-lod.js swaps in past ~45 m (no eyes / snout, low spheres)
   const pb = new PartBuilder();
   const T = [1, 0, 0, 0];
   const N = [0, 0, 0, 0];
   const ARM = [1, 0, 1, 0];
-  pb.add(PRIM.sphereLo, { pos: [0, 0.32, 0], scale: [0.27, 0.34, 0.26], color: 0xffffff, anim: T });
-  pb.add(PRIM.sphereMid, { pos: [0.02, 0.86, 0], scale: [0.3, 0.29, 0.31], color: 0xffffff, anim: T, shade: (x, y) => (y < 0.7 ? 0.8 : 1) });
+  pb.add(far ? FAR_BODY : PRIM.sphereLo, { pos: [0, 0.32, 0], scale: [0.27, 0.34, 0.26], color: 0xffffff, anim: T });
+  pb.add(far ? FAR_HEAD : PRIM.sphereMid, { pos: [0.02, 0.86, 0], scale: [0.3, 0.29, 0.31], color: 0xffffff, anim: T, shade: (x, y) => (y < 0.7 ? 0.8 : 1) });
   for (const s of [-1, 1]) {
-    pb.add(PRIM.tiny, { pos: [-0.02, 1.13, s * 0.2], scale: [0.08, 0.11, 0.09], color: 0xffffff, anim: T });
-    pb.add(PRIM.tiny, { pos: [0.27, 0.92, s * 0.11], scale: 0.055, color: INKC, anim: N });
-    pb.add(PRIM.cylLo, { pos: [0.05, 0.98, s * 0.3], quat: new THREE.Quaternion().setFromEuler(new THREE.Euler(s * 0.5, 0, 0)), scale: [0.055, 0.42, 0.055], color: 0xffffff, anim: ARM });
+    pb.add(far ? FAR_EAR : PRIM.tiny, { pos: [-0.02, 1.13, s * 0.2], scale: [0.08, 0.11, 0.09], color: 0xffffff, anim: T });
+    if (!far) pb.add(PRIM.tiny, { pos: [0.27, 0.92, s * 0.11], scale: 0.055, color: INKC, anim: N });
+    pb.add(far ? PRIM.stem : PRIM.cylLo, { pos: [0.05, 0.98, s * 0.3], quat: new THREE.Quaternion().setFromEuler(new THREE.Euler(s * 0.5, 0, 0)), scale: [0.055, 0.42, 0.055], color: 0xffffff, anim: ARM });
   }
-  pb.add(PRIM.tiny, { pos: [0.26, 0.8, 0], scale: [0.1, 0.08, 0.13], color: 0xfff1d6, anim: N });
+  if (!far) pb.add(PRIM.tiny, { pos: [0.26, 0.8, 0], scale: [0.1, 0.08, 0.13], color: 0xfff1d6, anim: N });
   const g = pb.build();
   const an = g.getAttribute('aAnim');
   const tint = new Float32Array(an.count);
@@ -543,6 +549,7 @@ export function buildCrowd(seats, { outline = 0.03, seed = 77, keep = 0.7 } = {}
     mesh.setColorAt(k, c.set(FUR[Math.floor(r() * FUR.length)]));
   });
   mesh.name = 'crowd';
+  mesh.userData.lodFar = { geometry: critterGeometry(true), distance: 38 };
   mesh.computeBoundingSphere();
   let hull = null;
   const setOutline = (t) => {
@@ -607,6 +614,7 @@ export function buildFlowers(track, heightAt, placer, quality = 'medium') {
   });
   mesh.count = spots.length;
   mesh.name = 'flowers';
+  mesh.userData.lodMaxDistance = 110; // ~2 px patches past this: instance-lod.js drops them
   mesh.computeBoundingSphere();
   return mesh;
 }

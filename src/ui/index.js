@@ -753,7 +753,7 @@ export function createUI(root, handlers = {}) {
     const cd = countdownLabel(snap.phase, snap.countdownTicks);
     if (cd !== hs.lastCount) {
       hs.lastCount = cd;
-      if (cd) bigCenter(cd, 'count');
+      if (cd) bigCenter(cd, 'count n' + cd);
     }
     if (hs.phase === 'countdown' && snap.phase === 'racing') {
       bigCenter(tr('go'), 'go');
@@ -824,6 +824,14 @@ export function createUI(root, handlers = {}) {
   window.addEventListener('keydown', onEsc);
 
   // ---------------------------------------------------------- results
+  // hero portrait (SVG face on the kart colour) + small coin sticker; old liveries without
+  // a character fall back to the colour dot
+  function resultPortrait(r) {
+    const L = r.livery || {};
+    const h = HEROES.find((x) => x.id === L.character);
+    if (!h) return `<span class="be-dot" style="--c:${L.color || '#888'}"></span>${coinSticker(L.coin, { withTicker: false })}`;
+    return `<span class="be-res-face" style="--c:${L.color || h.colors?.main || '#888'}">${heroFace(h, 'be-face be-res-svg')}</span>`;
+  }
   function renderResults(result) {
     const me = result.table.find((r) => r.isPlayer) || result.table[0];
     const myTicks = finishToRaceTicks(result.playerFinishTick);
@@ -837,7 +845,7 @@ export function createUI(root, handlers = {}) {
         const time = r.finishTick >= 0 ? formatTime(finishToRaceTicks(r.finishTick)) : tr('dnf');
         return `<tr class="${r.isPlayer ? 'is-you' : ''}">
           <td><span class="be-rank r${r.rank}">${r.rank}</span></td>
-          <td class="be-res-kart"><span class="be-dot" style="--c:${r.livery?.color || '#888'}"></span>${coinSticker(r.livery?.coin, { withTicker: false })}</td>
+          <td class="be-res-kart">${resultPortrait(r)}</td>
           <td class="be-res-name">${escapeHtml(r.isPlayer ? tgUserName() || r.name || tr('lb_you') : r.name)} <small>#${r.livery?.number ?? ''}</small></td>
           <td class="be-res-time">${time}${r.estimated ? ` <small>${tr('est')}</small>` : ''}</td>
           <td class="be-res-best">${r.bestLapTicks > 0 ? formatTime(r.bestLapTicks) : '--'}</td></tr>`;

@@ -3,7 +3,8 @@
 // rate with interpolation (alpha), events from EVERY sim tick forwarded to audio, fx
 // (renderer.event) and UI (haptics/flashes).
 //
-// Flow: title -> (garage) -> race -> results -> retry / garage / menu.
+// Flow: title -> (garage: driver / kart body / paint) -> track select -> race -> results ->
+// retry (same track) / garage / menu.
 // Not sim code: Date.now / performance.now / Math.random are fine here.
 
 import { createRace, step, snapshot } from './sim/race.js';
@@ -17,6 +18,7 @@ import { createKartPreview } from './render/preview.js';
 import { createUI } from './ui/index.js';
 import { tgUserName } from './ui/telegram.js';
 import { createAudio } from './audio/index.js';
+import { applyLineup } from './lineup.js';
 
 const MAX_STEPS_PER_FRAME = 5; // avoid a spiral of death on slow phones
 const PLAYER_ID = 0;
@@ -144,7 +146,8 @@ function sampleFrameTime(now, frameMs) {
 
 // ------------------------------------------------------------------ flow
 function makeIdleScene() {
-  const idle = createRace({ seed: 1, track, player: { livery: ui.getLivery() } });
+  const livery = ui.getLivery();
+  const idle = applyLineup(createRace({ seed: 1, track, player: { livery } }), livery);
   prevSnap = curSnap = snapshot(idle);
 }
 
@@ -191,7 +194,10 @@ function startRace(livery, trackId) {
   audio.unlock();
   if (trackId) switchTrack(trackId);
   const seed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0; // future: server seed
+  livery = livery || ui.getLivery();
   race = createRace({ seed, track, player: { livery, name: tgUserName() || undefined }, botCount: 7 });
+  // bots: 7 other heroes + varied kart bodies, picked from the seed (cosmetic only)
+  applyLineup(race, livery);
   recorder = createRecorder();
   prevSnap = curSnap = snapshot(race);
   acc = 0;
@@ -245,6 +251,26 @@ function finishIfDone() {
 }
 
 // ------------------------------------------------------------------ loop
+let autopilot = false; // QA only (?test=1): the bot brain drives the player in the real loop
+
+function botPlayerInput(useItems) {
+  const b = botInput(race, race.karts[PLAYER_ID]);
+  return { left: !!b.left, right: !!b.right, useItem: useItems && !!b.useItem };
+}
+
+// one sim tick with the full event fan-out (audio, fx, UI): used by the loop and test hooks
+function simTick(input) {
+  recorder.push(input);
+  step(race, input);
+  prevSnap = curSnap;
+  curSnap = snapshot(race);
+  for (const e of curSnap.events) {
+    audio.event(e);
+    renderer.event(e);
+    ui.event(e, PLAYER_ID);
+  }
+}
+
 function frame(now) {
   requestAnimationFrame(frame);
   const frameMs = now - last;
@@ -254,16 +280,7 @@ function frame(now) {
     acc += Math.min(0.25, frameMs / 1000);
     let steps = 0;
     while (acc >= DT && steps < MAX_STEPS_PER_FRAME && race.phase !== 'finished') {
-      const input = ui.getInput();
-      recorder.push(input);
-      step(race, input);
-      prevSnap = curSnap;
-      curSnap = snapshot(race);
-      for (const e of curSnap.events) {
-        audio.event(e);
-        renderer.event(e);
-        ui.event(e, PLAYER_ID);
-      }
+      simTick(autopilot ? botPlayerInput(true) : ui.getInput());
       acc -= DT;
       steps++;
     }
@@ -335,6 +352,18 @@ window.__BE = {
     prevSnap = curSnap = snapshot(race);
     return race.phase === 'finished';
   },
+  /** Debug/QA only: let the bot brain drive the player for n ticks right now (screenshots). */
+  fastForward(n = 600) {
+    if (!race || !running) return false;
+    for (let i = 0; i < n && race.phase !== 'finished'; i++) {
+      const b = botInput(race, race.karts[PLAYER_ID]);
+      const input = { left: !!b.left, right: !!b.right, useItem: false };
+      recorder.push(input);
+      step(race, input);
+    }
+    prevSnap = curSnap = snapshot(race);
+    return race.tick;
+  },
   get track() {
     return track;
   },
@@ -344,3 +373,56 @@ window.__BE = {
   audio,
   ui,
 };
+
+// QA/test hook, only with ?test=1 in the URL (Playwright end-to-end runs). Not used by gameplay.
+if (new URLSearchParams(location.search).get('test') === '1') {
+  window.__game = {
+    /** Compact state for assertions. */
+    state() {
+      const k = race?.karts?.[PLAYER_ID];
+      return {
+        screen: ui.screen,
+        track: track.id,
+        running,
+        paused,
+        phase: race?.phase ?? null,
+        tick: race?.tick ?? 0,
+        lap: k?.lap ?? null,
+        laps: race?.laps ?? track.laps ?? null,
+        finished: !!resultShown,
+        quality,
+        result: race?.result
+          ? {
+              playerRank: race.result.playerRank,
+              playerFinishTick: race.result.playerFinishTick,
+              finishTicks: race.result.finishTicks,
+              hash: race.result.hash,
+            }
+          : null,
+      };
+    },
+    /** Start a race directly (skips menus). */
+    start(trackId = 'lake') {
+      startRace(ui.getLivery(), trackId);
+      return this.state();
+    },
+    /** Let the bot brain drive the player inside the normal real-time loop. */
+    autopilot(on = true) {
+      autopilot = !!on;
+    },
+    /** Lock the render quality (stops the auto-drop on slow software GPUs). */
+    lockQuality(level = 'medium') {
+      userPickedQuality = true;
+      applyQuality(level);
+    },
+    /** Run n sim ticks right now with the bot driving (or a fixed `input`) and events
+     *  forwarded (fx, HUD, audio). */
+    tick(n = 60, input = null) {
+      if (!race || !running) return this.state();
+      for (let i = 0; i < n && race.phase !== 'finished'; i++) simTick(input ? { left: !!input.left, right: !!input.right, useItem: !!input.useItem } : botPlayerInput(true));
+      ui.updateHud(curSnap, PLAYER_ID);
+      finishIfDone();
+      return this.state();
+    },
+  };
+}

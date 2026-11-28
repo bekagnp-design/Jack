@@ -160,7 +160,11 @@ export function buildStand(structure, { x, z, y, tx, tz, nx, nz, L, steps = 5, r
   const seats = [];
   for (let k = 0; k < steps; k++) {
     const d = 0.5 + k * 0.9;
-    structure.box(x + nx * d, y + 0.3 + k * 0.55, z + nz * d, heading, L / 2, 0.3 + k * 0.55, 0.45, { top: tiers[k % tiers.length], side: wall });
+    // risers in a deeper shade of the tier colour: from the road the terraces read as
+    // bright stripes under the crowd instead of a flat cream wall with "floating" fans
+    const tc = tiers[k % tiers.length];
+    const riser = [tc[0] * 0.72 + 0.29 * 0.28, tc[1] * 0.72 + 0.16 * 0.28, tc[2] * 0.72 + 0.48 * 0.28];
+    structure.box(x + nx * d, y + 0.3 + k * 0.55, z + nz * d, heading, L / 2, 0.3 + k * 0.55, 0.45, { top: tc, side: riser });
     const ty = y + 0.6 + k * 1.1;
     for (let a = -L / 2 + 0.6; a <= L / 2 - 0.5; a += 0.95) {
       seats.push({ x: x + tx * a + nx * (d + 0.05), y: ty, z: z + tz * a + nz * (d + 0.05), fx: -nx, fz: -nz });

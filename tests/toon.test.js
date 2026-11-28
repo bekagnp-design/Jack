@@ -114,3 +114,12 @@ test('comic stub: lifetimes', () => {
   assert.equal(c.activeCount(), 0);
   c.dispose();
 });
+
+test('characters: hero springs stay bounded on long frames (hit at 10 fps)', () => {
+  for (const id of ['pepe', 'mog', 'doge']) {
+    const h = makeCharacter(id, { outline: false });
+    for (let i = 0; i < 120; i++) h.update(0.1, { hit: i % 30 === 0, steer: i % 2 ? 1 : -1, boost: i % 7 === 0 });
+    for (const v of h.scale.toArray()) assert.ok(Number.isFinite(v) && v > 0.5 && v < 1.5, `${id} scale ${v}`);
+    assert.ok(Math.abs(h.userData.head.rotation.x) < 1, `${id} head roll`);
+  }
+});

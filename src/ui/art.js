@@ -8,8 +8,8 @@
 const INK = '#1b1030';
 const SW = 4; // outline width in the 100-unit portrait
 const hex = (c, d = '#888888') => (/^#[0-9a-f]{6}$/i.test(String(c)) ? c : d);
-const svg = (vb, body, cls = '') =>
-  `<svg class="${cls}" viewBox="${vb}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">${body}</svg>`;
+const svg = (vb, body, cls = '', par = '') =>
+  `<svg class="${cls}" viewBox="${vb}"${par ? ` preserveAspectRatio="${par}"` : ''} xmlns="http://www.w3.org/2000/svg" aria-hidden="true">${body}</svg>`;
 const S = `stroke="${INK}" stroke-width="${SW}" stroke-linejoin="round" stroke-linecap="round"`;
 
 function shade(c, k) {
@@ -291,7 +291,7 @@ export function trackArt(theme, cls = 'be-trackart') {
       <circle cx="14" cy="60" r="8" fill="#2fae4a" stroke="${INK}" stroke-width="2"/><circle cx="34" cy="62" r="9" fill="#ffb03b" stroke="${INK}" stroke-width="2"/>
       <path d="M50 80 L56 62 L62 80 Z" fill="#7ed957" stroke="${INK}" stroke-width="2"/>`;
   }
-  return svg('0 0 160 90', b, cls);
+  return svg('0 0 160 90', b, cls, 'xMidYMax meet');
 }
 
 /** Flat kart + hero (garage preview fallback when no 3D preview is available). */

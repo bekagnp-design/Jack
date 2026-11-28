@@ -9,7 +9,9 @@
 //     // extras: event(e) (optional per-tick event forwarding from main.js), setCameraMode(mode),
 //     //         camera, scene, renderer, world, stats()
 //   }
-//   opts: { quality?: 'low'|'medium'|'high', maxDpr?: number (default 1.75), playerId?: number }
+//   opts: { quality?: 'low'|'medium'|'high', maxDpr?: number (default 1.75), playerId?: number,
+//           instanceLod?: boolean (default true: per-frame culling + near-only outlines of big
+//           static world meshes, see instance-lod.js) }
 //
 // Quality levels:      low            medium                 high
 //   pixel ratio        1              min(dpr, 1.5)          min(dpr, maxDpr, 2)
@@ -28,6 +30,7 @@
 
 import * as THREE from 'three';
 import { makeKart } from './kart-model.js';
+import { createInstanceLod } from './instance-lod.js';
 import { buildWorld, SKY } from './world/index.js';
 import { lerp, lerpAngle } from '../sim/math.js';
 import { nearestSample } from '../sim/track.js';
@@ -101,6 +104,13 @@ export function createRenderer(canvas, track, opts = {}) {
 
   const world = buildWorld(scene, track, { quality, anisotropy });
   const heightAt = world.heightAt;
+  // per-frame culling of long static instanced meshes + near-only outlines (instance-lod.js)
+  let lodOn = opts.instanceLod !== false;
+  let ilod = createInstanceLod(lodOn ? world.root : null);
+  const drawScene = () => {
+    ilod.update(camera, scene.fog ? scene.fog.far : Infinity);
+    renderer.render(scene, camera);
+  };
   // theme lighting / fog / tone mapping (toon ramps want one strong key + coloured fill)
   const sunDir = (world.sunDir || SKY.sunDir).clone().normalize();
   {
@@ -154,7 +164,8 @@ export function createRenderer(canvas, track, opts = {}) {
 
   function kartFor(k) {
     let mesh = kartMeshes.get(k.id);
-    const livKey = k.livery ? `${k.livery.color}|${k.livery.coin}|${k.livery.number}` : '';
+    const L = k.livery;
+    const livKey = L ? `${L.character}|${L.body}|${L.color}|${L.coin}|${L.number}|${k.isPlayer ? 'P' : ''}` : '';
     if (mesh && mesh.userData._livKey !== livKey) {
       // livery changed between races (garage): rebuild this kart
       scene.remove(mesh);
@@ -163,7 +174,10 @@ export function createRenderer(canvas, track, opts = {}) {
       mesh = null;
     }
     if (!mesh) {
-      mesh = makeKart(k.livery || {});
+      // the player's kart seats the full characters.js hero (cheer / smug / dizzy stars);
+      // bots use the merged 'lite' hero to stay inside the draw-call budget
+      mesh = makeKart(k.livery || {}, { hero: k.isPlayer ? 'full' : 'lite', outline: true });
+      mesh.userData.setOutlines?.(quality !== 'low');
       mesh.userData._livKey = livKey;
       mesh.rotation.order = 'YZX';
       mesh.traverse((o) => {
@@ -300,6 +314,12 @@ export function createRenderer(canvas, track, opts = {}) {
   let time = 0;
   let lastEventTick = -1;
   let externalEvents = false;
+  const pendingWorldEvents = [];
+  // player finish show: extra firework shells around the player (the theme's show is over
+  // the start/finish gantry, usually behind the chase/orbit camera by then)
+  let playerFinishAt = -1;
+  let nextShowShell = 0;
+  const _shell = new THREE.Vector3();
   let currentPlayer = opts.playerId ?? 0;
 
   function onEvent(e) {
@@ -320,13 +340,26 @@ export function createRenderer(canvas, track, opts = {}) {
         }
         break;
       }
+      case 'finish':
+        if (e.kartId === me) {
+          playerFinishAt = time;
+          nextShowShell = time;
+        }
+        break;
       case 'collide':
         if (e.a === me || e.b === me) shake = Math.max(shake, Math.min(0.4, (e.impulse || 2) * 0.04));
         break;
       default:
     }
     // fx reads snapshot.events by itself unless events are forwarded from main.js
-    if (externalEvents) fx?.event?.(e);
+    if (externalEvents) {
+      fx?.event?.(e);
+      // the world theme (fireworks, crowd hype) only sees one snapshot per frame: hand it
+      // every event since the last rendered frame, not just the newest tick's
+      if (e.type === 'finish' || e.type === 'countdown' || e.type === 'lap') {
+        if (pendingWorldEvents.length < 64) pendingWorldEvents.push(e);
+      }
+    }
   }
 
   function updateCamera(me, pm, alpha, dt, cur) {
@@ -400,6 +433,7 @@ export function createRenderer(canvas, track, opts = {}) {
     const w = canvas.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280);
     const h = canvas.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 720);
     renderer.setSize(w, h, false);
+    camera.userData.viewHeightPx = h * renderer.getPixelRatio();
     camera.aspect = w / Math.max(1, h);
     camera.updateProjectionMatrix();
   }
@@ -413,7 +447,7 @@ export function createRenderer(canvas, track, opts = {}) {
     currentPlayer = playerId;
     if (!cur) {
       world.update(time, camera, null);
-      renderer.render(scene, camera);
+      drawScene();
       return;
     }
     const p = prev || cur;
@@ -472,10 +506,20 @@ export function createRenderer(canvas, track, opts = {}) {
     const pm = p.karts[playerId] || me;
     if (me && cameraMode !== 'free') updateCamera(me, pm, alpha, dt, cur);
 
-    world.update(time, camera, cur);
+    if (me?.finished && playerFinishAt >= 0 && time - playerFinishAt < 9 && time >= nextShowShell && world.fireworks?.launch) {
+      nextShowShell = time + 0.45 + Math.random() * 0.4;
+      const ah = me.heading + (Math.random() - 0.5) * 1.6 + orbit;
+      const d = 55 + Math.random() * 30; // far enough that the bursts (~30 m up) are in frame
+      _shell.set(me.x + Math.cos(ah) * d, (me.y ?? 0) - 1, me.z + Math.sin(ah) * d);
+      world.fireworks.launch(_shell);
+    }
+    if (externalEvents) {
+      world.update(time, camera, { ...cur, events: pendingWorldEvents.slice() });
+      pendingWorldEvents.length = 0;
+    } else world.update(time, camera, cur);
     if (fx?.sync) fx.sync(cur, alpha, p, dt);
     else fx?.update?.(prev, cur, alpha, dt, { camera, playerId, kartMeshes, time });
-    renderer.render(scene, camera);
+    drawScene();
   }
 
   function setQuality(level) {
@@ -493,6 +537,10 @@ export function createRenderer(canvas, track, opts = {}) {
     scene.fog.near = Q.fogNear;
     scene.fog.far = Q.fogFar;
     world.setQuality(level);
+    // a theme may rebuild or re-outline meshes on a quality change: re-scan
+    ilod.dispose();
+    ilod = createInstanceLod(lodOn ? world.root : null);
+    for (const m of kartMeshes.values()) m.userData.setOutlines?.(level !== 'low');
     fx?.setQuality?.(level);
     resize();
   }
@@ -504,6 +552,7 @@ export function createRenderer(canvas, track, opts = {}) {
       scene.remove(m);
     }
     kartMeshes.clear();
+    ilod.dispose();
     world.dispose();
     for (const g of Object.values(itemGeos)) g.dispose();
     for (const m of Object.values(itemMats)) m.dispose();
@@ -523,6 +572,12 @@ export function createRenderer(canvas, track, opts = {}) {
     resize,
     setQuality,
     dispose,
+    /** Debug/QA: switch the per-frame world culling (instance-lod.js) off/on for A/B checks. */
+    setInstanceLod(on) {
+      lodOn = !!on;
+      ilod.dispose();
+      ilod = createInstanceLod(lodOn ? world.root : null);
+    },
     /** Optional: main.js may forward every tick's events (then cur.events is not read). */
     event(e) {
       externalEvents = true;
@@ -531,6 +586,8 @@ export function createRenderer(canvas, track, opts = {}) {
     /** New race: clear effects (skids, particles, item visuals) and snap the camera. */
     reset() {
       fx?.reset?.();
+      pendingWorldEvents.length = 0;
+      playerFinishAt = -1;
       camInit = false;
       lastEventTick = -1;
     },
@@ -542,7 +599,11 @@ export function createRenderer(canvas, track, opts = {}) {
     get quality() {
       return quality;
     },
-    stats: () => ({ ...renderer.info.render, ...world.stats() }),
+    stats: () => ({ ...renderer.info.render, ...world.stats(), comic: fx?.comic?.activeCount?.() ?? 0, instanceLod: ilod.stats() }),
+    /** Debug/QA: the effects layer (fx.js) when present. */
+    get fx() {
+      return fx;
+    },
     scene,
     camera,
     renderer,

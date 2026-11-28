@@ -12,13 +12,17 @@ Scripts: `npm run dev` / `build` / `preview` / `test`. `BASE_PATH` env sets the 
 ```
 index.html              landscape viewport, #app > canvas#game + div#ui, Telegram WebApp script
 src/main.js             wiring + fixed-tick loop (integration owner)
+src/lineup.js           bot line-up: 7 other heroes + varied bodies from the race seed (cosmetic)
 src/sim/                DETERMINISTIC simulation, runs in browser and in Node (server replay)
   math.js               deterministic math: q(), sin/cos LUT, atan/atan2, wrapAngle, vec2 ...
   rng.js                mulberry32 createRng(seed) -> {next, range, int, bool, pick, fork}
   constants.js          tick rate, laps, item durations, event type list
   liveries.js           parody coin catalogue (COINS), colours, bot profiles (pure data)
   track.js              track model: buildTrack(def), nearestSample, project, surfaceAt, ...
+  tracks/index.js       track registry: TRACKS, trackById(id) (unknown ids -> lake)
   tracks/lake.js        "Lake Forest" track definition + scenery metadata
+  tracks/moon.js        "Moon Base" (craters, domes, Moon Jump)
+  tracks/city.js        "Crypto City Night" (neon towers, overpass)
   race.js               createRace / step / snapshot / makeResult / stateHash
   kart.js               createKart, stepKart (physics), collideKarts, quantizeKart
   ai.js                 botInput(state, kart)
@@ -26,11 +30,21 @@ src/sim/                DETERMINISTIC simulation, runs in browser and in Node (s
   replay.js             input log codec, record()/run(), verify()
 src/render/             three.js renderer (reads snapshots only)
   index.js              createRenderer(canvas, track, opts)
-  kart-model.js         makeKart(livery) -> THREE.Group
+  kart-model.js         makeKart(livery, {hero:'lite'|'full'}) -> THREE.Group (player = 'full')
   toon.js               cartoon toolkit: toon materials, outlines, vertex AO, PALETTE (see ART.md)
+  instance-lod.js       per-frame culling of big static world meshes (createInstanceLod(root)):
+                        packs in-view instances of long InstancedMeshes (tyres, rails, crowd,
+                        rocks, flowers), draws merged meshes (props, terrain) by ground cell,
+                        outlines only what is near; optional far geometry via
+                        mesh.userData.lodFar = {geometry, distance} / lodMaxDistance.
+                        index.js calls lod.update(camera, fog.far) right before every render.
   characters.js         20 driver heroes (CHARACTERS, makeCharacter)      -- contract in ART.md
   kart-bodies.js        8 cosmetic kart bodies (makeKartBody)             -- contract in ART.md
   comic.js              comic FX: BOOM/REKT bursts, coin rain, confetti   -- contract in ART.md
+  fx.js                 particles (smoke, fire, sparks), skids, shields, blasts; renderer.event(e)
+  preview.js            garage 3D card: createKartPreview(host, livery) (own small WebGL view)
+  world/                track scenery per theme (world/themes/{lake,moon,city}), barriers,
+                        gantry/grandstands, props
 src/ui/index.js         DOM overlay: menu, garage, HUD, touch buttons, results
 src/audio/index.js      Web Audio: engine, sfx, music (procedural)
 tests/*.test.js         node:test suites
@@ -208,7 +222,7 @@ Race end: all karts finished, or `FINISH_GRACE_TICKS` (12 s) after the player fi
 createRenderer(canvas, track, {quality:'low'|'medium'|'high', maxDpr=1.75, playerId=0}) -> {
   setState(prevSnapshot, snapshot, alpha, playerId?), resize(), setQuality(level), dispose()
 }
-makeKart({color, coin, number}) -> THREE.Group   // nose +x, origin at ground centre;
+makeKart({character, body, color, coin, number}, {hero}) -> THREE.Group   // nose +x, origin at ground centre;
   userData: {wheels[4] FL,FR,RL,RR, frontWheels[2], driver, dispose()}
 ```
 Performance budget (cheap phones): DPR capped at 1.5-2 (`low` = 1), < ~120 draw calls,
@@ -218,7 +232,7 @@ All art procedural (canvas textures, generated geometry). No downloaded assets.
 
 ## UI contract (src/ui)
 ```
-createUI(root, {onStart(livery), onRestart(), onMenu(), onToggleMusic(on), onToggleSfx(on)}) -> {
+createUI(root, {onStart(livery, trackId), onRestart(), onMenu(), onToggleMusic(on), onToggleSfx(on)}) -> {
   showMenu(), showGarage(), showHud(), hideAll(), updateHud(snapshot, playerId),
   showResults(result), getInput() -> {left, right, useItem}, getLivery(), setLivery(l)
 }
@@ -243,3 +257,23 @@ HODLR, GMOON, FROGZ, LAMBRO (all invented parodies), `coinById(id)`, `KART_COLOR
 ## Testing
 `npm test` runs `node --test "tests/**/*.test.js"` (Node 22 does not accept a bare
 directory argument). Sim modules must stay importable in Node (no DOM).
+
+### End-to-end / QA hooks (src/main.js, not used by gameplay)
+- `window.__BE` (always): `race`, `snapshot`, `track`, `renderer`, `ui`, `audio`, `quality`,
+  `lastReplay`, `bestTime()`, `steerHint()`, `autoFinish(maxTicks)`, `fastForward(n)`.
+- `window.__game` (only with `?test=1` in the URL), for Playwright runs:
+  - `state()` -> `{screen, track, running, paused, phase, tick, lap, laps, finished, quality, result}`
+  - `start(trackId='lake')` starts a race directly (skips the menus)
+  - `autopilot(on)` lets the bot brain drive the player inside the normal real-time loop
+  - `lockQuality(level)` pins render quality (stops the auto-drop on software GPUs)
+  - `tick(n, input?)` runs n sim ticks now (bot input, or a fixed `{left,right,useItem}`),
+    with the same event fan-out to audio / fx / HUD as the real loop (`simTick` in main.js),
+    then shows results when the race is over.
+- Every sim tick in the real loop and in `__game.tick` goes through `simTick(input)`, so
+  the input log (replay) stays complete.
+- Recipe used for the final check: `npm run build`, `npx vite preview --port <port>`,
+  open `http://localhost:<port>/Jack/?test=1`, `__game.lockQuality('medium')`,
+  `__game.start('lake')`, then `__game.tick(300)` in a loop until `state().finished`.
+  Chromium needs `--use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist`
+  in a GPU-less sandbox; frame rate there is meaningless.
+

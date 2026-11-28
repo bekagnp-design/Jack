@@ -407,10 +407,13 @@ const P_VERT = /* glsl */ `
 attribute vec4 aColor;
 attribute float aSize;
 uniform float uScale;
+uniform float uLift;
 varying vec4 vColor;
 void main() {
   vColor = aColor;
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  // sit puffs on top of their emit point instead of half-sunk in the road (hard cut line)
+  mv.y += aSize * uLift;
   gl_Position = projectionMatrix * mv;
   gl_PointSize = aSize * uScale / max(0.2, -mv.z);
   if (aSize <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -444,7 +447,7 @@ function createParticles(max, additive) {
   const mat = new THREE.ShaderMaterial({
     vertexShader: P_VERT,
     fragmentShader: P_FRAG,
-    uniforms: { uScale: { value: 400 }, uSoft: { value: additive ? 1.6 : 1.2 }, uToon: { value: additive ? 0 : 1 } },
+    uniforms: { uScale: { value: 400 }, uLift: { value: additive ? 0 : 0.42 }, uSoft: { value: additive ? 1.6 : 1.2 }, uToon: { value: additive ? 0 : 1 } },
     transparent: true,
     depthWrite: false,
     blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
@@ -460,6 +463,7 @@ function createParticles(max, additive) {
   // simulation state
   const S = {
     max,
+    toon: !additive,
     points,
     geo,
     mat,
@@ -521,11 +525,13 @@ function stepParticles(S, dt) {
     pos[i * 3] = S.x[i];
     pos[i * 3 + 1] = S.y[i];
     pos[i * 3 + 2] = S.z[i];
-    size[i] = lerp(S.s0[i], S.s1[i], t);
+    // toon puffs stay solid and pop away by shrinking (a slow alpha fade made big
+    // see-through grey "soap bubbles"); additive sparks/fire keep the alpha fade
+    size[i] = lerp(S.s0[i], S.s1[i], t) * (S.toon && t > 0.7 ? (1 - t) / 0.3 : 1);
     col[i * 4] = lerp(S.c0[i * 3], S.c1[i * 3], t);
     col[i * 4 + 1] = lerp(S.c0[i * 3 + 1], S.c1[i * 3 + 1], t);
     col[i * 4 + 2] = lerp(S.c0[i * 3 + 2], S.c1[i * 3 + 2], t);
-    col[i * 4 + 3] = S.a0[i] * Math.min(1, t * 10) * (1 - t);
+    col[i * 4 + 3] = S.a0[i] * Math.min(1, t * 10) * (S.toon ? 1 - t * t * t : 1 - t);
   }
   S.geo.attributes.position.needsUpdate = true;
   S.geo.attributes.aColor.needsUpdate = true;
@@ -639,6 +645,10 @@ void main() {
  */
 export function createFx(scene, opts = {}) {
   const track = opts.track || null;
+  // off-road dust tint per theme: warm sand (lake), lavender regolith (moon), violet haze (city)
+  const themeId = track?.def?.theme || track?.theme || track?.id || 'lake';
+  const dustC0 = themeId === 'moon' ? [0.93, 0.92, 1] : themeId === 'city' ? [0.82, 0.74, 1] : [0.97, 0.91, 0.78];
+  const dustC1 = themeId === 'moon' ? [0.8, 0.78, 0.92] : themeId === 'city' ? [0.62, 0.52, 0.9] : [0.9, 0.83, 0.68];
   let quality = opts.quality || 'medium';
   let autoEvents = opts.autoEvents !== false;
   let playerId = opts.playerId ?? null;
@@ -853,12 +863,15 @@ export function createFx(scene, opts = {}) {
     const p = local(k, EXHAUST_OFFSET.x, EXHAUST_OFFSET.y, EXHAUST_OFFSET.z);
     const c = Math.cos(k.h);
     const s = Math.sin(k.h);
+    // the player's burst stays compact: it is left behind in world space while the kart
+    // shoots off, and the lagging chase camera would fly straight through a big one
+    const me = isPlayer(k.id);
     for (let i = 0; i < n(big ? 30 : 12); i++) {
-      const sp = 4 + rnd() * 6;
-      emit(fire, { x: p.x, y: p.y, z: p.z, vx: -c * sp + rs(1.5) + k.vx, vy: rs(1) + 0.5, vz: -s * sp + rs(1.5) + k.vz, ttl: 0.25 + rnd() * 0.3, s0: 0.7, s1: 1.4, c0: [1, 0.85, 0.5], c1: [0.8, 0.15, 0.02], a: 1, drag: 4 });
+      const sp = me ? 2 + rnd() * 3 : 4 + rnd() * 6;
+      emit(fire, { x: p.x, y: p.y, z: p.z, vx: -c * sp + rs(1.5) + k.vx, vy: rs(1) + 0.5, vz: -s * sp + rs(1.5) + k.vz, ttl: me ? 0.15 + rnd() * 0.15 : 0.25 + rnd() * 0.3, s0: me ? 0.5 : 0.7, s1: me ? 0.9 : 1.4, c0: [1, 0.85, 0.5], c1: [0.8, 0.15, 0.02], a: 1, drag: 4 });
     }
     if (big) {
-      spawnBlast(p.x, p.y, p.z, 0.9, [0.6, 0.45, 1]);
+      if (!me) spawnBlast(p.x, p.y, p.z, 0.9, [0.6, 0.45, 1]);
       comic.dust(p, { count: 5, colors: ['#ffffff', '#fff27a', '#bff6ff'], size: 0.45, spread: 0.3, rise: 0.8, speed: 2, life: 0.5, vx: -c * 3 + k.vx * 0.5, vz: -s * 3 + k.vz * 0.5 });
     }
   }
@@ -940,7 +953,7 @@ export function createFx(scene, opts = {}) {
       case 'oil_spin':
         if (k) {
           for (let i = 0; i < n(16); i++)
-            emit(smoke, { x: k.x + rs(0.8), y: k.y + 0.2, z: k.z + rs(0.8), vx: rs(2.5), vy: 0.5 + rnd(), vz: rs(2.5), ttl: 0.8 + rnd() * 0.5, s0: 0.6, s1: 1.8, c0: [0.92, 0.92, 0.95], a: 0.6, drag: 2 });
+            emit(smoke, { x: k.x + rs(0.8), y: k.y + 0.2, z: k.z + rs(0.8), vx: rs(2.5), vy: 0.5 + rnd(), vz: rs(2.5), ttl: 0.6 + rnd() * 0.4, s0: 0.5, s1: 1.3, c0: [0.98, 0.97, 1], a: 0.8, drag: 2 });
           comic.burst('REKT', k);
           comic.dizzy(e.kartId, { x: k.x, y: k.y + 1.55, z: k.z }, 0.6);
         }
@@ -973,19 +986,34 @@ export function createFx(scene, opts = {}) {
       }
       case 'overtake':
         if (k && (isPlayer(e.kartId) || nearPlayer(k.x, k.z, 40))) {
-          comic.coinRain(k, { count: isPlayer(e.kartId) ? 24 : 12 });
-          if (isPlayer(e.kartId)) comic.burst(e.place === 1 ? 'WAGMI' : 'ZOOM', k, null, { size: 0.9 });
+          // effects are world-fixed: drop them ~0.3 s ahead so the kart drives through them
+          const ahead = local(k, Math.min(12, Math.hypot(k.vx, k.vz) * 0.3), 0, 0);
+          comic.coinRain(ahead, { count: isPlayer(e.kartId) ? 24 : 12 });
+          if (isPlayer(e.kartId)) comic.burst(e.place === 1 ? 'WAGMI' : 'ZOOM', ahead, null, { size: 0.9 });
         }
         break;
       case 'finish':
         if (k) {
           const me = isPlayer(e.kartId);
           const rank = e.rank ?? k.k?.place ?? 9;
-          if (me || rank <= 3) comic.confetti(k, { count: me ? 70 : 40 });
+          // karts cross the line at ~30 m/s and the celebration is world-fixed: put it ~0.8 s
+          // down the road so the finisher (and the chase/orbit camera) runs into it
+          const sp = Math.hypot(k.vx, k.vz);
+          const ahead = local(k, Math.min(28, sp * 0.8), 0, 0);
+          if (me || rank <= 3) comic.confetti(ahead, { count: me ? 90 : 40, spread: me ? 6 : 3.5, up: me ? 8 : 6 });
           if (me) {
-            comic.burst(rank <= 3 ? 'WAGMI' : rank >= 7 ? 'NGMI' : 'GM', k, null, { size: 1.3, life: 1.6 });
-            if (rank <= 3) comic.coinRain(k, { count: 30 });
+            comic.burst(rank <= 3 ? 'WAGMI' : rank >= 7 ? 'NGMI' : 'GM', local(k, Math.min(34, sp * 1.0), 0.2, -1.5), null, { size: 1.5, life: 2.4, lift: 1.4 });
+            if (rank <= 3) comic.coinRain(ahead, { count: 30 });
           }
+        }
+        break;
+      case 'lap':
+        // the player's new lap (lap 1 = the start line right after GO: GM covers that)
+        if (k && isPlayer(e.kartId) && e.lap >= 2) {
+          const laps = curSnap?.laps ?? 3;
+          const fin = e.lap >= laps;
+          comic.burst(fin ? 'FINAL LAP!' : `LAP ${e.lap}`, local(k, 5, 0.6, 0), null, { burstColor: fin ? '#ff3d6e' : '#3dd6ff', size: fin ? 1.15 : 0.95, life: 1.3 });
+          if (fin) comic.confetti(k, { count: 24, spread: 2.5, up: 4 });
         }
         break;
       case 'surface':
@@ -1233,9 +1261,14 @@ export function createFx(scene, opts = {}) {
           const len = 0.9 + rnd() * 0.5;
           setM(flames, nf++, p.x, p.y, p.z, rnd() * 6, -kp.h, 0, len, 0.22 + rnd() * 0.05, 0.22);
           fx.exAcc += 70 * fire.budget * dt;
+          // the player's trail stays short: a long one reaches the (lagging) chase camera at
+          // boost speed and fills the screen with a giant purple puff
+          const me = isPlayer(k.id);
+          const back = me ? 2.5 : 5;
+          const follow = me ? 0.97 : 0.8;
           while (fx.exAcc >= 1) {
             fx.exAcc -= 1;
-            emit(fire, { x: p.x, y: p.y, z: p.z, vx: -c * 5 + rs(0.8) + kp.vx * 0.8, vy: rs(0.6) + 0.3, vz: -s * 5 + rs(0.8) + kp.vz * 0.8, ttl: 0.18 + rnd() * 0.15, s0: 0.5, s1: 0.9, c0: [1, 0.8, 0.45], c1: [0.7, 0.1, 0.4], a: 1, drag: 3 });
+            emit(fire, { x: p.x, y: p.y, z: p.z, vx: -c * back + rs(0.8) + kp.vx * follow, vy: rs(0.6) + 0.3, vz: -s * back + rs(0.8) + kp.vz * follow, ttl: me ? 0.14 + rnd() * 0.1 : 0.18 + rnd() * 0.15, s0: 0.5, s1: me ? 0.7 : 0.9, c0: [1, 0.8, 0.45], c1: [0.7, 0.1, 0.4], a: 1, drag: 3 });
           }
         }
       }
@@ -1267,12 +1300,12 @@ export function createFx(scene, opts = {}) {
         }
       }
       if (sliding) {
-        fx.smokeAcc += (10 + 30 * Math.max(0, intensity)) * smoke.budget * dt;
+        fx.smokeAcc += (6 + 22 * Math.max(0, intensity)) * smoke.budget * dt;
         while (fx.smokeAcc >= 1) {
           fx.smokeAcc -= 1;
           const o = REAR_WHEEL_OFFSETS[rnd() < 0.5 ? 0 : 1];
           const p = local(kp, o.x - 0.1, 0.12, o.z);
-          emit(smoke, { x: p.x, y: p.y, z: p.z, vx: kp.vx * 0.25 + rs(0.8), vy: 0.4 + rnd() * 0.6, vz: kp.vz * 0.25 + rs(0.8), ttl: 0.8 + rnd() * 0.6, s0: 0.4, s1: 1.7, c0: [0.98, 0.98, 1], c1: [0.88, 0.88, 0.94], a: 0.4, drag: 1.6, grav: -0.2 });
+          emit(smoke, { x: p.x, y: p.y, z: p.z, vx: kp.vx * 0.25 + rs(0.8), vy: 0.4 + rnd() * 0.6, vz: kp.vz * 0.25 + rs(0.8), ttl: 0.5 + rnd() * 0.35, s0: 0.3, s1: 0.85, c0: [1, 0.98, 0.94], c1: [0.93, 0.9, 0.98], a: 0.85, drag: 1.6, grav: -0.2 });
         }
       } else fx.smokeAcc = 0;
       if (dusty) {
@@ -1281,7 +1314,7 @@ export function createFx(scene, opts = {}) {
           fx.dustAcc -= 1;
           const o = REAR_WHEEL_OFFSETS[rnd() < 0.5 ? 0 : 1];
           const p = local(kp, o.x - 0.15, 0.1, o.z);
-          emit(smoke, { x: p.x, y: p.y, z: p.z, vx: kp.vx * 0.3 + rs(1), vy: 0.6 + rnd() * 0.8, vz: kp.vz * 0.3 + rs(1), ttl: 0.9 + rnd() * 0.6, s0: 0.5, s1: 2, c0: [0.95, 0.89, 0.76], c1: [0.9, 0.84, 0.7], a: 0.6, drag: 2, grav: 0.3 });
+          emit(smoke, { x: p.x, y: p.y, z: p.z, vx: kp.vx * 0.3 + rs(1), vy: 0.6 + rnd() * 0.8, vz: kp.vz * 0.3 + rs(1), ttl: 0.5 + rnd() * 0.35, s0: 0.4, s1: 1.0, c0: dustC0, c1: dustC1, a: 0.9, drag: 2, grav: 0.3 });
           if (rnd() < 0.3) emit(smoke, { x: p.x, y: p.y, z: p.z, vx: rs(2), vy: 2 + rnd() * 2, vz: rs(2), ttl: 0.5, s0: 0.1, c0: [0.37, 0.81, 0.23], a: 1, grav: 9, drag: 0.5 }); // grass bits
         }
         // an occasional big cartoon puff on top of the particle dust
