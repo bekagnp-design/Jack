@@ -102,7 +102,7 @@
         const karts = liveries.map((liv, id) => {
           const speed = racing ? 17 + (7 - id) * 0.35 + (id === 0 ? 0.9 : 0) : 0;
           let progress = -8 - id * 3 + (rt / 60) * speed;
-          if (mode === 'final') progress += 2 * L + 50;
+          if (mode === 'final') progress += 2 * L - 30;
           const s = ((progress % L) + L) % L;
           const p = sampleAt(track, s);
           let heading = Math.atan2(p.tz, p.tx);

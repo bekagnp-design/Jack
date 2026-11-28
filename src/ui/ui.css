@@ -30,7 +30,7 @@
   -webkit-tap-highlight-color: transparent;
   overflow: hidden;
 }
-.be-ui button {
+:where(.be-ui) :where(button) {
   font: inherit;
   color: inherit;
   border: 0;
@@ -125,8 +125,8 @@
 }
 .be-flame-wrap {
   grid-row: span 2;
-  width: calc(var(--u) * 20);
-  height: calc(var(--u) * 24);
+  width: calc(var(--u) * 26);
+  height: calc(var(--u) * 31);
   filter: drop-shadow(0 0 18px rgba(255, 110, 20, 0.7));
   animation: be-flicker 1.6s ease-in-out infinite;
   transform-origin: 50% 100%;
@@ -142,7 +142,7 @@
 }
 .be-title {
   margin: 0;
-  font-size: calc(var(--u) * 12);
+  font-size: calc(var(--u) * 15);
   line-height: 0.9;
   font-weight: 900;
   font-style: italic;
