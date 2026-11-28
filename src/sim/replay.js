@@ -7,10 +7,11 @@
 
 import { createRace, step } from './race.js';
 import { MAX_RACE_TICKS } from './constants.js';
-import { lakeForest } from './tracks/lake.js';
+import { TRACKS as TRACK_LIST } from './tracks/index.js';
 import { buildTrack } from './track.js';
 
-export const TRACKS = { lake: lakeForest };
+/** Track definitions by id (every registered track can be verified). */
+export const TRACKS = Object.freeze(Object.fromEntries(TRACK_LIST.map((t) => [t.id, t])));
 
 export function encodeInput(input) {
   return (input.left ? 1 : 0) | (input.right ? 2 : 0) | (input.useItem ? 4 : 0);
@@ -83,7 +84,12 @@ export function decodeLog(str) {
  */
 export function record(seed, inputLog, opts = {}) {
   const log = typeof inputLog === 'string' ? decodeLog(inputLog) : inputLog;
-  const track = opts.track || buildTrack(TRACKS[opts.trackId || 'lake']);
+  let track = opts.track;
+  if (!track) {
+    const def = TRACKS[opts.trackId || 'lake'];
+    if (!def) throw new Error(`replay: unknown track id ${opts.trackId}`);
+    track = buildTrack(def);
+  }
   const state = createRace({
     seed,
     track,

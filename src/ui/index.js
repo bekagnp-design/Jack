@@ -269,33 +269,123 @@ export function createUI(root, handlers = {}) {
   coinsEl.innerHTML = COINS.map(
     (c) => `<button class="be-coinbtn" data-a="coin" data-v="${c.id}" aria-label="${c.name}">${coinSticker(c.id)}</button>`
   ).join('');
+  const heroStrip = $('heroStrip');
+  heroStrip.innerHTML = HEROES.map(
+    (h) => `<button class="be-chip" data-a="hero" data-v="${h.id}" style="--hc:${h.colors.main};--hc2:${h.colors.accent}"
+      aria-label="${escapeHtml(h.name)}">${heroFace(h, 'be-face')}<b>${escapeHtml(h.ticker)}</b></button>`
+  ).join('');
+  const bodiesEl = $('bodies');
+  const tracksEl = $('trackCards');
 
   function updateLivery(patch, { silent } = {}) {
-    livery = sanitizeLivery({ ...livery, ...patch });
+    const prev = livery;
+    livery = sanitizeSelection({ ...livery, ...patch });
     save(K_LIVERY, livery);
-    if (!silent) handlers.onLiveryChange?.(livery);
-    if (screen === 'garage') renderGarage();
+    if (!silent) handlers.onLiveryChange?.({ ...livery });
+    if (screen === 'garage') renderGarage(prev);
   }
-  function renderGarage() {
+  function pickHero(id) {
+    updateLivery({ character: id });
+  }
+  function stepHero(d) {
+    const i = HERO_IDS.indexOf(livery.character);
+    heroDir = d < 0 ? 'l' : 'r';
+    pickHero(HERO_IDS[stepIndex(i < 0 ? 0 : i, d, HERO_IDS.length)]);
+  }
+  let heroDir = 'r';
+  function setTab(tab) {
+    if (!GARAGE_TABS.includes(tab)) return;
+    garageTab = tab;
+    renderGarage();
+  }
+
+  function renderGarage(prev) {
+    const g = screens.garage;
+    g.dataset.tab = garageTab;
+    for (const b of wrap.querySelectorAll('[data-a="tab"]')) b.classList.toggle('is-on', b.dataset.v === garageTab);
+    const hero = heroInfo(lang, livery.character);
+    const heroRec = HEROES[hero.index];
+    const body = bodyInfo(lang, livery.body);
+
+    // driver carousel
+    const card = $('heroCard');
+    card.style.setProperty('--hc', hero.colors.main);
+    card.style.setProperty('--hc2', hero.colors.accent);
+    card.style.setProperty('--hc3', hero.colors.second);
+    if (card.dataset.id !== hero.id) {
+      card.dataset.id = hero.id;
+      $('heroFace').innerHTML = heroFace(heroRec, 'be-face');
+      if (prev) restartAnim(card, heroDir === 'l' ? 'is-in-l' : 'is-in-r');
+      const chip = heroStrip.querySelector(`[data-v="${hero.id}"]`);
+      if (chip && heroStrip.scrollTo) {
+        const left = chip.offsetLeft - (heroStrip.clientWidth - chip.offsetWidth) / 2;
+        heroStrip.scrollTo({ left, behavior: prev ? 'smooth' : 'auto' });
+      }
+    }
+    setText($('heroName'), hero.name);
+    setText($('heroTicker'), hero.ticker);
+    setText($('heroLine'), hero.personality);
+    setText($('heroTaunt'), `“${hero.taunt}”`);
+    setText($('heroCount'), tr('hero_of', { i: hero.index + 1, n: HERO_IDS.length }));
+    for (const b of heroStrip.children) b.classList.toggle('is-on', b.dataset.v === hero.id);
+
+    // kart bodies (icons follow the paint colour)
+    if (bodiesEl.dataset.key !== livery.color + lang) {
+      bodiesEl.dataset.key = livery.color + lang;
+      bodiesEl.innerHTML = BODIES.map((b) => {
+        const info = bodyInfo(lang, b.id);
+        return `<button class="be-bodycard" data-a="body" data-v="${b.id}" title="${escapeHtml(info.description)}">
+          ${bodyIcon(b.id, livery.color)}<b>${escapeHtml(info.name)}</b></button>`;
+      }).join('');
+    }
+    for (const b of bodiesEl.children) {
+      const on = b.dataset.v === livery.body;
+      if (on && prev && prev.body !== livery.body) restartAnim(b, 'is-pop');
+      b.classList.toggle('is-on', on);
+    }
+    setText($('bodyDesc'), body.description);
+
+    // paint
     for (const b of colorsEl.children) b.classList.toggle('is-on', b.dataset.v.toLowerCase() === livery.color.toLowerCase());
     for (const b of coinsEl.children) b.classList.toggle('is-on', b.dataset.v === livery.coin);
     setText($('num'), livery.number);
     $('numRange').value = String(livery.number);
-    setText($('coinName'), `${coinById(livery.coin).name} ${coinById(livery.coin).ticker}`);
-    if (previewInst) {
-      try {
-        previewInst.update?.(livery);
-      } catch {}
-    } else {
-      $('previewCard').innerHTML = kartCard(livery);
-    }
+
+    // preview
+    setText($('pvName'), hero.name);
+    setText($('pvTicker'), hero.ticker);
+    setText($('pvBody'), body.name);
+    $('preview').style.setProperty('--hc', hero.colors.main);
+    if (previewInst) schedulePreview();
+    else $('previewCard').innerHTML = garageFallback(livery, heroRec);
   }
+
+  // the 3D preview rebuilds the kart on update: coalesce fast carousel taps
+  let previewTimer = 0;
+  function schedulePreview() {
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(() => {
+      if (!previewInst) return;
+      try {
+        previewInst.update?.(previewLivery());
+      } catch (err) {
+        console.warn('[ui] preview update failed', err);
+      }
+    }, 90);
+  }
+  const previewLivery = () => ({
+    character: livery.character,
+    body: livery.body,
+    color: livery.color,
+    coin: livery.coin,
+    number: livery.number,
+  });
   function openPreview() {
     const host = $('previewHost');
     closePreview();
     if (previewFn) {
       try {
-        previewInst = previewFn(host, livery) || null;
+        previewInst = previewFn(host, previewLivery()) || null;
       } catch (err) {
         console.warn('[ui] preview failed', err);
         previewInst = null;
@@ -305,6 +395,7 @@ export function createUI(root, handlers = {}) {
     renderGarage();
   }
   function closePreview() {
+    clearTimeout(previewTimer);
     if (previewInst) {
       try {
         previewInst.dispose?.();
@@ -313,6 +404,73 @@ export function createUI(root, handlers = {}) {
     previewInst = null;
     $('previewHost').innerHTML = '';
   }
+
+  // swipe the driver card left/right
+  {
+    const card = $('heroCard');
+    let sx = null;
+    let sy = 0;
+    card.addEventListener('pointerdown', (e) => {
+      sx = e.clientX;
+      sy = e.clientY;
+    });
+    const end = (e) => {
+      if (sx == null) return;
+      const dx = e.clientX - sx;
+      const dy = e.clientY - sy;
+      sx = null;
+      if (Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        haptic('select');
+        stepHero(dx < 0 ? 1 : -1);
+      }
+    };
+    card.addEventListener('pointerup', end);
+    card.addEventListener('pointercancel', () => (sx = null));
+  }
+
+  // ------------------------------------------------------------ tracks
+  function setTrackId(id) {
+    const next = sanitizeTrackId(id);
+    const changed = next !== trackId;
+    trackId = next;
+    save(K_TRACK, trackId);
+    if (changed) handlers.onTrackChange?.(trackId);
+    if (screen === 'tracks') renderTracks(changed);
+  }
+  function renderTracks(bump) {
+    if (tracksEl.dataset.lang !== lang) {
+      tracksEl.dataset.lang = lang;
+      tracksEl.innerHTML = TRACK_LIST.map((t) => {
+        const info = trackInfo(lang, t.id);
+        return `<button class="be-trackcard be-th-${t.theme}" data-a="track" data-v="${t.id}"
+          style="--ta:${t.colors.a};--tb:${t.colors.b};--tc:${t.colors.c};--tg:${t.colors.glow}">
+          <span class="be-trackart-wrap">${trackArt(t.theme)}</span>
+          <span class="be-track-txt"><b>${escapeHtml(info.name)}</b><small>${escapeHtml(info.sub)}</small>
+          <span class="be-track-meta"><i>${escapeHtml(tr('laps_n', { n: info.laps }))}</i><em data-best></em></span></span>
+          <span class="be-track-tick">✔</span></button>`;
+      }).join('');
+    }
+    for (const b of tracksEl.children) {
+      const on = b.dataset.v === trackId;
+      if (on && bump) restartAnim(b, 'is-pop');
+      b.classList.toggle('is-on', on);
+      const best = load(K_BEST(b.dataset.v));
+      const ticks = best && best.finishTick > 0 ? finishToRaceTicks(best.finishTick) : -1;
+      setText(b.querySelector('[data-best]'), ticks > 0 ? `${tr('best')} ${formatTime(ticks)}` : tr('no_best'));
+    }
+    const sel = trackInfo(lang, trackId);
+    screens.tracks.style.setProperty('--ta', sel.colors.a);
+    screens.tracks.style.setProperty('--tg', sel.colors.glow);
+  }
+
+  const onGarageKey = (e) => {
+    if (screen === 'garage' && garageTab === 'hero' && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
+      e.preventDefault();
+      stepHero(e.code === 'ArrowLeft' ? -1 : 1);
+    }
+  };
+  window.addEventListener('keydown', onGarageKey);
+
   // number stepper: tap = +-1, hold = auto-repeat (accelerating); slider for big jumps
   let repeatTimer = 0;
   const stopRepeat = () => {
@@ -734,6 +892,9 @@ export function createUI(root, handlers = {}) {
     hideAll,
     showSettings,
     showLeaderboard,
+    showTracks,
+    getTrackId: () => trackId,
+    setTrackId,
     updateHud,
     showResults,
     getInput: () => (paused ? (controls.getInput(), { left: false, right: false, useItem: false }) : controls.getInput()),
@@ -778,6 +939,7 @@ export function createUI(root, handlers = {}) {
       controls.dispose();
       closePreview();
       window.removeEventListener('keydown', onEsc);
+      window.removeEventListener('keydown', onGarageKey);
       document.removeEventListener('gesturestart', prevent);
       document.removeEventListener('touchstart', onTouchStart);
       clearInterval(rouletteTimer);
@@ -811,29 +973,66 @@ const TEMPLATE = /* html */ `
   </nav>
 </section>
 
-<section class="be-screen be-panel be-garage" data-r="garage">
-  <header class="be-head"><button class="be-back" data-a="back" aria-label="back">‹</button><h2 data-t="garage"></h2>
-    <button class="be-btn be-btn-play be-btn-sm" data-a="play"><span data-t="play"></span><i>▶</i></button></header>
+<section class="be-screen be-panel be-garage" data-r="garage" data-tab="hero">
+  <header class="be-head">
+    <button class="be-back" data-a="back" aria-label="back">‹</button>
+    <h2 data-t="garage"></h2>
+    <nav class="be-tabs">
+      <button class="be-tab" data-a="tab" data-v="hero" data-t="tab_hero"></button>
+      <button class="be-tab" data-a="tab" data-v="kart" data-t="tab_kart"></button>
+      <button class="be-tab" data-a="tab" data-v="paint" data-t="tab_paint"></button>
+    </nav>
+    <button class="be-btn be-btn-play be-btn-sm" data-a="play"><span data-t="next"></span><i>▶</i></button>
+  </header>
   <div class="be-garage-body">
     <div class="be-preview" data-r="preview">
       <div class="be-preview-host" data-r="previewHost"></div>
       <div class="be-preview-card" data-r="previewCard"></div>
-      <div class="be-preview-label" data-r="coinName"></div>
+      <div class="be-preview-label"><b data-r="pvName"></b><span class="be-ticker" data-r="pvTicker"></span><small data-r="pvBody"></small></div>
     </div>
-    <div class="be-pickers be-scroll">
-      <h3 data-t="colour"></h3>
-      <div class="be-swatches" data-r="colors"></div>
-      <h3 data-t="coin"></h3>
-      <div class="be-coins" data-r="coins"></div>
-      <h3 data-t="number"></h3>
-      <div class="be-number">
-        <button class="be-step" data-step="-1" aria-label="-1">−</button>
-        <div class="be-num" data-r="num">1</div>
-        <button class="be-step" data-step="1" aria-label="+1">+</button>
-        <input class="be-range" data-r="numRange" type="range" min="1" max="99" step="1" value="1" />
+    <div class="be-pickers">
+      <div class="be-pane be-pane-hero">
+        <div class="be-herocard" data-r="heroCard">
+          <button class="be-arrow be-arrow-l" data-a="heroStep" data-d="-1" aria-label="prev">‹</button>
+          <div class="be-hero-face" data-r="heroFace"></div>
+          <div class="be-hero-txt">
+            <div class="be-hero-top"><b class="be-hero-name" data-r="heroName"></b><span class="be-ticker" data-r="heroTicker"></span></div>
+            <p class="be-hero-line" data-r="heroLine"></p>
+            <p class="be-hero-taunt" data-r="heroTaunt"></p>
+            <small class="be-hero-count" data-r="heroCount"></small>
+          </div>
+          <button class="be-arrow be-arrow-r" data-a="heroStep" data-d="1" aria-label="next">›</button>
+        </div>
+        <div class="be-strip" data-r="heroStrip"></div>
+      </div>
+      <div class="be-pane be-pane-kart be-scroll">
+        <div class="be-bodies" data-r="bodies"></div>
+        <p class="be-body-desc" data-r="bodyDesc"></p>
+      </div>
+      <div class="be-pane be-pane-paint be-scroll">
+        <h3 data-t="colour"></h3>
+        <div class="be-swatches" data-r="colors"></div>
+        <h3 data-t="coin"></h3>
+        <div class="be-coins" data-r="coins"></div>
+        <h3 data-t="number"></h3>
+        <div class="be-number">
+          <button class="be-step" data-step="-1" aria-label="-1">−</button>
+          <div class="be-num" data-r="num">1</div>
+          <button class="be-step" data-step="1" aria-label="+1">+</button>
+          <input class="be-range" data-r="numRange" type="range" min="1" max="99" step="1" value="1" />
+        </div>
       </div>
     </div>
   </div>
+</section>
+
+<section class="be-screen be-panel be-tracks" data-r="tracks">
+  <header class="be-head">
+    <button class="be-back" data-a="tracksBack" aria-label="back">‹</button>
+    <h2 data-t="tracks"></h2>
+    <button class="be-btn be-btn-play be-btn-sm" data-a="start"><span data-t="play"></span><i>▶</i></button>
+  </header>
+  <div class="be-trackcards" data-r="trackCards"></div>
 </section>
 
 <section class="be-screen be-panel be-settings" data-r="settings">

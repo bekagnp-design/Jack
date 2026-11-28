@@ -8,7 +8,7 @@
 
 import { createRace, step, snapshot } from './sim/race.js';
 import { buildTrack } from './sim/track.js';
-import { lakeForest } from './sim/tracks/lake.js';
+import { trackById } from './sim/tracks/index.js';
 import { createRecorder } from './sim/replay.js';
 import { botInput } from './sim/ai.js';
 import { DT } from './sim/constants.js';
@@ -48,10 +48,12 @@ try {
 } catch {}
 
 // ------------------------------------------------------------------ modules
-const canvas = document.getElementById('game');
+let canvas = document.getElementById('game');
 const uiRoot = document.getElementById('ui');
-const track = buildTrack(lakeForest);
-const renderer = createRenderer(canvas, track, { quality: 'medium', maxDpr: 1.75, playerId: PLAYER_ID });
+// garage track select persists 'be.track' (ui/index.js); unknown ids -> Lake Forest
+let track = buildTrack(trackById(loadJSON('be.track')));
+const RENDER_OPTS = { maxDpr: 1.75, playerId: PLAYER_ID };
+let renderer = createRenderer(canvas, track, { quality: 'medium', ...RENDER_OPTS });
 const audio = createAudio();
 
 let race = null;
@@ -76,8 +78,8 @@ let racingSince = -1;
 
 const ui = createUI(uiRoot, {
   track,
-  onStart: (livery) => startRace(livery),
-  onRestart: () => startRace(ui.getLivery()),
+  onStart: (livery, trackId) => startRace(livery, trackId),
+  onRestart: () => startRace(ui.getLivery()), // same track
   onMenu: () => goMenu(),
   onToggleMusic: (on) => audio.setMusic(on),
   onToggleSfx: (on) => audio.setSfx(on),
@@ -156,8 +158,38 @@ function goMenu() {
   ui.showMenu();
 }
 
-function startRace(livery) {
+// Track select: rebuild the track + renderer (on a fresh canvas / WebGL context) only when
+// the chosen track differs from the loaded one. Falls back to Lake Forest if a theme fails.
+function switchTrack(id) {
+  const def = trackById(id);
+  if (!def || def.id === track.id) return;
+  const make = (d) => {
+    const tk = buildTrack(d);
+    try {
+      renderer.dispose();
+      renderer.renderer?.forceContextLoss?.();
+    } catch {}
+    const fresh = document.createElement('canvas');
+    fresh.id = canvas.id;
+    fresh.className = canvas.className;
+    canvas.replaceWith(fresh);
+    canvas = fresh;
+    renderer = createRenderer(canvas, tk, { quality, ...RENDER_OPTS });
+    track = tk;
+  };
+  try {
+    make(def);
+  } catch (err) {
+    console.warn(`[main] track "${def.id}" failed to load, falling back to Lake Forest`, err);
+    make(trackById('lake'));
+  }
+  ui.setTrack(track);
+  renderer.resize?.();
+}
+
+function startRace(livery, trackId) {
   audio.unlock();
+  if (trackId) switchTrack(trackId);
   const seed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0; // future: server seed
   race = createRace({ seed, track, player: { livery, name: tgUserName() || undefined }, botCount: 7 });
   recorder = createRecorder();
@@ -303,8 +335,12 @@ window.__BE = {
     prevSnap = curSnap = snapshot(race);
     return race.phase === 'finished';
   },
-  track,
-  renderer,
+  get track() {
+    return track;
+  },
+  get renderer() {
+    return renderer;
+  },
   audio,
   ui,
 };
