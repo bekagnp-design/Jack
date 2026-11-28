@@ -31,6 +31,7 @@ export const AUTO_RESET_AIR_TICKS = 180;
 export const AUTO_RESET_ROLL_TICKS = 60;
 export const BOT_RESET_STUCK_TICKS = 150; // bots press the button a little before the 4 s rule
 const FREE_RADIUS = 2.4;
+const WALL_CONTACT = 0.3; // m: kart centre this close to the barrier line = touching it
 const SIDE_STEP = 1.6;
 const BACK_STEP = 3;
 const COS_100 = -0.17364817766693033; // heading within 100 deg of the track direction
@@ -242,7 +243,9 @@ export function watchKart(state, kart, input) {
   else if (!spinning) kart.stuckTicks = 0;
 
   // ---- grinding along / into the barrier (leaky counter)
-  if (kart.surface === 'wall' || kart.wallImpact > 0) kart.wallTicks++;
+  // (pressing a parked kart into the barrier reports no impact after the first touch:
+  // being at the wall line counts as contact too)
+  if (kart.surface === 'wall' || kart.wallImpact > 0 || edge > -WALL_CONTACT) kart.wallTicks++;
   else if (kart.wallTicks > 0) kart.wallTicks--;
 
   // ---- wrong way: nose against the track at speed, or rolling back along it

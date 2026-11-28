@@ -39,6 +39,11 @@ import { makeCanvas, canvasTexture } from './world/textures.js';
 // fx.js is optional (built by another builder); import.meta.glob yields {} when missing.
 const FX_MODULES = import.meta.glob('./fx.js', { eager: true });
 const fxModule = FX_MODULES['./fx.js'] || null;
+// skills-fx.js (heroes builder, ROUND3.md 7.2) is optional too: hero skill visuals, traps,
+// the RESET parachute, drift sparks. createSkillFx(scene, {quality, getKartObject}) ->
+// {event(e, snapshot), sync(prevSnap, snap, alpha, dt), reset(), dispose(), setQuality?}
+const SKILL_FX_MODULES = import.meta.glob('./skills-fx.js', { eager: true });
+const skillFxModule = SKILL_FX_MODULES['./skills-fx.js'] || null;
 
 const QUALITY = {
   low: { dpr: 1, shadow: false, fogNear: 50, fogFar: 380 },
@@ -46,18 +51,28 @@ const QUALITY = {
   high: { dpr: 2, shadow: true, fogNear: 90, fogFar: 700 },
 };
 
+// Chase camera (round 3, pedals): a touch higher than before (reads the road ahead like the
+// classic arcade kart racers), pulls back with speed and a little more on gas, leans in and
+// dips on hard braking, stays level in reverse; eases over a RESET drop.
 const CAM = {
-  dist: 5.4, // m behind the kart at rest
-  distFast: 6.6, // at top speed
-  height: 2.25,
-  look: 3.2, // look-ahead (m)
-  lookUp: 0.9,
+  dist: 5.3, // m behind the kart at rest
+  distFast: 7.0, // at top speed
+  gasPull: 0.35, // extra metres while the gas is held and the kart is accelerating
+  brakeLean: 1.1, // metres closer on a hard brake (smoothed)
+  height: 2.45,
+  heightFast: 2.75,
+  look: 3.6, // look-ahead (m)
+  lookUp: 0.85,
+  brakeDip: 0.35, // look target drops on a hard brake (nose-dive feel)
   fov: 62,
-  fovFast: 74,
+  fovFast: 75,
   topSpeed: 32, // m/s used to normalise the speed effects
   posRate: 9, // 1/s smoothing of the camera position
+  pedalRate: 5, // 1/s smoothing of the gas / brake lean
   yawRate: 5.5, // 1/s: camera yaw follows the kart heading with lag (shows slides)
   lookBackRate: 10, // 1/s: speed of the look-back swing
+  resetRate: 8.5, // 1/s: ~0.35 s ease to the kart's new spot after a RESET
+  resetLookDown: 0.175, // rad (10 deg): extra look-down while the kart hangs under the parachute
 };
 
 export function createRenderer(canvas, track, opts = {}) {
@@ -132,7 +147,7 @@ export function createRenderer(canvas, track, opts = {}) {
   // optional fx module
   let fx = null;
   try {
-    fx = fxModule?.createFx?.(scene, { track, quality }) || null;
+    fx = fxModule?.createFx?.(scene, { track, quality, skillFx: !!skillFxModule?.createSkillFx }) || null;
   } catch (err) {
     console.warn('[render] fx.js failed to initialise, using built-in effects', err);
     fx = null;
@@ -189,6 +204,17 @@ export function createRenderer(canvas, track, opts = {}) {
     }
     return mesh;
   }
+
+  // hero skills / traps / parachute (skills-fx.js), created after the kart pool exists
+  let skillFx = null;
+  try {
+    skillFx = skillFxModule?.createSkillFx?.(scene, { quality, track, getKartObject: (id) => kartMeshes.get(id) || null }) || null;
+  } catch (err) {
+    console.warn('[render] skills-fx.js failed to initialise', err);
+    skillFx = null;
+  }
+  // per-kart landing squash after a RESET drop (only when skills-fx does not animate it)
+  const kartSquash = new Map();
 
   // ---- built-in fallbacks for boxes / items / shields ---------------------------------
   const boxTex = (() => {
@@ -309,6 +335,7 @@ export function createRenderer(canvas, track, opts = {}) {
   const camLook = new THREE.Vector3();
   let camYaw = 0;
   let camInit = false;
+  let camInitReset = false;
   let lookBlend = 0; // 0 = chase view, 1 = looking back (snapshot kart.lookBack)
   let shake = 0;
   let orbit = 0;
@@ -323,6 +350,12 @@ export function createRenderer(canvas, track, opts = {}) {
   let nextShowShell = 0;
   const _shell = new THREE.Vector3();
   let currentPlayer = opts.playerId ?? 0;
+  let lastSnap = null;
+  let skillFxErr = false;
+  let pedalGas = 0; // smoothed 0..1
+  let pedalBrake = 0; // smoothed 0..1
+  let resetBlend = 0; // 1 while the player hangs under the parachute
+  let wasResetting = false;
 
   function onEvent(e) {
     if (!e) return;
@@ -351,7 +384,24 @@ export function createRenderer(canvas, track, opts = {}) {
       case 'collide':
         if (e.a === me || e.b === me) shake = Math.max(shake, Math.min(0.4, (e.impulse || 2) * 0.04));
         break;
+      case 'ball_hit':
+        if (e.kartId === me) shake = Math.max(shake, 0.4);
+        break;
+      case 'reset_land':
+        if (!skillFx) kartSquash.set(e.kartId, 1);
+        if (e.kartId === me) shake = Math.max(shake, 0.18);
+        break;
+      case 'skill_land':
+        if (e.kartId === me) shake = Math.max(shake, 0.25);
+        break;
       default:
+    }
+    // skills-fx reads every event (main.js forwarding or the snapshot's own list)
+    try {
+      skillFx?.event?.(e, lastSnap);
+    } catch (err) {
+      if (!skillFxErr) console.warn('[render] skills-fx event failed', err);
+      skillFxErr = true;
     }
     // fx reads snapshot.events by itself unless events are forwarded from main.js
     if (externalEvents) {
@@ -369,8 +419,18 @@ export function createRenderer(canvas, track, opts = {}) {
     const y = lerp(pm.y ?? 0, me.y ?? 0, alpha);
     const z = lerp(pm.z, me.z, alpha);
     const h = lerpAngle(pm.heading, me.heading, alpha);
-    const speed = Math.abs(lerp(pm.speed ?? 0, me.speed ?? 0, alpha));
-    const sp = Math.min(1, speed / CAM.topSpeed);
+    const rawSpeed = lerp(pm.speed ?? 0, me.speed ?? 0, alpha);
+    const speed = Math.abs(rawSpeed);
+    // speed effects (pull-back, FOV) only for forward motion: reverse stays calm and close
+    const sp = me.reverse ? 0 : Math.min(1, Math.max(0, rawSpeed) / CAM.topSpeed);
+    const resetting = (me.resetTicks ?? 0) > 0;
+    // pedals: gas pulls back a little while accelerating, a hard brake leans in and dips
+    const pr = Math.min(1, dt * CAM.pedalRate);
+    const wantGas = me.gas && !me.reverse && rawSpeed > 1 && rawSpeed < CAM.topSpeed * 0.97 ? 1 : 0;
+    const wantBrake = !me.reverse && rawSpeed > 5 && (me.brake ?? 0) >= 0.3 && !me.drift ? Math.min(1, me.brake ?? 0) : 0;
+    pedalGas += (wantGas - pedalGas) * pr;
+    pedalBrake += (wantBrake - pedalBrake) * Math.min(1, dt * CAM.pedalRate * (wantBrake > pedalBrake ? 1.6 : 1));
+    resetBlend += ((resetting ? 1 : 0) - resetBlend) * Math.min(1, dt * 6);
     if (!camInit) {
       camYaw = h;
     }
@@ -390,7 +450,8 @@ export function createRenderer(canvas, track, opts = {}) {
     }
     // look back (held button / Q / B): swing the chase camera around to the front of the
     // kart, looking down the track behind it. Smoothed so the flip reads as a quick pan.
-    const wantBack = !me.finished && cameraMode === 'chase' && me.lookBack ? 1 : 0;
+    // never flip for a look-back while the kart hangs under the RESET parachute
+    const wantBack = !me.finished && cameraMode === 'chase' && me.lookBack && !resetting ? 1 : 0;
     if (!camInit) lookBlend = wantBack;
     lookBlend += (wantBack - lookBlend) * Math.min(1, dt * CAM.lookBackRate);
     if (Math.abs(wantBack - lookBlend) < 0.002) lookBlend = wantBack;
@@ -398,17 +459,25 @@ export function createRenderer(canvas, track, opts = {}) {
     const yawOff = Math.PI * lb;
     const cfx = Math.cos(camYaw + yawOff);
     const cfz = Math.sin(camYaw + yawOff);
-    const dist = cameraMode === 'orbit' || me.finished ? 8 : CAM.dist + (CAM.distFast - CAM.dist) * sp;
+    const free = cameraMode === 'orbit' || me.finished;
+    const dist = free ? 8 : CAM.dist + (CAM.distFast - CAM.dist) * sp + CAM.gasPull * pedalGas * (1 - lb) - CAM.brakeLean * pedalBrake * (1 - lb) + 0.6 * resetBlend;
     const tx = x - cfx * dist;
     const tz = z - cfz * dist;
-    let ty = y + CAM.height + (cameraMode === 'orbit' || me.finished ? 1 : 0);
+    // while the kart hangs under the parachute, track the road below it, not the kart, so
+    // the drop reads as a drop (the camera looks down at the kart instead)
+    const yBase = resetting ? lerp(y, Math.min(y, heightAt(x, z) + 0.2), 0.75) : y;
+    let ty = yBase + CAM.height + (CAM.heightFast - CAM.height) * sp + (free ? 1 : 0) + resetBlend * 0.8;
     // keep the camera above the ground (terrain is lower than the road near the track)
     ty = Math.max(ty, heightAt(tx, tz) + 0.9, y + 1.2);
     if (!camInit) {
       camPos.set(tx, ty, tz);
       camInit = true;
     }
-    const k = Math.min(1, dt * CAM.posRate);
+    // a RESET teleports the kart: ease the camera over ~0.35 s instead of snapping/sweeping
+    if (resetting && !wasResetting) camInitReset = true;
+    wasResetting = resetting;
+    const k = Math.min(1, dt * (camInitReset ? CAM.resetRate : CAM.posRate));
+    if (camInitReset && Math.hypot(tx - camPos.x, tz - camPos.z) < 0.5) camInitReset = false;
     camPos.x += (tx - camPos.x) * k;
     camPos.y += (ty - camPos.y) * k;
     camPos.z += (tz - camPos.z) * k;
@@ -418,7 +487,8 @@ export function createRenderer(canvas, track, opts = {}) {
     if (lb > 0) camera.position.set(lerp(camPos.x, tx, lb), lerp(camPos.y, ty, lb), lerp(camPos.z, tz, lb));
     const hk = Math.cos(h + yawOff);
     const hz = Math.sin(h + yawOff);
-    camLook.set(x + hk * CAM.look, y + CAM.lookUp, z + hz * CAM.look);
+    const lookDown = Math.tan(CAM.resetLookDown) * dist * resetBlend;
+    camLook.set(x + hk * CAM.look, y + CAM.lookUp - CAM.brakeDip * pedalBrake - lookDown, z + hz * CAM.look);
     if (shake > 0.001) {
       const s = shake * shake;
       camera.position.x += (Math.random() - 0.5) * s * 0.9;
@@ -464,6 +534,7 @@ export function createRenderer(canvas, track, opts = {}) {
       return;
     }
     const p = prev || cur;
+    lastSnap = cur;
     // events of the newest tick (unless main.js forwards every tick's events itself)
     if (!externalEvents && cur.tick !== lastEventTick) {
       lastEventTick = cur.tick;
@@ -479,7 +550,22 @@ export function createRenderer(canvas, track, opts = {}) {
       const y = lerp(pk.y ?? 0, k.y ?? 0, alpha);
       const z = lerp(pk.z, k.z, alpha);
       const h = lerpAngle(pk.heading, k.heading, alpha);
-      mesh.position.set(x, y, z);
+      // drift hop: cosmetic lift (k.hop is the 0..1 arc from the sim)
+      const hop = 0.14 * lerp(pk.hop ?? 0, k.hop ?? 0, alpha);
+      mesh.position.set(x, y + hop, z);
+      // landing squash after a RESET drop (skills-fx animates it when present)
+      const sq = kartSquash.get(k.id);
+      if (sq !== undefined) {
+        const t = Math.max(0, sq - dt * 3.2);
+        const w = Math.sin((1 - t) * Math.PI * 3) * t;
+        mesh.scale.set(1 + 0.14 * w, 1 - 0.22 * w, 1 + 0.14 * w);
+        if (t <= 0) {
+          kartSquash.delete(k.id);
+          mesh.scale.set(1, 1, 1);
+        } else kartSquash.set(k.id, t);
+      }
+      // ghost blink after a RESET (skills-fx blinks it when present)
+      if (!skillFx) mesh.visible = !((k.ghostTicks ?? 0) > 0 && Math.floor(time * 12) % 2 === 1);
       // pitch from the road grade along the kart's heading, body roll from lateral load
       const hint = kartHints.get(k.id) ?? -1;
       const i = nearestSample(track, hint, x, z);
@@ -503,10 +589,14 @@ export function createRenderer(canvas, track, opts = {}) {
         if (ud.frontWheels) for (const w of ud.frontWheels) w.rotation.y = -steer * 0.38;
         if (ud.driver) ud.driver.rotation.x = steer * 0.12;
       }
-      // blob shadow (skip the player when the real shadow map is on)
+      // blob shadow (skip the player when the real shadow map is on); it stays on the ground
+      // and shrinks while the kart is up in the air (parachute drop, hop, RAM jump)
       if (!(renderer.shadowMap.enabled && k.id === playerId) && bi < 16) {
         qt.setFromAxisAngle(up, -h);
-        m4.compose(v3.set(x, y + 0.03, z), qt, sc3.set(1, 1, 1));
+        const gy = (k.resetTicks ?? 0) > 0 || k.onGround === false ? Math.min(y, track.py[i]) : y;
+        const air = Math.min(1, Math.max(0, y + hop - gy) / 4);
+        const bs = 1 - 0.55 * air;
+        m4.compose(v3.set(x, gy + 0.03, z), qt, sc3.set(bs, 1, bs));
         blobs.setMatrixAt(bi++, m4);
       }
     }
@@ -530,6 +620,14 @@ export function createRenderer(canvas, track, opts = {}) {
       world.update(time, camera, { ...cur, events: pendingWorldEvents.slice() });
       pendingWorldEvents.length = 0;
     } else world.update(time, camera, cur);
+    if (skillFx?.sync) {
+      try {
+        skillFx.sync(p, cur, alpha, dt);
+      } catch (err) {
+        if (!skillFxErr) console.warn('[render] skills-fx sync failed', err);
+        skillFxErr = true;
+      }
+    }
     if (fx?.sync) fx.sync(cur, alpha, p, dt);
     else fx?.update?.(prev, cur, alpha, dt, { camera, playerId, kartMeshes, time });
     drawScene();
@@ -555,11 +653,13 @@ export function createRenderer(canvas, track, opts = {}) {
     ilod = createInstanceLod(lodOn ? world.root : null);
     for (const m of kartMeshes.values()) m.userData.setOutlines?.(level !== 'low');
     fx?.setQuality?.(level);
+    skillFx?.setQuality?.(level);
     resize();
   }
 
   function dispose() {
     fx?.dispose?.();
+    skillFx?.dispose?.();
     for (const m of kartMeshes.values()) {
       m.userData.dispose?.();
       scene.remove(m);
@@ -599,6 +699,12 @@ export function createRenderer(canvas, track, opts = {}) {
     /** New race: clear effects (skids, particles, item visuals) and snap the camera. */
     reset() {
       fx?.reset?.();
+      skillFx?.reset?.();
+      kartSquash.clear();
+      for (const m of kartMeshes.values()) {
+        m.scale.set(1, 1, 1);
+        m.visible = true;
+      }
       pendingWorldEvents.length = 0;
       playerFinishAt = -1;
       camInit = false;
@@ -620,6 +726,10 @@ export function createRenderer(canvas, track, opts = {}) {
     /** Debug/QA: the effects layer (fx.js) when present. */
     get fx() {
       return fx;
+    },
+    /** Debug/QA: the hero skill effects layer (skills-fx.js) when present. */
+    get skillFx() {
+      return skillFx;
     },
     scene,
     camera,

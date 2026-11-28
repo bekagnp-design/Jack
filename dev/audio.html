@@ -10,29 +10,53 @@
       .row { display: grid; grid-template-columns: 110px 1fr 70px; gap: 8px; align-items: center; margin: 3px 0; max-width: 640px; }
       input[type=range] { width: 100%; }
       button { background: #2a2e38; color: #fff; border: 1px solid #fff3; border-radius: 6px; padding: 8px 10px; margin: 3px; font: inherit; }
-      button.on { background: #3d7a3d; }
-      #state { color: #9ab; }
+      button.on, button.hold { background: #3d7a3d; }
+      #state, #drv { color: #9ab; }
+      pre { background: #0c0d10; padding: 8px; max-width: 720px; white-space: pre-wrap; }
+      .pedal { width: 90px; height: 60px; font-weight: bold; touch-action: none; user-select: none; }
     </style>
   </head>
   <body>
     <button id="unlock">Tap to unlock audio</button> <span id="state">locked</span>
-    <h2>Player engine (fake snapshot fed to audio.update every frame)</h2>
+
+    <h2>Drive (pedals feed a fake snapshot to audio.update every frame; keys: Up = gas, Down = brake/reverse)</h2>
+    <button class="pedal" id="gas">GAS</button><button class="pedal" id="brake">BRAKE</button>
+    <label><input type="checkbox" id="drift" /> drifting</label>
+    <label><input type="checkbox" id="drive" checked /> race running (off = watchdog / menu)</label>
+    <div id="drv"></div>
     <div id="engine"></div>
-    <label><input type="checkbox" id="auto" /> auto rev sweep</label>
-    <label><input type="checkbox" id="drive" checked /> engine running</label>
-    <h2>Bots (nearest 3 get voices)</h2>
+
+    <h2>Bots (nearest 2 get voices, only close ones are audible)</h2>
     <div id="bots"></div>
-    <h2>One-shots (via audio.event)</h2>
+
+    <h2>Sim events (audio.event)</h2>
     <div id="sfx"></div>
+    <h2>Hero skills: skill_use {hero} (stinger + voice)</h2>
+    <div id="skills"></div>
+    <h2>Hero voices only</h2>
+    <div id="voices"></div>
+    <h2>UI (audio.ui)</h2>
+    <div id="ui"></div>
+
+    <h2>Music</h2>
+    <div id="songs"></div>
     <h2>Volumes (persisted)</h2>
     <div id="vol"></div>
     <button id="music">music</button><button id="sfxT">sfx</button>
+
+    <h2>Offline QA: engine spectrum above 2 kHz and level vs music</h2>
+    <button id="runCheck">run check</button>
+    <pre id="check">not run</pre>
+
     <script type="module">
       import { createAudio } from '/src/audio/index.js';
+      import { rpmFromSpeed } from '/src/audio/engine.js';
+      import { HERO_IDS, HERO_SKILL, SKILLS } from '/src/sim/skills.js';
+      import { runAudioCheck } from '/src/audio/check.js';
       const audio = createAudio();
       window.audio = audio;
       const $ = (id) => document.getElementById(id);
-      const S = { rpm: 6000, speed: 12, throttle: 1, slip: 0, surface: 0, boost: 0, shield: 0, spin: 0, bots: 2, botDist: 12 };
+      const S = { speed: 0, slip: 0, surface: 0, boost: 0, shield: 0, spin: 0, resetTicks: 0, bots: 2, botDist: 10, hero: 'doge' };
       const SURF = ['road', 'kerb', 'grass'];
       function slider(parent, key, min, max, stepv, label = key, onChange) {
         const r = document.createElement('div');
@@ -51,24 +75,43 @@
         parent.appendChild(r);
         return inp;
       }
-      const rpmIn = slider($('engine'), 'rpm', 1500, 14500, 50);
-      slider($('engine'), 'speed', 0, 34, 0.5, 'speed m/s');
-      slider($('engine'), 'throttle', 0, 1, 0.01);
       slider($('engine'), 'slip', 0, 0.6, 0.01, 'slip rad');
       slider($('engine'), 'surface', 0, 2, 1);
       slider($('engine'), 'boost', 0, 1, 1, 'turbo');
       slider($('engine'), 'shield', 0, 1, 1);
       slider($('engine'), 'spin', 0, 1, 1, 'spinning');
+      slider($('engine'), 'resetTicks', 0, 72, 1, 'resetTicks');
       slider($('bots'), 'bots', 0, 7, 1, 'bot count');
-      slider($('bots'), 'botDist', 2, 70, 1, 'distance m');
+      slider($('bots'), 'botDist', 2, 40, 1, 'distance m');
       const st = audio.getSettings();
       for (const k of ['master', 'sfx', 'engine', 'music']) {
         S[k] = st[k];
         slider($('vol'), k, 0, 1, 0.01, k, (v) => audio.setVolume(k, v));
       }
+
+      // pedals
+      const P = { gas: false, brake: false };
+      const hold = (id, key) => {
+        const b = $(id);
+        const on = (v) => { P[key] = v; b.classList.toggle('hold', v); };
+        b.onpointerdown = (e) => { e.preventDefault(); on(true); };
+        b.onpointerup = b.onpointerleave = b.onpointercancel = () => on(false);
+        return on;
+      };
+      const gasOn = hold('gas', 'gas');
+      const brakeOn = hold('brake', 'brake');
+      addEventListener('keydown', (e) => { if (e.key === 'ArrowUp') gasOn(true); if (e.key === 'ArrowDown') brakeOn(true); });
+      addEventListener('keyup', (e) => { if (e.key === 'ArrowUp') gasOn(false); if (e.key === 'ArrowDown') brakeOn(false); });
+
+      const btn = (parent, name, fn) => {
+        const b = document.createElement('button');
+        b.textContent = name;
+        b.onclick = fn;
+        parent.appendChild(b);
+      };
       const EVENTS = {
         'countdown 3': { type: 'countdown', n: 3 },
-        'GO': { type: 'countdown', n: 0 },
+        GO: { type: 'countdown', n: 0 },
         pickup: { type: 'item_pickup', kartId: 0, item: 'rocket' },
         'rocket fire': { type: 'rocket_fire', kartId: 0, targetId: 1 },
         'rocket hit (me)': { type: 'hit', kartId: 0, by: 1, cause: 'rocket' },
@@ -77,21 +120,53 @@
         'bomb drop': { type: 'bomb_drop', kartId: 0, x: 0, z: 0 },
         'bomb explode': { type: 'bomb_explode', x: 6, z: 3, owner: 1 },
         turbo: { type: 'turbo', kartId: 0 },
+        'rocket start': { type: 'boost', kartId: 0, cause: 'start' },
+        'drift mini-turbo': { type: 'boost', kartId: 0, cause: 'drift' },
         'shield on': { type: 'shield_on', kartId: 0 },
         'shield block': { type: 'shield_block', kartId: 0, cause: 'rocket' },
         'collide light': { type: 'collide', a: 0, b: 1, impulse: 1 },
         'collide wall hard': { type: 'collide', a: 0, b: -1, impulse: 8 },
         'lap 2': { type: 'lap', kartId: 0, lap: 2 },
         'final lap': { type: 'lap', kartId: 0, lap: 3 },
-        'finish 1st': { type: 'finish', kartId: 0, rank: 1, tick: 0 },
+        'finish 1st (jingle+cheer)': { type: 'finish', kartId: 0, rank: 1, tick: 0 },
         'finish 6th': { type: 'finish', kartId: 0, rank: 6, tick: 0 },
+        'reset_lift': { type: 'reset_lift', kartId: 0, reason: 'manual', x: 0, y: 0, z: 0 },
+        'reset_drop': { type: 'reset_drop', kartId: 0, x: 0, y: 4, z: 0 },
+        'reset_start (lift+drop)': { type: 'reset_start', kartId: 0, reason: 'stuck', auto: true, fromX: 0, fromZ: 0, x: 0, y: 4, z: 0 },
+        'reset_land': { type: 'reset_land', kartId: 0, x: 0, z: 0 },
+        'skill_ready': { type: 'skill_ready', kartId: 0 },
+        'skill_hit': { type: 'skill_hit', kartId: 0, by: 1, skill: 'bonk_bat' },
+        'skill_end': { type: 'skill_end', kartId: 0, skill: 'much_wow' },
+        'skill_land': { type: 'skill_land', kartId: 0, x: 0, z: 0 },
+        'skill_steal': { type: 'skill_steal', kartId: 0, from: 1, item: 'rocket' },
+        'item_pop': { type: 'item_pop', item: 3, x: 2, z: 1 },
+        'trap ice': { type: 'trap_drop', kartId: 0, x: 0, z: 0, skin: 'ice' },
+        'trap goo': { type: 'trap_drop', kartId: 0, x: 0, z: 0, skin: 'goo' },
+        'trap hat': { type: 'trap_drop', kartId: 0, x: 0, z: 0, skin: 'hat' },
+        hop: { type: 'hop', kartId: 0 },
+        'brake_skid': { type: 'brake_skid', kartId: 0, speed: 20 },
+        'ball_throw': { type: 'ball_throw', kartId: 0, backward: false, item: 1 },
+        'ball_bounce': { type: 'ball_bounce', item: 1, x: 3, z: 2 },
+        'ball_hit (me)': { type: 'ball_hit', kartId: 0, by: 1, item: 1, x: 0, z: 0 },
+        'ball_hit (bot)': { type: 'ball_hit', kartId: 1, by: 0, item: 1, x: 6, z: -3 },
       };
-      for (const [name, e] of Object.entries(EVENTS)) {
-        const b = document.createElement('button');
-        b.textContent = name;
-        b.onclick = () => audio.event({ ...e });
-        $('sfx').appendChild(b);
+      for (const [name, e] of Object.entries(EVENTS)) btn($('sfx'), name, () => audio.event({ ...e }));
+      for (const h of HERO_IDS) {
+        const sk = SKILLS[HERO_SKILL[h]];
+        btn($('skills'), `${h}: ${sk.name} (${sk.archetype}${sk.variant ? '/' + sk.variant : ''})`, () => {
+          S.hero = h;
+          audio.event({ type: 'skill_use', kartId: 0, hero: h, skill: sk.id, archetype: sk.archetype, variant: sk.variant, targetId: -1 });
+        });
+        btn($('voices'), h, () => audio.play('voice', { hero: h }));
       }
+      for (const n of ['click', 'select', 'back', 'toggle', 'error', 'coin']) btn($('ui'), n, () => audio.ui(n));
+      for (const n of ['menu', 'lake', 'moon', 'city']) btn($('songs'), n, () => audio.playSong(n));
+      btn($('songs'), 'stop', () => audio.playSong(null));
+      btn($('songs'), 'auto (scene logic)', () => audio.playSong(undefined));
+      btn($('songs'), 'jingle win', () => audio.jingle('win'));
+      btn($('songs'), 'jingle lose', () => audio.jingle('lose'));
+      btn($('songs'), 'big SFX (duck test)', () => audio.event({ type: 'bomb_explode', x: 1, z: 1 }));
+
       $('unlock').onclick = () => audio.unlock();
       const tog = (id, key, fn) => {
         const b = $(id);
@@ -102,28 +177,60 @@
       tog('music', 'musicOn', audio.setMusic);
       tog('sfxT', 'sfxOn', audio.setSfx);
 
-      let t0 = performance.now();
+      async function check() {
+        $('check').textContent = 'rendering...';
+        try {
+          const r = await runAudioCheck();
+          $('check').textContent = JSON.stringify(r, null, 1);
+          document.body.dataset.check = r.pass ? 'pass' : 'fail';
+        } catch (err) {
+          $('check').textContent = 'error: ' + err;
+          document.body.dataset.check = 'error';
+        }
+      }
+      $('runCheck').onclick = check;
+      if (new URLSearchParams(location.search).has('check')) check();
+
+      // tiny pedal model (like ROUND3.md 2: brake at standstill becomes reverse)
+      let speed = 0;
+      let reverse = false;
+      let stillBrake = 0;
+      let last = performance.now();
       function frame(now) {
         requestAnimationFrame(frame);
-        $('state').textContent = audio.isUnlocked() ? `running @ ${audio.context.sampleRate} Hz` : 'locked (tap anywhere)';
-        if ($('auto').checked) {
-          const ph = ((now - t0) / 4000) % 1; // 4 s: launch to limiter, lift, back
-          const rpm = ph < 0.7 ? 5200 + (14200 - 5200) * (ph / 0.7) : 14200 - 9000 * ((ph - 0.7) / 0.3);
-          S.rpm = Math.round(rpm);
-          S.throttle = ph < 0.7 ? 1 : 0;
-          rpmIn.value = S.rpm;
-          rpmIn.nextElementSibling.textContent = S.rpm;
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        $('state').textContent = audio.isUnlocked() ? `running @ ${audio.context.sampleRate} Hz, scene ${audio.scene}, song ${audio.song}` : 'locked (tap anywhere)';
+        if (P.gas && !P.brake) {
+          if (speed < 0) speed = Math.min(0, speed + 25 * dt);
+          else speed += (30 - speed) * 0.9 * dt;
+          reverse = false;
+        } else if (P.brake) {
+          if (speed > 0.6) speed = Math.max(0, speed - 28 * dt);
+          else {
+            stillBrake += dt;
+            if (stillBrake > 0.2) { reverse = true; speed = Math.max(-7, speed - 6 * dt); }
+          }
+        } else {
+          speed -= speed * 0.35 * dt;
+          if (Math.abs(speed) < 0.1) speed = 0;
         }
-        if (!$('drive').checked) return; // update() stops -> watchdog fades the loops
+        if (!P.brake) stillBrake = 0;
+        if (speed >= 0 && !P.brake) reverse = false;
+        const throttle = P.gas && !P.brake ? 1 : reverse && P.brake ? 0.45 : 0;
+        $('drv').textContent = `speed ${speed.toFixed(1)} m/s  gas ${P.gas}  brake ${P.brake}  reverse ${reverse}`;
+        if (!$('drive').checked) return; // update() stops -> watchdog fades the loops, menu after 4 s
         const karts = [{
-          id: 0, x: 0, z: 0, heading: 0, vx: S.speed, vz: 0, speed: S.speed, rpm: S.rpm, throttle: S.throttle,
+          id: 0, x: 0, z: 0, heading: 0, vx: speed, vz: 0, speed, rpm: rpmFromSpeed(Math.abs(speed), throttle), throttle,
+          gas: P.gas, brake: P.brake ? 1 : 0, reverse, drift: $('drift').checked ? 1 : 0, driftTicks: $('drift').checked ? 140 : 0,
           slip: S.slip, surface: SURF[S.surface], boostTicks: S.boost * 60, shieldTicks: S.shield * 60, spinTicks: S.spin * 60,
+          resetTicks: S.resetTicks, hero: S.hero, onGround: true,
         }];
         for (let i = 1; i <= S.bots; i++) {
-          const a = (i / 7) * Math.PI * 2 + now / 3000; // bots circle around the player
+          const a = (i / 7) * Math.PI * 2 + now / 3000;
           karts.push({
             id: i, x: Math.cos(a) * S.botDist * (0.6 + i * 0.12), z: Math.sin(a) * S.botDist * (0.6 + i * 0.12), heading: a + Math.PI / 2,
-            vx: -Math.sin(a) * 15, vz: Math.cos(a) * 15, speed: 15, rpm: 8000 + i * 600, throttle: 1,
+            vx: -Math.sin(a) * 15, vz: Math.cos(a) * 15, speed: 15, rpm: 8000 + i * 600, throttle: 1, hero: HERO_IDS[i],
           });
         }
         audio.update({ phase: 'racing', laps: 3, karts }, 0);

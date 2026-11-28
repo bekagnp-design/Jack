@@ -93,6 +93,7 @@ export function createAudio() {
   let raceGo = false;
   let finished = false;
   let devSong; // playSong() override (undefined = none)
+  let lastTick = -1;
 
   // engine state
   let prevThr = 0;
@@ -357,7 +358,10 @@ export function createAudio() {
     lastUpdate = t;
     loops._quiet = false;
     try {
-      if (!manualScene && scene !== 'race' && snap.phase !== 'finished' && !me.finished) enterRace(snap);
+      const restarted = Number.isFinite(snap.tick) && snap.tick < lastTick;
+      lastTick = Number.isFinite(snap.tick) ? snap.tick : lastTick;
+      if (!manualScene && (scene !== 'race' || restarted) && snap.phase !== 'finished' && !me.finished) enterRace(snap);
+      else if (manualScene && restarted && scene === 'race') enterRace(snap);
       if (scene === 'race' && snap.phase === 'racing' && !raceGo) raceGo = true;
 
       const speed = Math.abs(me.speed ?? Math.sqrt((me.vx || 0) ** 2 + (me.vz || 0) ** 2));

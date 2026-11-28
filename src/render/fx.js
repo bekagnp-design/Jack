@@ -1610,12 +1610,16 @@ export function createFx(scene, opts = {}) {
         }
       }
       if (sliding) {
-        fx.smokeAcc += (6 + 22 * Math.max(0, intensity)) * smoke.budget * dt;
+        // a plain brake skid (no slide) only smokes lightly: the puffs sit right in front of
+        // the leaning-in chase camera
+        const lightSmoke = braking && slip <= 0.12 && !(k.spinTicks > 0);
+        const me = isPlayer(k.id);
+        fx.smokeAcc += (lightSmoke ? 4 : 6 + 22 * Math.max(0, intensity)) * smoke.budget * dt;
         while (fx.smokeAcc >= 1) {
           fx.smokeAcc -= 1;
           const o = REAR_WHEEL_OFFSETS[rnd() < 0.5 ? 0 : 1];
           const p = local(kp, o.x - 0.1, 0.12, o.z);
-          emit(smoke, { x: p.x, y: p.y, z: p.z, vx: kp.vx * 0.25 + rs(0.8), vy: 0.4 + rnd() * 0.6, vz: kp.vz * 0.25 + rs(0.8), ttl: 0.5 + rnd() * 0.35, s0: 0.3, s1: 0.85, c0: [1, 0.98, 0.94], c1: [0.93, 0.9, 0.98], a: 0.85, drag: 1.6, grav: -0.2 });
+          emit(smoke, { x: p.x, y: p.y, z: p.z, vx: kp.vx * (lightSmoke ? 0.6 : 0.25) + rs(0.8), vy: 0.4 + rnd() * 0.6, vz: kp.vz * (lightSmoke ? 0.6 : 0.25) + rs(0.8), ttl: 0.5 + rnd() * 0.35, s0: lightSmoke || me ? 0.22 : 0.3, s1: lightSmoke ? 0.45 : me ? 0.65 : 0.85, c0: [1, 0.98, 0.94], c1: [0.93, 0.9, 0.98], a: lightSmoke ? 0.6 : 0.85, drag: 1.6, grav: -0.2 });
         }
       } else fx.smokeAcc = 0;
       if (dusty) {

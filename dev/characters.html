@@ -113,11 +113,12 @@
         const tauntEl = document.getElementById('taunt');
         if (i < 0) { tTarget.set(0, 0.2, 0); tDist = 12.5; pitch = 0.58; tauntEl.style.display = 'none'; return; }
         const e = entries[i];
-        tTarget.copy(e.base.position).add(new THREE.Vector3(0, 0.38, 0));
-        tDist = 2.6;
-        pitch = 0.2;
+        const close = qs.get('close') === '1';
+        tTarget.copy(e.base.position).add(new THREE.Vector3(0, close ? 0.5 : 0.38, 0));
+        tDist = close ? 1.75 : 2.6;
+        pitch = close ? 0.16 : 0.2;
         yaw = 0;
-        e.spin.rotation.y = -Math.PI / 2 + 0.5;
+        e.spin.rotation.y = -Math.PI / 2 + Number(qs.get('turn') ?? 0.5);
         tauntEl.textContent = `${e.c.name} (${e.c.ticker}): "${e.c.taunt}"`;
         tauntEl.style.display = 'block';
         if (!quiet) e.hero.setExpression('smug', 1.2);

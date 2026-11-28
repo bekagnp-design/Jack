@@ -123,8 +123,8 @@ const VOICES = {
     tone(ctx, out, t + 0.11, { type: 'triangle', f0: 1050 * p, f1: 700 * p, glideT: 0.05, dur: 0.07, vol: 0.28 * v, bp: 1600 * p, bpQ: 1.5 });
   },
   ribbit(ctx, out, buf, t, p, v) {
-    tone(ctx, out, t, { type: 'triangle', f0: 250 * p, f1: 200 * p, dur: 0.09, vol: 0.45 * v, am: 48 * p, amDepth: 0.9, bp: 700 * p, bpQ: 2 });
-    tone(ctx, out, t + 0.12, { type: 'triangle', f0: 330 * p, f1: 260 * p, dur: 0.08, vol: 0.4 * v, am: 52 * p, amDepth: 0.9, bp: 800 * p, bpQ: 2 });
+    tone(ctx, out, t, { type: 'triangle', f0: 250 * p, f1: 200 * p, dur: 0.09, vol: 0.75 * v, am: 48 * p, amDepth: 0.9, bp: 700 * p, bpQ: 2 });
+    tone(ctx, out, t + 0.12, { type: 'triangle', f0: 330 * p, f1: 260 * p, dur: 0.08, vol: 0.7 * v, am: 52 * p, amDepth: 0.9, bp: 800 * p, bpQ: 2 });
   },
   meow(ctx, out, buf, t, p, v) {
     tone(ctx, out, t, { type: 'triangle', curve: [520 * p, 820 * p, 900 * p, 720 * p, 480 * p], glideT: 0.34, dur: 0.34, vol: 0.32 * v, attack: 0.02, vib: 10, vibRate: 7, bp: 900 * p, bp1: 650 * p, bpQ: 2.5 });
@@ -136,7 +136,7 @@ const VOICES = {
     noise(ctx, out, buf, t, { type: 'lowpass', f0: 450, dur: 0.16, vol: 0.1 * v });
   },
   bleat(ctx, out, buf, t, p, v) {
-    tone(ctx, out, t, { type: 'triangle', f0: 400 * p, f1: 360 * p, dur: 0.42, vol: 0.32 * v, attack: 0.02, vib: 38 * p, vibRate: 11, bp: 1100 * p, bpQ: 1.8 });
+    tone(ctx, out, t, { type: 'triangle', f0: 400 * p, f1: 360 * p, dur: 0.42, vol: 0.45 * v, attack: 0.02, vib: 38 * p, vibRate: 11, bp: 1100 * p, bpQ: 1.8 });
     tone(ctx, out, t, { type: 'sine', f0: 800 * p, f1: 720 * p, dur: 0.36, vol: 0.06 * v, vib: 70, vibRate: 11 });
   },
   squeak(ctx, out, buf, t, p, v) {
@@ -144,7 +144,7 @@ const VOICES = {
   },
   honk(ctx, out, buf, t, p, v) {
     for (const d of [0, 0.17])
-      tone(ctx, out, t + d, { type: 'triangle', f0: 310 * p, f1: 285 * p, dur: 0.13, vol: 0.4 * v, bp: 760 * p, bpQ: 4 });
+      tone(ctx, out, t + d, { type: 'triangle', f0: 310 * p, f1: 285 * p, dur: 0.13, vol: 1.1 * v, bp: 760 * p, bpQ: 3 });
   },
   brap(ctx, out, buf, t, p, v) {
     tone(ctx, out, t, { type: 'triangle', f0: 95 * p, f1: 70 * p, dur: 0.36, vol: 0.5 * v, am: 31, amDepth: 0.95, lp: 480 });
@@ -190,7 +190,7 @@ const STINGERS = {
       tone(ctx, out, t + 0.22, { type: 'sine', f0: 160, f1: 70, dur: 0.15, vol: 0.35 * v }); // soft flop
       tone(ctx, out, t + 0.22, { type: 'triangle', f0: 880, f1: 1320, dur: 0.1, vol: 0.08 * v });
     } else {
-      tone(ctx, out, t, { type: 'sine', curve: [200, 620, 150], glideT: 0.22, dur: 0.25, vol: 0.35 * v, bp: 600, bpQ: 1.5 });
+      tone(ctx, out, t, { type: 'sine', curve: [200, 620, 150], glideT: 0.22, dur: 0.25, vol: 0.8 * v, bp: 500, bpQ: 1 });
       [0.18, 0.27, 0.33].forEach((d, i) => tone(ctx, out, t + d, { type: 'sine', f0: 500 + i * 200, f1: 1200 + i * 300, glideT: 0.03, dur: 0.04, vol: 0.1 * v }));
     }
   },
@@ -264,8 +264,8 @@ export const SFX = {
   explosion(ctx, out, buf, o = {}) {
     const t = T(ctx, o);
     const vol = o.vol ?? 1;
-    tone(ctx, out, t, { type: 'sine', f0: 140, f1: 32, dur: 0.6, vol: 0.85 * vol, glideT: 0.35 });
-    noise(ctx, out, buf, t, { type: 'lowpass', f0: 2600, f1: 90, Q: 0.8, dur: 1.1, vol: 0.75 * vol });
+    tone(ctx, out, t, { type: 'sine', f0: 140, f1: 32, dur: 0.6, vol: 0.6 * vol, glideT: 0.35 });
+    noise(ctx, out, buf, t, { type: 'lowpass', f0: 2600, f1: 90, Q: 0.8, dur: 1.1, vol: 0.55 * vol });
     noise(ctx, out, buf, t + 0.02, { type: 'bandpass', f0: 900, f1: 200, Q: 0.6, dur: 0.5, vol: 0.35 * vol });
   },
   thump(ctx, out, buf, o = {}) {
@@ -374,8 +374,8 @@ export const SFX = {
   skid(ctx, out, buf, o = {}) {
     const t = T(ctx, o);
     const vol = o.vol ?? 1;
-    noise(ctx, out, buf, t, { type: 'bandpass', f0: 1100, f1: 700, Q: 3, dur: 0.35, vol: 0.28 * vol, attack: 0.01 });
-    noise(ctx, out, buf, t, { type: 'bandpass', f0: 2000, f1: 1700, Q: 7, dur: 0.3, vol: 0.1 * vol, attack: 0.01 });
+    noise(ctx, out, buf, t, { type: 'bandpass', f0: 1100, f1: 700, Q: 3, dur: 0.35, vol: 0.55 * vol, attack: 0.01 });
+    noise(ctx, out, buf, t, { type: 'bandpass', f0: 2000, f1: 1700, Q: 7, dur: 0.3, vol: 0.2 * vol, attack: 0.01 });
   },
   hop(ctx, out, buf, o = {}) {
     const t = T(ctx, o);

@@ -634,7 +634,7 @@ export function createMusic(ctx, out, noiseBuf) {
         p.bus.disconnect();
         p.send.disconnect();
       } catch {}
-    }, 3000);
+    }, 3000)?.unref?.();
   }
 
   function setSong(name, opts = {}) {
@@ -678,7 +678,7 @@ export function createMusic(ctx, out, noiseBuf) {
       try {
         p.bus.disconnect();
       } catch {}
-    }, (J.steps * p.step + 3) * 1000);
+    }, (J.steps * p.step + 3) * 1000)?.unref?.();
   }
 
   function prime(until) {

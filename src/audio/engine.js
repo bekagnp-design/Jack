@@ -33,7 +33,7 @@ export function engineHz(rpm) {
 export function engineLevel({ speed = 0, throttle = 0, rpm = IDLE_RPM, boost = 0, resetting = false }) {
   const k = Math.max(0, Math.min(1, (rpm - IDLE_RPM) / (MAX_RPM - IDLE_RPM)));
   const moving = Math.min(1, Math.abs(speed) / 4);
-  return (0.012 + moving * 0.05 + throttle * 0.08 + k * 0.05 + boost * 0.03) * (resetting ? 0.5 : 1);
+  return 0.45 * (0.012 + moving * 0.05 + throttle * 0.08 + k * 0.05 + boost * 0.03) * (resetting ? 0.5 : 1);
 }
 
 export function createPlayerEngine(ctx, dest, noiseSrc) {

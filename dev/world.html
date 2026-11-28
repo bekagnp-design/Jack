@@ -24,6 +24,7 @@
     <script type="module">
       // Standalone world viewer: no sim, fake karts drive the centerline.
       // URL params: track=lake|moon|city, mode=fly|overview|chase|orbit|cam (cam=x,y,z&look=x,y,z), q=low|medium|high, s=<start metres>, speed=<m/s>, still=1, t=<seconds of world time to fast-forward>
+      // demo=ball|brake|gas|reverse|reset|lookback (round 3 fx/camera checks on the player kart), dt=<sim seconds to pre-run>
       import { buildTrack } from '/src/sim/track.js';
       import { trackById } from '/src/sim/tracks/index.js';
       import { BOT_PROFILES, DEFAULT_PLAYER_LIVERY } from '/src/sim/liveries.js';
@@ -53,7 +54,31 @@
 
       const liveries = [DEFAULT_PLAYER_LIVERY, ...BOT_PROFILES.map((b) => b.livery)];
       const lanes = [-0.4, 0.4, -0.15, 0.2, -0.45, 0.45, 0, 0.3];
+      const demo = P.get('demo') || '';
+      const wrapS = (v) => ((v % track.length) + track.length) % track.length;
+      const RESET_CYCLE = 150;
+      function demoItems(tick, sBase, events) {
+        if (demo !== 'ball') return [];
+        const items = [];
+        for (let b = 0; b < 3; b++) {
+          const age = (tick + b * 80) % 240;
+          const sb = wrapS(sBase + 3 + age * 0.22);
+          const c = track.sampleAt(sb);
+          // zig-zag across the road: bounce off the walls (triangle wave)
+          const ph = (age / 60 + b * 0.4) * 0.9;
+          const tri = 2 * Math.abs(2 * (ph - Math.floor(ph + 0.5))) - 1;
+          const lat = tri * (c.w + 0.6);
+          const prevTri = (() => { const q = ((age - 1) / 60 + b * 0.4) * 0.9; return 2 * Math.abs(2 * (q - Math.floor(q + 0.5))) - 1; })();
+          const nextTri = (() => { const q = ((age + 1) / 60 + b * 0.4) * 0.9; return 2 * Math.abs(2 * (q - Math.floor(q + 0.5))) - 1; })();
+          const id = 100 + b;
+          if (age === 0) events.push({ type: 'ball_throw', kartId: 0, backward: false, item: id });
+          if ((tri - prevTri) * (nextTri - tri) < 0) events.push({ type: 'ball_bounce', item: id, x: c.x + c.nx * lat, z: c.z + c.nz * lat });
+          items.push({ id, type: 'ball', x: c.x + c.nx * lat, z: c.z + c.nz * lat, y: c.y, vx: c.tx * 36, vz: c.tz * 36, heading: Math.atan2(c.tz, c.tx), owner: 0, ttl: 300, trackIndex: c.i });
+        }
+        return items;
+      }
       function fakeSnap(tick, sBase) {
+        const events = [];
         const karts = liveries.map((livery, id) => {
           const ss = (((sBase - id * 9) % track.length) + track.length) % track.length;
           const c = track.sampleAt(ss);
@@ -62,13 +87,32 @@
             id, x: c.x + c.nx * lat, z: c.z + c.nz * lat, y: c.y,
             heading: Math.atan2(c.tz, c.tx), speed, steer: Math.max(-1, Math.min(1, track.curv[c.i] * 25)),
             yawRate: track.curv[c.i] * speed, livery, finished: false, boostTicks: 0, shieldTicks: id === 3 ? 100 : 0,
-            place: id + 1, lap: 1,
+            place: id + 1, lap: 1, onGround: true, surface: 'road', gas: true, brake: 0, isPlayer: id === 0,
           };
         });
+        const me = karts[0];
+        if (demo === 'brake') Object.assign(me, { gas: false, brake: 1 });
+        if (demo === 'reverse') Object.assign(me, { gas: false, brake: 1, reverse: true, speed: -Math.abs(speed) });
+        if (demo === 'lookback') me.lookBack = true;
+        if (demo === 'reset') {
+          const ph = tick % RESET_CYCLE;
+          const rt = Math.max(0, 72 - ph);
+          if (ph === 0) {
+            events.push({ type: 'reset_start', kartId: 0, reason: 'manual', auto: false, fromX: me.x + 3, fromY: me.y, fromZ: me.z, x: me.x, y: me.y + 4, z: me.z });
+            events.push({ type: 'reset_lift', kartId: 0, x: me.x + 3, y: me.y, z: me.z });
+            events.push({ type: 'reset_drop', kartId: 0, x: me.x, y: me.y + 4, z: me.z });
+          }
+          if (rt === 26) events.push({ type: 'reset_land', kartId: 0, x: me.x, z: me.z });
+          let dy = 0;
+          if (rt > 26) { const p = (72 - rt) / 46; dy = 4 * (1 - p) * (1 - p); me.onGround = false; }
+          else if (rt > 12) { const p = (26 - rt) / 14; dy = 0.3 * 4 * p * (1 - p); }
+          Object.assign(me, { y: me.y + dy, resetTicks: rt, ghostTicks: rt === 0 && ph < 72 + 45 ? 72 + 45 - ph : 0, speed: rt > 0 ? 0 : speed });
+        }
+        const items = demoItems(tick, sBase, events);
         return {
           tick, phase: tick < 180 ? 'countdown' : 'racing', countdownTicks: Math.max(0, 180 - tick), laps: 3,
-          positions: karts.map((k) => k.id), karts, items: [],
-          boxes: track.boxes.map((b, id) => ({ id, x: b.x, y: b.y, z: b.z, active: true })), events: [],
+          positions: karts.map((k) => k.id), karts, items,
+          boxes: track.boxes.map((b, id) => ({ id, x: b.x, y: b.y, z: b.z, active: true })), events,
         };
       }
 
@@ -92,6 +136,22 @@
       let tick = 0;
       let prev = fakeSnap(0, s);
       let cur = prev;
+      // dt=<seconds>: pre-run the fake sim + renderer (fx pools, camera easing) before the first frame
+      {
+        const nF = Math.round(Number(P.get('dt') || 0) * 60);
+        const realNow = performance.now.bind(performance);
+        let fakeT = realNow();
+        if (nF > 0) performance.now = () => fakeT; // the renderer reads its frame time from here
+        for (let f = 0; f < nF; f++) {
+          fakeT += 1000 / 60;
+          tick++;
+          if (!(demo === 'reset' && tick % RESET_CYCLE < 72)) s += speed / 60;
+          prev = cur;
+          cur = fakeSnap(tick, s);
+          if (f >= nF - 30 || f % 10 === 0) r.setState(prev, cur, 1, 0);
+        }
+        if (nF > 0) performance.now = realNow;
+      }
       let last = performance.now();
       let acc = 0;
       let fps = 0;
@@ -107,7 +167,7 @@
           while (acc >= 1 / 60) {
             acc -= 1 / 60;
             tick++;
-            s += speed / 60;
+            if (!(demo === 'reset' && tick % RESET_CYCLE < 72)) s += speed / 60;
             prev = cur;
             cur = fakeSnap(tick, s);
           }
