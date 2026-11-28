@@ -279,14 +279,25 @@ directory argument). Sim modules must stay importable in Node (no DOM).
 - `window.__BE` (always): `race`, `snapshot`, `track`, `renderer`, `ui`, `audio`, `quality`,
   `lastReplay`, `bestTime()`, `steerHint()`, `autoFinish(maxTicks)`, `fastForward(n)`.
 - `window.__game` (only with `?test=1` in the URL), for Playwright runs:
-  - `state()` -> `{screen, track, running, paused, phase, tick, lap, laps, finished, quality, result}`
+  - `state()` -> `{screen, track, running, paused, phase, tick, lap, laps, finished, quality,
+    autoGas, lang, hero, skill, skillCharge01, skillReady, skillTicks, resetTicks,
+    resetCooldown, item, speed, reverse, place, audioScene, result}`
   - `start(trackId='lake')` starts a race directly (skips the menus)
   - `autopilot(on)` lets the bot brain drive the player inside the normal real-time loop
-    (a held look-back button / Q / B still applies, for camera screenshots)
+    with on/off GAS / BRAKE (its analog pedals turned into presses by error diffusion), and
+    it uses items, the hero skill and RESET; held look-back and tapped ITEM / SKILL / RESET
+    from the HUD still apply
   - `lockQuality(level)` pins render quality (stops the auto-drop on software GPUs)
-  - `tick(n, input?)` runs n sim ticks now (bot input, or a fixed `{left,right,useItem,lookBack}`),
-    with the same event fan-out to audio / fx / HUD as the real loop (`simTick` in main.js),
-    then shows results when the race is over.
+  - `tick(n, input?)` runs n sim ticks now (autopilot input, or a fixed
+    `{left,right,gas,brake,useItem,useSkill,lookBack,reset}`; missing `gas` = auto-gas;
+    edges only on the first tick), with the same event fan-out to audio / fx / HUD as the
+    real loop (`simTick` in main.js), then shows results when the race is over
+  - `press('item'|'skill'|'reset')` one tick with that button edge now; `pressLater(name)`
+    queues the edge for the next real-time tick
+  - QA only (they change sim state outside the input log, so such a race no longer
+    verifies): `chargeSkill()` fills the skill meter, `giveItem(name)` sets the held item
+  - `lastReplay` -> `{v: 2, seed, track, livery, log, hash}`
+- URL: `?lang=ka|en` forces the UI language (also without `?test=1`).
 - Every sim tick in the real loop and in `__game.tick` goes through `simTick(input)`, so
   the input log (replay) stays complete.
 - Recipe used for the final check: `npm run build`, `npx vite preview --port <port>`,
@@ -294,4 +305,12 @@ directory argument). Sim modules must stay importable in Node (no DOM).
   `__game.start('lake')`, then `__game.tick(300)` in a loop until `state().finished`.
   Chromium needs `--use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist`
   in a GPU-less sandbox; frame rate there is meaningless.
+- Real multi-touch from Playwright: `context.newCDPSession(page)` and
+  `Input.dispatchTouchEvent` (`touchStart` lists every active point; `touchEnd` lists only
+  the point(s) being RELEASED, otherwise Chrome lifts the wrong finger). Hold GAS with id 1,
+  steer with id 2, tap ITEM / SKILL / RESET with id 3 (`[data-h="gas"]` etc. give the rects).
+- Render extras (round 3 integration): `render/name-tags.js` draws the rival name tags
+  (bots: hero driver name, online puppets: player name), max 7, nearest first, outlined
+  canvas sprites of constant screen size that fade out from 26 m to 42 m and skip tags that
+  would overlap a nearer one; only in the chase camera, never for the player.
 

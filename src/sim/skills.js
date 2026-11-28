@@ -5,15 +5,18 @@
 // in one press. Six archetypes with identical numbers inside an archetype, so heroes stay
 // fair; the 20 skills differ in name and visuals (render/skills-fx.js), not in strength.
 //
-//   BURST            1.8 s boost
+//   BURST            3.0 s SUPER-boost (stronger thrust, 46 m/s cap, +40 % grip: corners on it)
 //   SMASH  spin      8-tick wind-up, then karts within 4.5 m spin (skill hit)
 //   SMASH  push      8-tick wind-up, then karts within 6.5 m are shoved away + slowed, enemy
 //                    rockets / balls / bombs in range pop
 //   GRAPPLE          tether to the kart ahead (6..45 m): self boost + pull, target slowed
-//   TRAP   skin      drops a trap behind (first kart to touch it spins)
+//                    1.2 s; when the line lets go a 1.5 s super-boost slings the kart past
+//   TRAP   skin      drops a trap behind (2.5 m, first kart to touch it spins) + 1 s boost
 //   RAM    ram       1.6 s immune charge, karts touched (2.2 m) spin
 //   RAM    bounce    jump over everything, slows karts around the landing spot
-//   MAGNET           steals the held item of the nearest kart (or rolls one)
+//   MAGNET           steals the held item of the nearest kart in 40 m (or rolls one) + boost
+// Balance pass (round 3 integration): the weak ones were strengthened, the strong ones left
+// alone; numbers in ROUND3.md 4.3 (balance table).
 //
 // Kart fields used: hero, skill, skillCharge (1/100 points), skillTicks, skillWindup,
 // ramTicks, tetherTo, skillImmuneTicks, overtakeCd, bounceAir, _ramHit, _pp (previous place).
@@ -62,7 +65,7 @@ const FULL100 = SKILL_FULL * 100;
 export const SKILL_SPIN_TICKS = 48; // 0.8 s (half an item hit)
 export const SKILL_HIT_SPEED = 0.6;
 export const SKILL_IMMUNE_TICKS = 120; // no second skill hit for 2 s (no chain stuns)
-export const BURST_TICKS = 180; // 2.5 s (round 3 balance pass: was 1.8 s at the item turbo's power)
+export const BURST_TICKS = 180; // 3.0 s (round 3 balance pass: was 1.8 s at the item turbo's power)
 export const BURST_SUPER = 180; // ... all of it as a skill super-boost (kart.js superForce / superTopSpeed)
 export const SMASH_WINDUP = 8;
 export const SMASH_TICKS = 24;
@@ -81,12 +84,12 @@ export const GRAPPLE_RELEASE_BOOST = 90; // ticks of super-boost when the line l
 export const GRAPPLE_PULL_TOP = 36; // m/s: the line stops adding speed here (the driver brakes: no pull)
 export const GRAPPLE_PULL_STOP = 8; // m: no extra pull this close (the boost still carries it)
 export const GRAPPLE_PULL = 0.15; // m/s per tick along the nose while reeling in (9 m/s^2; tuned for balance)
-export const TRAP_RADIUS = 2.0;
+export const TRAP_RADIUS = 2.5; // round 3 balance pass: was 2.0
 export const TRAP_ARM_TICKS = 20;
 export const TRAP_TTL = 720;
 export const TRAP_OWNER_TICKS = 60;
-export const TRAP_HIT_SPEED = 0.75;
-export const TRAP_BOOST = 60;
+export const TRAP_HIT_SPEED = 0.65; // was 0.75
+export const TRAP_BOOST = 90; // self super-boost after the drop (balance pass: was a 30-tick boost)
 export const TRAP_DROP_BACK = 2.4;
 export const RAM_TICKS = 96;
 export const RAM_BOOST = 60;
@@ -96,8 +99,10 @@ export const BOUNCE_MAX_TICKS = 150; // fail-safe when the ground falls away und
 export const BOUNCE_RADIUS = 3.5;
 export const BOUNCE_SLOW = 60;
 export const BOUNCE_HIT_SPEED = 0.7;
-export const MAGNET_RADIUS = 30;
+export const MAGNET_RADIUS = 40; // round 3 balance pass: was 30
 export const MAGNET_TICKS = 30;
+export const MAGNET_BOOST = 60; // "yoink dash": a normal boost after the steal / roll (balance pass)
+export const MAGNET_SLOW = 60; // the robbed kart fumbles: slowTicks (balance pass)
 
 export const ARCHETYPES = Object.freeze(['burst', 'smash', 'grapple', 'trap', 'ram', 'magnet']);
 
@@ -320,6 +325,7 @@ export function useSkill(state, kart) {
         s: q(kart.s),
       });
       kart.boostTicks = Math.max(kart.boostTicks, TRAP_BOOST);
+      kart.superTicks = Math.max(kart.superTicks || 0, TRAP_BOOST); // the slide away grips (balance pass)
       kart.skillTicks = TRAP_BOOST;
       state.events.push({ type: 'trap_drop', kartId: kart.id, x, z, skin: sk.variant, item: id });
       break;
@@ -348,6 +354,7 @@ export function useSkill(state, kart) {
         } else {
           kart.item = t.item;
           t.item = null;
+          t.slowTicks = Math.max(t.slowTicks, MAGNET_SLOW);
           kart.itemCooldown = MAGNET_TICKS;
           state.events.push({ type: 'skill_steal', kartId: kart.id, from: t.id, item: kart.item });
         }
@@ -357,6 +364,8 @@ export function useSkill(state, kart) {
         state.events.push({ type: 'item_pickup', kartId: kart.id, item: kart.item, boxId: -1 });
       }
       kart.skillTicks = MAGNET_TICKS;
+      kart.boostTicks = Math.max(kart.boostTicks, MAGNET_BOOST);
+      state.events.push({ type: 'boost', kartId: kart.id, cause: 'skill' });
       break;
     }
     default:
@@ -455,8 +464,14 @@ function smash(state, kart, sk) {
  * GRAPPLE line released (reeled in, or its time ran out): a short super-boost slings the
  * kart past the slowed target. Called by stepSkills and by race.js when skillTicks ends.
  */
-export function grappleRelease(kart) {
+export function grappleRelease(state, kart) {
   kart.tetherTo = -1;
+  // only a kart on the road pointing down the track (within ~60 degrees) is slung forward:
+  // a release in the infield or facing the wrong way would rocket it the wrong way
+  if (kart.surface !== 'road' && kart.surface !== 'kerb') return;
+  const tr = state.track;
+  const i = kart.trackIndex;
+  if (tr?.tx && i >= 0 && cos(kart.heading) * tr.tx[i] + sin(kart.heading) * tr.tz[i] < 0.5) return;
   kart.boostTicks = Math.max(kart.boostTicks, GRAPPLE_RELEASE_BOOST);
   kart.superTicks = Math.max(kart.superTicks || 0, GRAPPLE_RELEASE_BOOST);
 }
@@ -487,7 +502,7 @@ export function stepSkills(state) {
       if (!t || t.finished || t.resetTicks > 0 || k.spinTicks > 0 || d2 < GRAPPLE_RELEASE * GRAPPLE_RELEASE) {
         // the line lets go: slingshot (a short super-boost) unless the kart is spinning or the
         // target vanished (reset / finish)
-        if (t && !t.finished && t.resetTicks === 0 && k.spinTicks === 0) grappleRelease(k);
+        if (t && !t.finished && t.resetTicks === 0 && k.spinTicks === 0) grappleRelease(state, k);
         else k.tetherTo = -1;
         endSoon(k);
       } else if (k.onGround && d2 > GRAPPLE_PULL_STOP * GRAPPLE_PULL_STOP && k.brake < 0.1 && k.speed < GRAPPLE_PULL_TOP) {

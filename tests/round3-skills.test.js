@@ -7,14 +7,14 @@ import { KART_BODY_IDS as RENDER_BODY_IDS } from '../src/render/kart-bodies.js';
 import { KART_BODY_IDS } from '../src/sim/lineup.js';
 import {
   BURST_TICKS, GRAPPLE_MISS_TICKS, GRAPPLE_SLOW, GRAPPLE_TICKS, HERO_IDS, HERO_SKILL, RAM_TICKS, SKILLS, SKILL_FULL,
-  SKILL_IMMUNE_TICKS, SKILL_OVERTAKE_BONUS, SKILL_SPIN_TICKS, SKILL_START, SMASH_PUSH_SLOW, TRAP_ARM_TICKS, TRAP_TTL,
+  SKILL_IMMUNE_TICKS, SKILL_OVERTAKE_BONUS, SKILL_SPIN_TICKS, SKILL_START, SMASH_PUSH_SLOW, TRAP_ARM_TICKS, TRAP_HIT_SPEED, TRAP_TTL,
   canUseSkill, skillOf, stepSkills, useSkill,
 } from '../src/sim/skills.js';
 import * as itemsMod from '../src/sim/items.js';
 import { hitKart } from '../src/sim/items.js';
 import { stepKart } from '../src/sim/kart.js';
 import { TRACKS } from '../src/sim/tracks/index.js';
-import { BUILT, LAKE, PAD, clearField, padKart, pedalDriver, place, racing } from './round3-helpers.js';
+import { BUILT, LAKE, PAD, clearField, findStraight, padKart, pedalDriver, place, racing } from './round3-helpers.js';
 
 const FULL = SKILL_FULL * 100;
 const GAS = { left: false, right: false, gas: true, brake: false, useItem: false, useSkill: false, lookBack: false, reset: false };
@@ -152,14 +152,55 @@ test('use: a press that cannot fire costs nothing; firing empties the meter; ski
   assert.equal(canUseSkill(s, k), false);
 });
 
-test('BURST: 1.8 s boost', () => {
+test('BURST: 3 s skill super-boost (balance pass)', () => {
   const s = arena('turbo', 1);
   const k = s.karts[0];
   put(s, k, 0, 0, 25);
   assert.equal(useSkill(s, k), true);
   assert.equal(k.boostTicks, BURST_TICKS);
   assert.equal(k.skillTicks, BURST_TICKS);
+  assert.ok(k.superTicks > 0, 'super-boost');
   assert.ok(s.events.some((e) => e.type === 'boost' && e.cause === 'skill'));
+});
+
+test('super-boost (BURST) out-accelerates and out-runs the item turbo on a straight', () => {
+  const run = (useBurst) => {
+    const s = arena('doge', 1);
+    const k = s.karts[0];
+    put(s, k, 0, 0, 25);
+    if (useBurst) useSkill(s, k);
+    else k.boostTicks = BURST_TICKS;
+    let top = 0;
+    for (let t = 0; t < 150; t++) {
+      step(s, GAS);
+      top = Math.max(top, k.speed);
+    }
+    return top;
+  };
+  const turbo = run(false);
+  const burst = run(true);
+  assert.ok(burst > turbo + 1.5, `burst top ${burst.toFixed(1)} vs turbo ${turbo.toFixed(1)}`);
+  assert.ok(burst < 48, `burst top ${burst.toFixed(1)} capped`);
+});
+
+test('GRAPPLE: the line letting go gives a short super-boost (slingshot)', () => {
+  const s = arena('pepe', 2);
+  const [me, a] = s.karts;
+  const s0 = findStraight(s.track, 120);
+  place(s, me, s0, 0, 25);
+  place(s, a, s0 + 20, 0, 25);
+  for (const k of s.karts) k.progress = k.s;
+  useSkill(s, me);
+  assert.equal(me.tetherTo, a.id);
+  let released = -1;
+  for (let t = 0; t < GRAPPLE_TICKS + 2 && released < 0; t++) {
+    // keep it on the centre line (no steering in this test; the lake straight is short)
+    if (me.tetherTo >= 0) place(s, me, me.s, 0, me.speed);
+    step(s, GAS);
+    if (me.tetherTo === -1) released = t;
+  }
+  assert.ok(released >= 0, 'released');
+  assert.ok(me.boostTicks > 0 && me.superTicks > 0, `boost ${me.boostTicks} super ${me.superTicks} after release`);
 });
 
 test('SMASH spin: wind-up 8 ticks, then karts within 4.5 m spin; shield blocks; 2 s skill immunity', () => {
@@ -248,7 +289,7 @@ test('GRAPPLE: tether to the kart ahead (6-45 m): boost + target slowed; a miss 
   assert.equal(s3.karts[0].boostTicks, GRAPPLE_MISS_TICKS);
 });
 
-test('TRAP: dropped 2.4 m behind, arms after 20 ticks, first kart to touch it spins (x0.75), one per owner', () => {
+test('TRAP: dropped 2.4 m behind, arms after 20 ticks, first kart to touch it spins (x TRAP_HIT_SPEED), one per owner', () => {
   const s = arena('pengu', 2);
   const [me, v] = s.karts;
   put(s, me, 0, 0, 20);
@@ -280,7 +321,7 @@ test('TRAP: dropped 2.4 m behind, arms after 20 ticks, first kart to touch it sp
   me.x += 30;
   itemsMod.stepItems(s);
   assert.equal(v.spinTicks, SKILL_SPIN_TICKS);
-  assert.ok(Math.abs(v.speed - 15) < 0.01, `speed x 0.75 (${v.speed})`);
+  assert.ok(Math.abs(v.speed - 20 * TRAP_HIT_SPEED) < 0.01, `speed x ${TRAP_HIT_SPEED} (${v.speed})`);
   assert.ok(!s.items.includes(trap), 'trap gone');
   // one trap per owner
   me.skillCharge = FULL;
@@ -356,7 +397,7 @@ test('RAM bounce: apex 1.2-1.6 m, airtime 54-66 ticks, flies over karts, landing
   void b;
 });
 
-test('MAGNET: steals the nearest held item in 30 m; full slot keeps the charge; shield blocks; nobody -> roll', () => {
+test('MAGNET: steals the nearest held item in 40 m; full slot keeps the charge; shield blocks; nobody -> roll', () => {
   const s = arena('not', 3);
   const [me, a, b] = s.karts;
   put(s, me, 0, 0, 20);
@@ -408,4 +449,23 @@ test('determinism: full races with every hero and skill inputs replay identicall
       assert.deepEqual(A.result, B.result);
     }
   }
+});
+
+test('GRAPPLE release: no slingshot off the road or facing the wrong way', async () => {
+  const { grappleRelease } = await import('../src/sim/skills.js');
+  const s = arena('pepe', 1);
+  const me = s.karts[0];
+  put(s, me, 0, 0, 20);
+  me.boostTicks = 0;
+  me.superTicks = 0;
+  me.surface = 'grass';
+  grappleRelease(s, me);
+  assert.equal(me.boostTicks, 0, 'grass');
+  me.surface = 'road';
+  me.heading += Math.PI;
+  grappleRelease(s, me);
+  assert.equal(me.boostTicks, 0, 'wrong way');
+  me.heading -= Math.PI;
+  grappleRelease(s, me);
+  assert.ok(me.boostTicks > 0 && me.superTicks > 0, 'on the road, forward');
 });

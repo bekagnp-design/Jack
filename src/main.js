@@ -234,6 +234,7 @@ function startRace(livery, trackId) {
   // bots: 7 other heroes + varied kart bodies, picked from the seed (cosmetic only)
   applyLineup(race, livery);
   recorder = createRecorder();
+  ap.tick = -1;
   prevSnap = curSnap = snapshot(race);
   acc = 0;
   last = performance.now();
@@ -295,13 +296,32 @@ let autopilot = false; // QA only (?test=1): the bot brain drives the player in 
 
 // The bot brain's analog pedals as the player's boolean input (ROUND3.md 8): the same
 // 8 fields a real thumb produces, so replays / tests see a real v2 input stream.
+// The bot brain rate-limits its pedal from kart.throttle (the resolved pedal of the last
+// tick); with on/off pedals that would read back 0 or 1 and lock it. So the autopilot keeps
+// its own analog pedal (`ap`) and the brain sees it through a read-only view of the kart;
+// the analog value is turned into on/off presses by error diffusion (like a thumb tapping).
+const ap = { throttle: 0, gasAcc: 0, brakeAcc: 0, tick: -1 };
 function botPlayerInput(useItems = true) {
-  const b = botInput(race, race.karts[PLAYER_ID]);
+  const kart = race.karts[PLAYER_ID];
+  if (race.tick < ap.tick || ap.tick < 0) Object.assign(ap, { throttle: kart.throttle ?? 0, gasAcc: 0, brakeAcc: 0 });
+  ap.tick = race.tick;
+  const view = Object.create(kart, { throttle: { value: ap.throttle } });
+  const b = botInput(race, view);
+  const thr = b.throttle ?? (b.gas ? 1 : 0);
+  const brk = typeof b.brake === 'number' ? b.brake : b.brake ? 1 : 0;
+  ap.throttle = thr;
+  ap.gasAcc += thr;
+  ap.brakeAcc += brk;
+  const brake = ap.brakeAcc >= 0.5;
+  if (brake) ap.brakeAcc -= 1;
+  // gas + brake = brake anyway in the sim; holding both would start a hop / drift
+  const gas = !brake && ap.gasAcc >= 0.5;
+  if (ap.gasAcc >= 0.5) ap.gasAcc -= 1;
   return {
     left: !!b.left,
     right: !!b.right,
-    gas: (b.throttle ?? (b.gas ? 1 : 0)) > 0.5,
-    brake: (typeof b.brake === 'number' ? b.brake : b.brake ? 1 : 0) > 0.3,
+    gas,
+    brake,
     useItem: useItems && !!b.useItem,
     useSkill: useItems && !!b.useSkill,
     lookBack: !!b.lookBack,

@@ -271,7 +271,7 @@ export function step(state, playerInput) {
     if (k.slowTicks > 0) k.slowTicks--;
     if (k.itemCooldown > 0) k.itemCooldown--;
     if (k.skillTicks > 0 && --k.skillTicks === 0) {
-      if (k.tetherTo >= 0 && k.spinTicks === 0 && !(k.resetTicks > 0)) grappleRelease(k);
+      if (k.tetherTo >= 0 && k.spinTicks === 0 && !(k.resetTicks > 0)) grappleRelease(state, k);
       k.tetherTo = -1;
       k.ramTicks = 0;
       k.bounceAir = false;

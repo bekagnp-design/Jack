@@ -151,7 +151,8 @@ test('lookBack: logs without lookBack replay identically (missing field == false
   assert.ok(TRACKS.lake && TRACKS.moon);
 });
 
-const PINNED = { lake: '0ce0b826', moon: '3ba1cf1f' };
+// round-3 integration balance pass (stronger BURST / GRAPPLE / TRAP / MAGNET) changed the bots' races
+const PINNED = { lake: '22b18556', moon: 'dd16a31b' };
 
 test('lookBack: a bot fires its rocket backward at a close threat when nobody is ahead in range', async () => {
   const { botInput } = await import('../src/sim/ai.js');

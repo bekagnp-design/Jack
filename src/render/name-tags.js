@@ -85,6 +85,7 @@ export function createNameTags(scene, { getKartObject } = {}) {
   }
   let visible = true;
   const tmp = new THREE.Vector3();
+  const _dir = new THREE.Vector3();
   const near = [];
   const placed = [];
 
@@ -110,6 +111,7 @@ export function createNameTags(scene, { getKartObject } = {}) {
     if (!visible || !snap || !camera) return;
     near.length = 0;
     const cp = camera.position;
+    camera.getWorldDirection(_dir);
     for (const k of snap.karts) {
       if (k.id === playerId) continue;
       const obj = getKartObject?.(k.id);
@@ -120,9 +122,7 @@ export function createNameTags(scene, { getKartObject } = {}) {
       const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
       if (d < NEAR_HIDE || d > FAR_HIDE) continue;
       // in front of the camera only
-      tmp.set(dx, dy, dz);
-      camera.getWorldDirection(_dir);
-      if (tmp.dot(_dir) <= 0) continue;
+      if (dx * _dir.x + dy * _dir.y + dz * _dir.z <= 0) continue;
       near.push({ k, obj, d });
     }
     near.sort((a, b) => a.d - b.d);
@@ -160,7 +160,6 @@ export function createNameTags(scene, { getKartObject } = {}) {
       s.visible = s.material.opacity > 0.02;
     }
   }
-  const _dir = new THREE.Vector3();
 
   return {
     group,

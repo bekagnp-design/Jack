@@ -289,14 +289,46 @@ make the victim immune, and a victim gets `skillImmuneTicks = 120` (no second sk
 
 | Archetype | Variant | Effect (exact) |
 |---|---|---|
-| **BURST** | - | `boostTicks = 108` (1.8 s; the turbo item is 1.5 s). `skillTicks = 108`. |
+| **BURST** | - | `boostTicks = 180` + `superTicks = 180` (3.0 s SUPER-boost, see 4.3.1; the turbo item is a 1.5 s normal boost). `skillTicks = 180`. |
 | **SMASH** | `spin` | wind-up 8 ticks (telegraph), then every other kart within **4.5 m** takes a skill hit. `skillTicks = 24`. |
 | **SMASH** | `push` | wind-up 8 ticks, then every other kart within **6.5 m**: +8 m/s velocity straight away from the user (same mechanism as collision impulses) and `slowTicks = 60`; no spin. World rockets/balls/bombs of other owners within 6.5 m are removed (bomb without explosion), event `item_pop {item, x, z}`. A shield blocks the push and is consumed. `skillTicks = 24`. |
-| **GRAPPLE** | - | target = nearest racing kart ahead with track gap 6..45 m and straight distance < 50 m. Hit: `tetherTo = id`, `skillTicks = 84` (1.4 s), self `boostTicks = 84`, target `slowTicks = 48` (a shield blocks the slow, is consumed; the pull still works). Tether ends early when closer than 3 m. No target: `boostTicks = 54`, `skillTicks = 54` (a miss still helps a little). |
-| **TRAP** | `skin` | drops a `trap` world item 2.4 m behind: radius **2.0 m**, arms after 20 ticks, `ttl = 720` (12 s), owner immune for 60 ticks, first kart to touch it takes a skill hit (speed x 0.75 instead of 0.6) and the trap vanishes. One trap per owner (a new one replaces the old). Self `boostTicks = 30` (the slide away). `skillTicks = 30`. |
+| **GRAPPLE** | - | target = nearest racing kart ahead with track gap 6..45 m and straight distance < 50 m. Hit: `tetherTo = id`, `skillTicks = 84` (1.4 s), self `boostTicks = 84`, target `slowTicks = 48` (a shield blocks the slow, is consumed; the pull still works). Tether ends early when closer than 3 m. No target: `boostTicks = superTicks = 72`, `skillTicks = 72` (a miss still helps a little). Target `slowTicks = 72` (was 48). When the line lets go (reeled in < 3 m, or its time runs out) and the kart is on road/kerb heading within 60 degrees of the track: `boostTicks = superTicks = 90` slingshot (`grappleRelease`). |
+| **TRAP** | `skin` | drops a `trap` world item 2.4 m behind: radius **2.0 m**, arms after 20 ticks, `ttl = 720` (12 s), owner immune for 60 ticks, first kart to touch it takes a skill hit (speed x 0.65 instead of 0.6) and the trap vanishes. Radius **2.5 m** (was 2.0). One trap per owner (a new one replaces the old). Self `boostTicks = superTicks = 90` (the slide away). `skillTicks = 90`. |
 | **RAM** | `ram` | `ramTicks = 96` (1.6 s): immune to every item/skill hit (nothing consumed), `boostTicks = 60`, each kart whose centre comes within **2.2 m** takes one skill hit (once per victim per ram). `skillTicks = 96`. |
 | **RAM** | `bounce` | jump: `vy` so that apex = 1.2-1.6 m and airtime = 54-66 ticks; `ramTicks` = until touchdown (immune, flies over karts, oil, traps, balls); on touchdown every other kart within **3.5 m** gets `slowTicks = 60` and speed x 0.7 (shield blocks). Steering works in the air at 50%. Event `skill_land {kartId, x, z}`. |
-| **MAGNET** | - | needs an empty item slot (otherwise the press does nothing and keeps the charge). Steals the item of the nearest racing kart within **30 m** that holds one (shield on the victim blocks and is consumed; `ghost`/reset/RAM immune). Nobody in range holds an item: `rollItem` for the user (one `state.rng` draw). `itemCooldown = 30`. Events `skill_steal {kartId, from, item}` or `item_pickup {kartId, item, boxId:-1}`. `skillTicks = 30`. |
+| **MAGNET** | - | needs an empty item slot (otherwise the press does nothing and keeps the charge). Steals the item of the nearest racing kart within **30 m** that holds one (shield on the victim blocks and is consumed; `ghost`/reset/RAM immune). Range **40 m** (was 30); the robbed kart gets `slowTicks = 60`. Nobody in range holds an item: `rollItem` for the user (one `state.rng` draw). `itemCooldown = 30`. Self `boostTicks = 60` either way. Events `skill_steal {kartId, from, item}` or `item_pickup {kartId, item, boxId:-1}`. `skillTicks = 30`. |
+
+#### 4.3.1 Balance pass (integration, founder default: strengthen the weak, keep the strong)
+
+New kart field `superTicks` (int, not in the snapshot): while `boostTicks > 0 && superTicks > 0`
+the boost is a SKILL SUPER-boost: thrust `P.superForce = 2100 N` (normal boost 1500), fades
+at `P.superTopSpeed = 46 m/s` (normal 42), rev limiter 20200 rpm, and tyre grip x
+`P.superGrip = 1.4`, fading out over its last 30 ticks (it can corner on it; without the grip
+a longer boost only made the karts brake or slide off, worth nothing). Cleared with the boost
+(hits, reset). Bots (`ai.js`): during a super-boost their corner profile uses aLat x 1.35,
+but they plan to be back on the normal profile where the super grip ends (braking envelope
+4 m/s^2 over the distance it still covers).
+
+Measurement: `tests/round3-bots.test.js` balance setup (autopilot hero with botSkill 0.75,
+2 laps, grid slot `seed % 8`), 100 seeds x 3 tracks = 300 races per archetype, average
+finishing place (lower is better; noise about +-0.15). NONE = the same hero never pressing
+the skill.
+
+| Archetype | before | after |
+|---|---|---|
+| SMASH spin | 4.18 | 4.48 |
+| RAM ram | 4.35 | 4.52 |
+| BURST | 4.89 | 4.50 |
+| GRAPPLE | 5.06 | 4.68 |
+| SMASH push | 4.43 | 4.73 |
+| RAM bounce | 4.27 | 4.79 |
+| TRAP | 4.78 | 4.88 |
+| MAGNET | 4.77 | 4.89 |
+| NONE (no skill) | 5.05 | 5.30 |
+| **spread** | **0.88** | **0.41** |
+
+(The strong skills did not change; their averages moved because every bot in the field now
+also has the stronger BURST / GRAPPLE / TRAP / MAGNET.)
 
 ### 4.4 The 20 heroes
 

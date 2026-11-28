@@ -1358,7 +1358,7 @@ const TEMPLATE = /* html */ `
   <div class="be-rows be-scroll">
     <div class="be-row"><span data-t="music"></span><button class="be-tog" data-a="toggle" data-k="music"><i></i><b class="be-tog-label"></b></button></div>
     <div class="be-row"><span data-t="sfx"></span><button class="be-tog" data-a="toggle" data-k="sfx"><i></i><b class="be-tog-label"></b></button></div>
-    <div class="be-row be-row-vol"><span data-t="engine_vol"></span><input class="be-range be-vol" data-r="engineVol" type="range" min="0" max="100" step="5" value="35" aria-label="engine volume" /><b class="be-vol-val" data-r="engineVolVal">35%</b></div>
+    <div class="be-row be-row-wide be-row-vol"><span data-t="engine_vol"></span><input class="be-range be-vol" data-r="engineVol" type="range" min="0" max="100" step="5" value="35" aria-label="engine volume" /><b class="be-vol-val" data-r="engineVolVal">35%</b></div>
     <div class="be-row"><span data-t="haptics"></span><button class="be-tog" data-a="toggle" data-k="haptics"><i></i><b class="be-tog-label"></b></button></div>
     <div class="be-row be-row-hint"><span><span data-t="auto_gas"></span><small data-t="auto_gas_hint"></small></span><button class="be-tog" data-a="toggle" data-k="autoGas"><i></i><b class="be-tog-label"></b></button></div>
     <div class="be-row be-row-wide"><span data-t="quality"></span><div class="be-seg">

@@ -2387,3 +2387,7 @@
   font-size: 15px;
   font-variant-numeric: tabular-nums;
 }
+.be-row-vol .be-vol {
+  max-width: 420px;
+  margin-left: auto;
+}

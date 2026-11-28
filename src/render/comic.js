@@ -117,8 +117,8 @@ function createAtlas() {
   tex.colorSpace = THREE.NoColorSpace; // masks, not colours
   // one layer canvas per channel; null in Node (tests) -> words render as blank quads
   const layers = [0, 1, 2, 3].map(() => makeCanvas(ATLAS, ATLAS));
-  const ok = layers.every((c) => c && c.getContext && c.getContext('2d'));
-  const ctx = ok ? layers.map((c) => c.getContext('2d')) : null;
+  const ok = layers.every((c) => c && c.getContext && c.getContext('2d', { willReadFrequently: true }));
+  const ctx = ok ? layers.map((c) => c.getContext('2d', { willReadFrequently: true })) : null;
 
   function cellRect(cell) {
     const x = (cell % COLS) * CW;
