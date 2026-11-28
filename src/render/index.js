@@ -35,6 +35,7 @@ import { buildWorld, SKY } from './world/index.js';
 import { lerp, lerpAngle } from '../sim/math.js';
 import { nearestSample } from '../sim/track.js';
 import { makeCanvas, canvasTexture } from './world/textures.js';
+import { createNameTags } from './name-tags.js';
 
 // fx.js is optional (built by another builder); import.meta.glob yields {} when missing.
 const FX_MODULES = import.meta.glob('./fx.js', { eager: true });
@@ -213,6 +214,13 @@ export function createRenderer(canvas, track, opts = {}) {
   } catch (err) {
     console.warn('[render] skills-fx.js failed to initialise', err);
     skillFx = null;
+  }
+  // rival name tags (bots: hero name; online: player name), max 7, fade with distance
+  let nameTags = null;
+  try {
+    nameTags = createNameTags(scene, { getKartObject: (id) => kartMeshes.get(id) || null });
+  } catch (err) {
+    console.warn('[render] name tags unavailable', err);
   }
   // per-kart landing squash after a RESET drop (only when skills-fx does not animate it)
   const kartSquash = new Map();
@@ -644,6 +652,9 @@ export function createRenderer(canvas, track, opts = {}) {
     }
     if (fx?.sync) fx.sync(cur, alpha, p, dt);
     else fx?.update?.(prev, cur, alpha, dt, { camera, playerId, kartMeshes, time });
+    // tags only in the race camera (the menu orbit shows the grid without labels)
+    nameTags?.setVisible(cameraMode === 'chase');
+    nameTags?.sync(cur, camera, playerId, dt);
     drawScene();
   }
 
@@ -672,6 +683,7 @@ export function createRenderer(canvas, track, opts = {}) {
   }
 
   function dispose() {
+    nameTags?.dispose();
     fx?.dispose?.();
     skillFx?.dispose?.();
     for (const m of kartMeshes.values()) {
@@ -712,6 +724,7 @@ export function createRenderer(canvas, track, opts = {}) {
     },
     /** New race: clear effects (skids, particles, item visuals) and snap the camera. */
     reset() {
+      nameTags?.reset();
       fx?.reset?.();
       skillFx?.reset?.();
       kartSquash.clear();

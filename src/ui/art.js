@@ -92,7 +92,8 @@ function eyes(h) {
   }
   const r = h.id === 'mew' || sp === 'shiba-pup' ? 10 : frog ? 9 : 8;
   // fwog: derpy eyes looking two ways
-  const off = h.id === 'fwog' ? [[-3, 2], [3, -2]] : [[1.5, 1], [-1.5, 1]];
+  const sideEye = /side-eye/.test(cueText(h));
+  const off = h.id === 'fwog' ? [[-3, 2], [3, -2]] : sideEye ? [[3.5, 0.5], [3.5, 0.5]] : [[1.5, 1], [-1.5, 1]];
   const one = (cx, [dx, dy]) => `<circle cx="${cx}" cy="${y}" r="${r}" fill="#fff" ${S}/>
     <circle cx="${cx + dx}" cy="${y + dy}" r="${r * 0.5}" fill="${e}"/>
     <circle cx="${cx + dx - r * 0.2}" cy="${y + dy - r * 0.25}" r="${r * 0.18}" fill="#fff"/>`;
@@ -171,15 +172,101 @@ function propFront(h) {
   }
 }
 
+// ------------------------------------------------------------------ signature cues
+// characters.js gives every hero a `cues` list (the round-3 "must-have" details of the 3D
+// model). The portrait reads the same list so garage, HUD and results show the same look:
+// each cue phrase that has a 2D equivalent adds one layer (behind the head, on the face,
+// or in front). Pure keyword matching: a new cue without a drawing is simply skipped.
+const cueText = (h) => (Array.isArray(h.cues) ? h.cues.join(' | ').toLowerCase() : '');
+
+/** Layers drawn behind the head (tails, capes, puffs). */
+function cuesBack(h, m, s2, c) {
+  let o = '';
+  if (/curled tail/.test(c)) o += `<path d="M84 92 C100 90 102 70 90 66 C82 64 80 74 88 76" fill="none" stroke="${INK}" stroke-width="11" stroke-linecap="round"/><path d="M84 92 C100 90 102 70 90 66 C82 64 80 74 88 76" fill="none" stroke="${m}" stroke-width="5" stroke-linecap="round"/>`;
+  if (/cape/.test(c)) o += `<path d="M14 108 C16 88 30 80 50 82 C70 80 84 88 86 108 Z" fill="#c81e3a" ${S}/>`;
+  if (/trailing puffs/.test(c)) o += `<circle cx="9" cy="86" r="6" fill="${s2}" ${S}/><circle cx="4" cy="72" r="4" fill="${s2}" ${S}/><circle cx="93" cy="92" r="5" fill="${s2}" ${S}/>`;
+  if (/swim ring/.test(c)) o += `<ellipse cx="50" cy="98" rx="40" ry="11" fill="#ffd21f" ${S}/><path d="M20 94 L26 104 M44 89 V106 M74 92 L70 104" stroke="#ff4d6d" stroke-width="5"/>`;
+  return o;
+}
+
+/** Layers on the face, under the eyes (masks, patches, cheeks). */
+function cuesFace(h, m, s2, c) {
+  if (FROGS.has(h.species) || h.species === 'coin' || h.species === 'gas-cloud' || h.species === 'penguin') {
+    let o = '';
+    if (/warty|wart/.test(c)) o += `<circle cx="22" cy="62" r="2.6" fill="${shade(m, -0.25)}"/><circle cx="78" cy="58" r="2.2" fill="${shade(m, -0.25)}"/><circle cx="70" cy="76" r="2" fill="${shade(m, -0.25)}"/><circle cx="30" cy="78" r="2" fill="${shade(m, -0.25)}"/>`;
+    if (/swirl cheeks/.test(c)) o += `<path d="M24 64 a5 5 0 1 1 6 5 a2.5 2.5 0 1 1 -2 -4" fill="none" stroke="#ff8fab" stroke-width="3" stroke-linecap="round"/><path d="M70 64 a5 5 0 1 1 6 5 a2.5 2.5 0 1 1 -2 -4" fill="none" stroke="#ff8fab" stroke-width="3" stroke-linecap="round"/>`;
+    if (/blue edge ring/.test(c)) o += `<circle cx="50" cy="54" r="34" fill="none" stroke="${hex(h.colors.accent, '#3a8bff')}" stroke-width="3.5"/>`;
+    if (/embossed face/.test(c)) o += `<circle cx="50" cy="56" r="22" fill="none" stroke="${shade(m, -0.28)}" stroke-width="2.5" stroke-dasharray="3 3"/>`;
+    return o;
+  }
+  let o = '';
+  // shiba mask: cream lower face + brow dots
+  if (/cheek mask|cream face|cream cheek/.test(c)) o += `<path d="M22 60 C24 44 38 46 44 54 L56 54 C62 46 76 44 78 60 C80 82 64 90 50 90 C36 90 20 82 22 60 Z" fill="${s2}"/>`;
+  if (/cheek tufts/.test(c)) o += `<path d="M17 58 L4 64 L14 68 L6 76 L22 74 Z" fill="${m}" ${S}/><path d="M83 58 L96 64 L86 68 L94 76 L78 74 Z" fill="${m}" ${S}/>`;
+  if (/glossy|shiny|wet/.test(c)) o += `<ellipse cx="34" cy="32" rx="9" ry="5" fill="#fff" opacity=".55" transform="rotate(-25 34 32)"/>`;
+  return o;
+}
+
+/** Layers over the eyes (lids, brows). */
+function cuesEyes(h, m, s2, c) {
+  const frog = FROGS.has(h.species);
+  const y = frog ? 36 : 50;
+  const lx = frog ? 31 : 38;
+  const rx = frog ? 69 : 62;
+  const r = h.id === 'mew' || h.species === 'shiba-pup' ? 10 : frog ? 9 : 8;
+  let o = '';
+  if (h.prop !== 'pixel-shades' && /eyelid|half-lidded|half lidded|heavy lid|relaxed eyes|calm/.test(c)) {
+    const lid = (cx) => `<path d="M${cx - r - 1} ${y} A${r + 1} ${r + 1} 0 0 1 ${cx + r + 1} ${y} Z" fill="${frog ? m : shade(m, -0.08)}" ${S}/>`;
+    o += lid(lx) + lid(rx);
+  }
+  if (/brow dots/.test(c)) o += `<ellipse cx="${lx - 2}" cy="${y - 13}" rx="5" ry="3.5" fill="${s2}" ${S} stroke-width="2.5"/><ellipse cx="${rx + 2}" cy="${y - 13}" rx="5" ry="3.5" fill="${s2}" ${S} stroke-width="2.5"/>`;
+  if (/determined brows|angry brows|focused brows/.test(c)) o += `<path d="M${lx - 9} ${y - 14} L${lx + 7} ${y - 9} M${rx + 9} ${y - 14} L${rx - 7} ${y - 9}" stroke="${INK}" stroke-width="5" stroke-linecap="round"/>`;
+  if (/raised brow|side-eye/.test(c) && !/brow dots/.test(c)) o += `<path d="M${lx - 8} ${y - 12} Q${lx} ${y - 17} ${lx + 8} ${y - 12}" stroke="${INK}" stroke-width="3.5" fill="none" stroke-linecap="round"/>`;
+  return o;
+}
+
+/** Layers in front (collars, tags, tongues, teeth, bows, beards, chains). */
+function cuesFront(h, m, s2, c) {
+  const ac = hex(h.colors.accent, '#ff9f1c');
+  const round = !FROGS.has(h.species) && !['coin', 'gas-cloud', 'penguin'].includes(h.species);
+  let o = '';
+  if (/tongue out/.test(c)) o += `<path d="M46 74 C44 88 56 88 54 74 Z" fill="#ff6f91" ${S} stroke-width="3"/><path d="M50 76 V83" stroke="#c81e3a" stroke-width="2"/>`;
+  if (/tongue tip/.test(c)) o += `<ellipse cx="54" cy="72" rx="4" ry="3" fill="#ff6f91" ${S} stroke-width="2.5"/>`;
+  if (/buck teeth/.test(c)) o += `<rect x="45" y="72" width="5" height="8" rx="1.5" fill="#fff" ${S} stroke-width="2.5"/><rect x="50" y="72" width="5" height="8" rx="1.5" fill="#fff" ${S} stroke-width="2.5"/>`;
+  if (/deadpan|smirk/.test(c) && h.prop === 'pixel-shades') o += `<path d="M40 74 H58 Q62 74 63 71" stroke="${INK}" stroke-width="3.5" fill="none" stroke-linecap="round"/>`;
+  if (/pink ears and nose|pink nose/.test(c)) o += `<path d="M45 61 H55 L50 67 Z" fill="#ff8fab" ${S} stroke-width="2.5"/>`;
+  if (/bandage/.test(c)) o += `<g transform="rotate(18 18 46)"><rect x="9" y="40" width="18" height="9" rx="3" fill="#fffaf0" ${S} stroke-width="2.5"/><path d="M14 44.5 H22 M18 41.5 V47.5" stroke="#ff4d6d" stroke-width="2"/></g>`;
+  if (/beard/.test(c)) o += `<path d="M30 78 C32 98 68 98 70 78 C62 86 38 86 30 78 Z" fill="${shade(m, -0.15)}" ${S}/><path d="M44 92 L50 104 L56 92" fill="${shade(m, -0.15)}" ${S} stroke-width="3"/><path d="M46 96 H54 M47 100 H53" stroke="${INK}" stroke-width="2"/>`;
+  if (/ear tufts/.test(c)) o += `<path d="M22 14 L20 4 L26 10 M78 14 L80 4 L74 10" stroke="${shade(m, -0.3)}" stroke-width="4" stroke-linecap="round" fill="none"/>`;
+  if (/sweatband/.test(c)) o += `<path d="M14 46 Q50 30 86 46 L85 53 Q50 38 15 53 Z" fill="${ac}" ${S}/>`;
+  if (/bow tie/.test(c)) o += `<path d="M50 92 L36 85 L36 99 Z M50 92 L64 85 L64 99 Z" fill="${ac}" ${S}/><circle cx="50" cy="92" r="4" fill="${shade(ac, -0.2)}" ${S} stroke-width="2.5"/>`;
+  if (/blue bow/.test(c)) o += `<path d="M70 22 L60 15 L60 29 Z M70 22 L80 15 L80 29 Z" fill="${ac}" ${S} stroke-width="3"/><circle cx="70" cy="22" r="3.5" fill="${shade(ac, -0.2)}"/>`;
+  if (/stripe/.test(c) && h.prop === 'scarf') o += `<path d="M28 90 L32 100 M42 93 L44 104 M56 93 L56 104 M70 90 L68 100" stroke="#fffaf0" stroke-width="4"/>`;
+  if (/gold chain/.test(c)) o += `<path d="M26 92 Q50 106 74 92" stroke="#ffd21f" stroke-width="5" fill="none" stroke-dasharray="5 2"/><circle cx="50" cy="100" r="5" fill="#ffd21f" ${S} stroke-width="2.5"/>`;
+  // collars (round-headed animals): band under the chin + tag / bell / heart
+  const collar = /collar/.exec(c);
+  if (collar && round) {
+    const blue = /blue collar/.test(c);
+    const pink = /pink collar/.test(c);
+    const col = blue ? '#38b6ff' : pink ? '#ff6f91' : ac;
+    o += `<path d="M24 86 Q50 100 76 86 L77 93 Q50 107 23 93 Z" fill="${col}" ${S} stroke-width="3"/>`;
+    if (/bell/.test(c)) o += `<circle cx="50" cy="101" r="5.5" fill="#ffd21f" ${S} stroke-width="2.5"/><path d="M47 102 H53" stroke="${INK}" stroke-width="2"/>`;
+    else if (/heart/.test(c)) o += `<path d="M50 106 L44 100 A3.5 3.5 0 0 1 50 96 A3.5 3.5 0 0 1 56 100 Z" fill="#ff4d6d" ${S} stroke-width="2.5"/>`;
+    else if (/coin|tag/.test(c)) o += `<circle cx="50" cy="101" r="6" fill="#ffd21f" ${S} stroke-width="2.5"/><path d="M50 97.5 V104.5" stroke="${INK}" stroke-width="2"/>`;
+  }
+  return o;
+}
+
 /** Portrait of a hero (characters.js Hero record) as an SVG string. */
 export function heroFace(h, cls = 'be-face') {
   if (!h) return '';
   const m = hex(h.colors?.main, '#5cc84a');
   const s2 = hex(h.colors?.second, '#fffaf0');
+  const c = cueText(h);
   const wobble = h.prop === 'ink-patch' ? ' stroke-dasharray="40 3"' : '';
   return svg(
     '0 0 100 108',
-    `<g${wobble}>${propBack(h)}${ears(h, m, s2)}${head(h, m, s2)}${cheeks(h)}${eyes(h)}${mouth(h)}${propFront(h)}</g>`,
+    `<g${wobble}>${cuesBack(h, m, s2, c)}${propBack(h)}${ears(h, m, s2)}${head(h, m, s2)}${cuesFace(h, m, s2, c)}${cheeks(h)}${eyes(h)}${cuesEyes(h, m, s2, c)}${mouth(h)}${propFront(h)}${cuesFront(h, m, s2, c)}</g>`,
     cls
   );
 }

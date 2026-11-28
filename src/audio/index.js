@@ -12,7 +12,7 @@
 // Extras:
 //   setVolume('master'|'sfx'|'engine'|'music', 0..1)  persisted ('be.audio'); getSettings()
 //   setTrack(themeOrTrackId)     'lake' | 'moon' | 'city' (falls back to localStorage 'be.track')
-//   setScene('menu'|'race'|'results'|'pause')  explicit music control; without it the music
+//   setScene('menu'|'race'|'results'|'pause', {restart?})  explicit music control (restart: new race); without it the music
 //                                follows update()/events (race loop at GO, jingle at the finish,
 //                                menu theme after 4 s without update()).
 //   ui(name)                     'click' | 'select' | 'back' | 'toggle' | 'error' | 'coin'
@@ -665,10 +665,11 @@ export function createAudio() {
       raceTheme = th;
       if (ctx) syncMusic();
     },
-    setScene(name) {
+    setScene(name, { restart = false } = {}) {
       if (!['menu', 'race', 'results', 'pause'].includes(name)) return;
       manualScene = true;
-      if (name === 'race' && scene !== 'race' && scene !== 'pause') {
+      // restart: a new race (retry from the pause menu) even if a race scene is running
+      if (name === 'race' && (restart || (scene !== 'race' && scene !== 'pause'))) {
         finished = false;
         raceGo = !!last && last.phase === 'racing';
         raceTheme = theme || themeFromStorage();

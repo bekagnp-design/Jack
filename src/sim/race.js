@@ -41,7 +41,7 @@ import { botInput } from './ai.js';
 import { stepItems, useItem, pickupBoxes } from './items.js';
 import { BOT_PROFILES, DEFAULT_PLAYER_LIVERY } from './liveries.js';
 import { pickBotLineup } from './lineup.js';
-import { SKILL_FULL, SKILL_START, chargeSkills, heroOf, skillOf, stepSkills, useSkill } from './skills.js';
+import { SKILL_FULL, SKILL_START, chargeSkills, grappleRelease, heroOf, skillOf, stepSkills, useSkill } from './skills.js';
 import { canReset, startReset, stepReset, watchKart } from './reset.js';
 
 /** Rocket start (ROUND3.md 2): gas press edge inside [GO - 18, GO + 12] ticks. */
@@ -267,9 +267,11 @@ export function step(state, playerInput) {
     if (k.shieldTicks > 0) k.shieldTicks--;
     if (k.spinTicks > 0) k.spinTicks--;
     if (k.boostTicks > 0) k.boostTicks--;
+    if (k.superTicks > 0 && (--k.superTicks === 0 || k.boostTicks === 0)) k.superTicks = 0;
     if (k.slowTicks > 0) k.slowTicks--;
     if (k.itemCooldown > 0) k.itemCooldown--;
     if (k.skillTicks > 0 && --k.skillTicks === 0) {
+      if (k.tetherTo >= 0 && k.spinTicks === 0 && !(k.resetTicks > 0)) grappleRelease(k);
       k.tetherTo = -1;
       k.ramTicks = 0;
       k.bounceAir = false;

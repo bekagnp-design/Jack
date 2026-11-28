@@ -57,6 +57,8 @@ let track = buildTrack(trackById(loadJSON('be.track')));
 const RENDER_OPTS = { maxDpr: 1.75, playerId: PLAYER_ID };
 let renderer = createRenderer(canvas, track, { quality: 'medium', ...RENDER_OPTS });
 const audio = createAudio();
+const URLP = new URLSearchParams(location.search);
+const TEST_MODE = URLP.get('test') === '1';
 
 let race = null;
 let recorder = null;
@@ -85,6 +87,12 @@ const ui = createUI(uiRoot, {
   onMenu: () => goMenu(),
   onToggleMusic: (on) => audio.setMusic(on),
   onToggleSfx: (on) => audio.setSfx(on),
+  onToggleAutoGas: (on) => {
+    autoGasOn = !!on;
+  },
+  volumes: { engine: audio.getSettings?.().engine ?? 0.35 },
+  onVolume: (name, v) => audio.setVolume?.(name, v),
+  onVolumeCommit: () => audio.ui?.('toggle'),
   onQuality: (level) => {
     if (initDone) userPickedQuality = true; // the very first call is the persisted setting
     applyQuality(level);
@@ -100,6 +108,32 @@ const ui = createUI(uiRoot, {
   },
 });
 ui.setTrack(track);
+
+// ?lang=ka | ?lang=en forces the UI language (QA screenshots, shared links)
+{
+  const l = URLP.get('lang');
+  if (l === 'ka' || l === 'en') ui.setLanguage(l);
+}
+// auto-gas is applied inside ui.getInput() (gas = !brake); main only mirrors the flag for QA
+let autoGasOn = !!ui.getSettings().autoGas;
+
+// UI click sounds: one delegated listener on the UI root (capture, before the screen
+// changes), mapped from the button's action name
+const UI_SOUND_OF = {
+  back: 'back', tracksBack: 'back', menu: 'back', resume: 'back',
+  toggle: 'toggle', lang: 'toggle', langToggle: 'toggle', quality: 'toggle', pause: 'toggle',
+  hero: 'select', heroStep: 'select', body: 'select', color: 'select', coin: 'select', tab: 'select', track: 'select',
+};
+uiRoot.addEventListener(
+  'click',
+  (e) => {
+    const el = e.target?.closest?.('[data-a], .be-back');
+    if (!el || !uiRoot.contains(el)) return;
+    audio.unlock?.();
+    audio.ui?.(UI_SOUND_OF[el.dataset.a] || 'click');
+  },
+  true
+);
 
 // UI settings are the source of truth for the music/sfx toggles (audio persists its own copy)
 {
@@ -159,6 +193,7 @@ function goMenu() {
   makeIdleScene();
   renderer.setCameraMode?.('orbit');
   ui.showMenu();
+  audio.setScene?.('menu');
 }
 
 // Track select: rebuild the track + renderer (on a fresh canvas / WebGL context) only when
@@ -210,6 +245,8 @@ function startRace(livery, trackId) {
   renderer.reset?.();
   renderer.setCameraMode?.('chase');
   ui.showHud();
+  audio.setTrack?.(track.id);
+  audio.setScene?.('race', { restart: true });
 }
 
 function setPaused(on) {
@@ -217,6 +254,7 @@ function setPaused(on) {
   paused = !!on;
   acc = 0;
   last = performance.now();
+  if (race.phase !== 'finished') audio.setScene?.(paused ? 'pause' : 'race');
 }
 
 function finishIfDone() {
@@ -224,6 +262,7 @@ function finishIfDone() {
   resultShown = true;
   const result = race.result;
   lastReplay = {
+    v: recorder.version ?? 2,
     seed: race.seed,
     track: track.id,
     livery: race.karts[PLAYER_ID].livery,
@@ -248,21 +287,61 @@ function finishIfDone() {
   }
   running = false;
   ui.showResults(result);
+  audio.setScene?.('results');
 }
 
 // ------------------------------------------------------------------ loop
 let autopilot = false; // QA only (?test=1): the bot brain drives the player in the real loop
 
-function botPlayerInput(useItems) {
+// The bot brain's analog pedals as the player's boolean input (ROUND3.md 8): the same
+// 8 fields a real thumb produces, so replays / tests see a real v2 input stream.
+function botPlayerInput(useItems = true) {
   const b = botInput(race, race.karts[PLAYER_ID]);
-  return { left: !!b.left, right: !!b.right, useItem: useItems && !!b.useItem, lookBack: !!b.lookBack };
+  return {
+    left: !!b.left,
+    right: !!b.right,
+    gas: (b.throttle ?? (b.gas ? 1 : 0)) > 0.5,
+    brake: (typeof b.brake === 'number' ? b.brake : b.brake ? 1 : 0) > 0.3,
+    useItem: useItems && !!b.useItem,
+    useSkill: useItems && !!b.useSkill,
+    lookBack: !!b.lookBack,
+    reset: !!b.reset,
+  };
 }
+
+/** Normalise any input-like object to the full 8-field shape (missing gas = auto-gas). */
+function fullInput(i = {}) {
+  return {
+    left: !!i.left,
+    right: !!i.right,
+    gas: i.gas === undefined ? !i.brake : !!i.gas,
+    brake: !!i.brake,
+    useItem: !!i.useItem,
+    useSkill: !!i.useSkill,
+    lookBack: !!i.lookBack,
+    reset: !!i.reset,
+  };
+}
+let pendingPress = null; // __game.press(name): one-tick edge on the next real-time tick
 
 // QA autopilot: the bot drives, but a held look-back button / Q / B still applies
 function autopilotInput() {
   const b = botPlayerInput(true);
-  if (ui.getInput().lookBack) b.lookBack = true;
+  const u = ui.getInput();
+  if (u.lookBack) b.lookBack = true;
+  if (u.useItem) b.useItem = true;
+  if (u.useSkill) b.useSkill = true;
+  if (u.reset) b.reset = true;
   return b;
+}
+
+function liveInput() {
+  const i = autopilot ? autopilotInput() : ui.getInput();
+  if (pendingPress) {
+    i[pendingPress] = true;
+    pendingPress = null;
+  }
+  return i;
 }
 
 // one sim tick with the full event fan-out (audio, fx, UI): used by the loop and test hooks
@@ -287,7 +366,7 @@ function frame(now) {
     acc += Math.min(0.25, frameMs / 1000);
     let steps = 0;
     while (acc >= DT && steps < MAX_STEPS_PER_FRAME && race.phase !== 'finished') {
-      simTick(autopilot ? autopilotInput() : ui.getInput());
+      simTick(liveInput());
       acc -= DT;
       steps++;
     }
@@ -324,6 +403,7 @@ try {
 makeIdleScene();
 renderer.setCameraMode?.('orbit');
 ui.showMenu();
+audio.setScene?.('menu');
 requestAnimationFrame(frame);
 
 // debug handle
@@ -351,8 +431,7 @@ window.__BE = {
   autoFinish(maxTicks = 40000) {
     if (!race || !running) return false;
     for (let n = 0; n < maxTicks && race.phase !== 'finished'; n++) {
-      const b = botInput(race, race.karts[PLAYER_ID]);
-      const input = { left: !!b.left, right: !!b.right, useItem: !!b.useItem };
+      const input = botPlayerInput(true);
       recorder.push(input);
       step(race, input);
     }
@@ -363,8 +442,7 @@ window.__BE = {
   fastForward(n = 600) {
     if (!race || !running) return false;
     for (let i = 0; i < n && race.phase !== 'finished'; i++) {
-      const b = botInput(race, race.karts[PLAYER_ID]);
-      const input = { left: !!b.left, right: !!b.right, useItem: false };
+      const input = { ...botPlayerInput(false), lookBack: false };
       recorder.push(input);
       step(race, input);
     }
@@ -382,7 +460,7 @@ window.__BE = {
 };
 
 // QA/test hook, only with ?test=1 in the URL (Playwright end-to-end runs). Not used by gameplay.
-if (new URLSearchParams(location.search).get('test') === '1') {
+if (TEST_MODE) {
   window.__game = {
     /** Compact state for assertions. */
     state() {
@@ -398,6 +476,20 @@ if (new URLSearchParams(location.search).get('test') === '1') {
         laps: race?.laps ?? track.laps ?? null,
         finished: !!resultShown,
         quality,
+        autoGas: autoGasOn,
+        lang: ui.getLanguage?.() ?? null,
+        hero: k?.hero ?? null,
+        skill: k?.skill ?? null,
+        skillCharge01: curSnap?.karts?.[PLAYER_ID]?.skillCharge01 ?? 0,
+        skillReady: !!curSnap?.karts?.[PLAYER_ID]?.skillReady,
+        skillTicks: k?.skillTicks ?? 0,
+        resetTicks: k?.resetTicks ?? 0,
+        resetCooldown: k?.resetCooldown ?? 0,
+        item: k?.item ?? null,
+        speed: k?.speed ?? 0,
+        reverse: !!k?.reverse,
+        place: k?.place ?? null,
+        audioScene: audio.scene ?? null,
         result: race?.result
           ? {
               playerRank: race.result.playerRank,
@@ -426,10 +518,47 @@ if (new URLSearchParams(location.search).get('test') === '1') {
      *  forwarded (fx, HUD, audio). `input` = {left, right, useItem, lookBack}. */
     tick(n = 60, input = null) {
       if (!race || !running) return this.state();
-      for (let i = 0; i < n && race.phase !== 'finished'; i++) simTick(input ? { left: !!input.left, right: !!input.right, useItem: !!input.useItem, lookBack: !!input.lookBack } : botPlayerInput(true));
+      for (let i = 0; i < n && race.phase !== 'finished'; i++) {
+        // edges (useItem / useSkill / reset) only on the first tick of a fixed input
+        const fixed = input ? fullInput(i === 0 ? input : { ...input, useItem: false, useSkill: false, reset: false }) : null;
+        simTick(fixed || botPlayerInput(true));
+      }
       ui.updateHud(curSnap, PLAYER_ID);
       finishIfDone();
       return this.state();
+    },
+    /** One-tick button edge ('item' | 'skill' | 'reset'): runs one sim tick right now. */
+    press(name) {
+      const f = { item: 'useItem', skill: 'useSkill', reset: 'reset' }[name];
+      if (!f || !race || !running) return this.state();
+      const i = autopilot ? botPlayerInput(true) : fullInput(ui.getInput());
+      i[f] = true;
+      simTick(i);
+      ui.updateHud(curSnap, PLAYER_ID);
+      finishIfDone();
+      return this.state();
+    },
+    /** Queue a one-tick edge for the next real-time tick (keeps the loop's own timing). */
+    pressLater(name) {
+      pendingPress = { item: 'useItem', skill: 'useSkill', reset: 'reset' }[name] || null;
+    },
+    /** Fill the player's skill meter (QA screenshots of the skill visuals). */
+    chargeSkill() {
+      const k = race?.karts?.[PLAYER_ID];
+      if (k) k.skillCharge = 1200 * 100;
+      return this.state();
+    },
+    /** Give the player an item (QA: 'rocket' | 'oil' | 'turbo' | 'shield' | 'bomb' | 'ball'). */
+    giveItem(item = 'ball') {
+      const k = race?.karts?.[PLAYER_ID];
+      if (k) {
+        k.item = item;
+        k.itemCooldown = 0;
+      }
+      return this.state();
+    },
+    get lastReplay() {
+      return lastReplay;
     },
   };
 }

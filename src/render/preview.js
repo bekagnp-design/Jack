@@ -1,11 +1,27 @@
 // Garage 3D kart preview: a small, separate three.js view of makeKart(livery) on a turntable.
 // Created when the garage opens and fully disposed (incl. the WebGL context) when it closes,
 // so it costs nothing during the race. Usage (ui handlers.preview):
-//   createKartPreview(hostEl, livery) -> { update(livery), dispose() }
+//   createKartPreview(hostEl, livery) -> { update(livery), dispose(), cues }
+// Round 3 heroes: the hero is the 'full' characters.js model; when a new hero is picked it
+// plays its skill pose (POPCAT O mouth, MOG shades drop ...) and then cycles through a few
+// expressions so the garage shows the same signature cues as the race (CHARACTERS[i].cues,
+// exposed as `cues` for the UI caption). Only the body / paint changing keeps the hero calm.
 
 import * as THREE from 'three';
 import { makeKart } from './kart-model.js';
 import { makeToonMaterial, addOutline } from './toon.js';
+import { characterById } from './characters.js';
+
+// expression showcase after the pick (seconds per step); loops while the garage is open
+const SHOW = [
+  ['skill', 1.3],
+  ['happy', 2.2],
+  ['smug', 1.6],
+  ['happy', 2.4],
+  ['cheer', 1.4],
+  ['happy', 2.4],
+  ['focused', 1.4],
+];
 
 export function createKartPreview(host, livery) {
   const canvas = document.createElement('canvas');
@@ -46,6 +62,17 @@ export function createKartPreview(host, livery) {
   frame();
 
   let kart = null;
+  let heroId = null;
+  let showI = 0;
+  let showT = 0;
+  function play(step) {
+    const hero = kart?.userData.hero;
+    if (!hero) return;
+    const [name, dur] = step;
+    hero.cheer?.(name === 'cheer');
+    if (name === 'skill') hero.skillPose?.(dur);
+    else if (name !== 'cheer') hero.setExpression?.(name, name === 'happy' ? 0 : dur);
+  }
   function setKart(l) {
     if (kart) {
       scene.remove(kart);
@@ -53,6 +80,12 @@ export function createKartPreview(host, livery) {
     }
     kart = makeKart(l || {}, { hero: 'full' });
     scene.add(kart);
+    const id = kart.userData.character || l?.character || null;
+    // a new hero introduces itself with its skill pose; paint / body changes stay calm
+    showI = id !== heroId ? 0 : 1;
+    showT = 0;
+    heroId = id;
+    play(SHOW[showI]);
   }
   setKart(livery);
 
@@ -85,6 +118,12 @@ export function createKartPreview(host, livery) {
       // idle hero life: blink, engine bob, a little wheel wiggle
       idle.steer = Math.sin(now / 900) * 0.35;
       kart.userData.update?.(idle, dt);
+      showT += dt;
+      if (showT >= SHOW[showI][1]) {
+        showT = 0;
+        showI = (showI + 1) % SHOW.length;
+        play(SHOW[showI]);
+      }
     }
     renderer.render(scene, camera);
   }
@@ -93,6 +132,10 @@ export function createKartPreview(host, livery) {
   return {
     update(l) {
       setKart(l);
+    },
+    /** Signature cues of the hero on show (characters.js), for captions / QA. */
+    get cues() {
+      return characterById(heroId)?.cues || [];
     },
     dispose() {
       cancelAnimationFrame(raf);

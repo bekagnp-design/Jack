@@ -62,7 +62,8 @@ const FULL100 = SKILL_FULL * 100;
 export const SKILL_SPIN_TICKS = 48; // 0.8 s (half an item hit)
 export const SKILL_HIT_SPEED = 0.6;
 export const SKILL_IMMUNE_TICKS = 120; // no second skill hit for 2 s (no chain stuns)
-export const BURST_TICKS = 108;
+export const BURST_TICKS = 180; // 2.5 s (round 3 balance pass: was 1.8 s at the item turbo's power)
+export const BURST_SUPER = 180; // ... all of it as a skill super-boost (kart.js superForce / superTopSpeed)
 export const SMASH_WINDUP = 8;
 export const SMASH_TICKS = 24;
 export const SMASH_SPIN_RADIUS = 4.5;
@@ -73,9 +74,10 @@ export const GRAPPLE_MIN_GAP = 6;
 export const GRAPPLE_MAX_GAP = 45;
 export const GRAPPLE_MAX_DIST = 50;
 export const GRAPPLE_TICKS = 84;
-export const GRAPPLE_SLOW = 48;
+export const GRAPPLE_SLOW = 72;
 export const GRAPPLE_RELEASE = 3; // m: tether ends when this close
-export const GRAPPLE_MISS_TICKS = 54;
+export const GRAPPLE_MISS_TICKS = 72;
+export const GRAPPLE_RELEASE_BOOST = 90; // ticks of super-boost when the line lets go (slingshot past the target)
 export const GRAPPLE_PULL_TOP = 36; // m/s: the line stops adding speed here (the driver brakes: no pull)
 export const GRAPPLE_PULL_STOP = 8; // m: no extra pull this close (the boost still carries it)
 export const GRAPPLE_PULL = 0.15; // m/s per tick along the nose while reeling in (9 m/s^2; tuned for balance)
@@ -84,7 +86,7 @@ export const TRAP_ARM_TICKS = 20;
 export const TRAP_TTL = 720;
 export const TRAP_OWNER_TICKS = 60;
 export const TRAP_HIT_SPEED = 0.75;
-export const TRAP_BOOST = 30;
+export const TRAP_BOOST = 60;
 export const TRAP_DROP_BACK = 2.4;
 export const RAM_TICKS = 96;
 export const RAM_BOOST = 60;
@@ -260,6 +262,7 @@ export function useSkill(state, kart) {
   switch (sk.archetype) {
     case 'burst':
       kart.boostTicks = Math.max(kart.boostTicks, BURST_TICKS);
+      kart.superTicks = Math.max(kart.superTicks || 0, BURST_SUPER);
       kart.skillTicks = BURST_TICKS;
       boostEv();
       break;
@@ -285,6 +288,7 @@ export function useSkill(state, kart) {
       } else {
         kart.skillTicks = GRAPPLE_MISS_TICKS;
         kart.boostTicks = Math.max(kart.boostTicks, GRAPPLE_MISS_TICKS);
+        kart.superTicks = Math.max(kart.superTicks || 0, GRAPPLE_MISS_TICKS);
       }
       boostEv();
       break;
@@ -447,6 +451,16 @@ function smash(state, kart, sk) {
   }
 }
 
+/**
+ * GRAPPLE line released (reeled in, or its time ran out): a short super-boost slings the
+ * kart past the slowed target. Called by stepSkills and by race.js when skillTicks ends.
+ */
+export function grappleRelease(kart) {
+  kart.tetherTo = -1;
+  kart.boostTicks = Math.max(kart.boostTicks, GRAPPLE_RELEASE_BOOST);
+  kart.superTicks = Math.max(kart.superTicks || 0, GRAPPLE_RELEASE_BOOST);
+}
+
 function endSoon(kart) {
   // race.step's timer pass (right after stepSkills) takes it to 0 and emits skill_end
   if (kart.skillTicks > 1) kart.skillTicks = 1;
@@ -471,10 +485,10 @@ export function stepSkills(state) {
       const t = state.karts[k.tetherTo];
       const d2 = t ? dist2(t, k) : 0;
       if (!t || t.finished || t.resetTicks > 0 || k.spinTicks > 0 || d2 < GRAPPLE_RELEASE * GRAPPLE_RELEASE) {
-        k.tetherTo = -1;
-        // reeled in: the tether boost ends with the line (no ramming the target at full
-        // boost; it keeps its slow)
-        if (k.boostTicks > 0 && d2 < GRAPPLE_RELEASE * GRAPPLE_RELEASE) k.boostTicks = 0;
+        // the line lets go: slingshot (a short super-boost) unless the kart is spinning or the
+        // target vanished (reset / finish)
+        if (t && !t.finished && t.resetTicks === 0 && k.spinTicks === 0) grappleRelease(k);
+        else k.tetherTo = -1;
         endSoon(k);
       } else if (k.onGround && d2 > GRAPPLE_PULL_STOP * GRAPPLE_PULL_STOP && k.brake < 0.1 && k.speed < GRAPPLE_PULL_TOP) {
         // the line reels the kart in along its own nose (pulling straight at the target

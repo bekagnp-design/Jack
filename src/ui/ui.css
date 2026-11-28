@@ -2373,3 +2373,17 @@
   left: min(0px, calc(50% - 28px));
   right: min(0px, calc(50% - 28px));
 }
+
+/* settings: engine volume slider row (next to music / sfx) */
+.be-row-vol .be-vol {
+  flex: 1 1 auto;
+  min-width: 70px;
+  height: 32px;
+}
+.be-vol-val {
+  flex: 0 0 auto;
+  min-width: 46px;
+  text-align: right;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}

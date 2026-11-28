@@ -131,6 +131,7 @@ export function createKart({ id, x, z, y, heading, isPlayer, name, botSkill, liv
     shieldTicks: 0,
     spinTicks: 0,
     boostTicks: 0,
+    superTicks: 0, // skill super-boost (BURST, GRAPPLE release): stronger thrust + higher cap while boosting
     slowTicks: 0,
     isPlayer: !!isPlayer,
     botSkill: botSkill || 0,
@@ -252,6 +253,10 @@ export const KART_PARAMS = {
   boostForce: 1500, // N extra thrust while boostTicks > 0 ("to the moon")
   boostLimiterRpm: 18500, // rev limiter while boosting (~43 m/s)
   boostTopSpeed: 42, // m/s where the rocket thrust fades to zero
+  superForce: 2100, // N thrust of a skill super-boost (BURST / GRAPPLE release; superTicks > 0)
+  superTopSpeed: 46, // m/s top of a skill super-boost
+  superLimiterRpm: 20200, // rev limiter during a skill super-boost (~47 m/s)
+  superGrip: 1.4, // tyre grip factor during a skill super-boost ("turbo tyres": it can corner on it)
   slowPower: 0.65, // drive force factor while slowTicks > 0
   slowDrag: 20, // N per m/s extra drag while slowTicks > 0
   spinTurns: 1, // full turns during a spin-out
@@ -463,6 +468,11 @@ export function stepKart(kart, input, track, dt = DT) {
 
   const sf = SURF[kart.surface] || SURF.road;
   const boosting = kart.boostTicks > 0;
+  const superB = boosting && kart.superTicks > 0;
+  const boostTop = superB ? P.superTopSpeed : P.boostTopSpeed;
+  const boostLim = superB ? P.superLimiterRpm : P.boostLimiterRpm;
+  // the extra grip fades out over the last 30 ticks (no sudden slide when it ends)
+  const superGrip = superB ? 1 + (P.superGrip - 1) * Math.min(1, Math.min(kart.superTicks, kart.boostTicks) / 30) : 1;
   const slowed = kart.slowTicks > 0;
   const inAir = !kart.onGround;
   // a bounce-skill jump keeps half of the steering in the air
@@ -512,7 +522,8 @@ export function stepKart(kart, input, track, dt = DT) {
     // lateral load transfer -> load sensitivity (inner wheels unload, total grip drops)
     let lt = ((ay < 0 ? -ay : ay) * 2 * P.cgHeight) / (P.trackWidth * g);
     if (lt > 1) lt = 1;
-    const loadGrip = 1 - P.loadSens * lt * lt;
+    let loadGrip = 1 - P.loadSens * lt * lt;
+    if (superB) loadGrip *= superGrip;
     const maxF = P.muFront * fzF * gripScale * loadGrip;
     const maxR = P.muRear * fzR * gripScale * loadGrip * (drifting ? P.driftGrip : 1);
 
@@ -541,7 +552,7 @@ export function stepKart(kart, input, track, dt = DT) {
     // drive force (rear), rpm locked to wheel speed, centrifugal clutch at low speed
     rpmWheel = au * P.rpmPerMs;
     let engRpm = rpmWheel > P.clutchRpm ? rpmWheel : P.clutchRpm;
-    const limiter = boosting ? P.boostLimiterRpm : P.limiterRpm;
+    const limiter = boosting ? boostLim : P.limiterRpm;
     let drive = throttle * P.peakForce * torqueCurve(engRpm);
     if (rpmWheel > limiter) drive = 0;
     else if (rpmWheel > limiter - 400) drive *= (limiter - rpmWheel) / 400;
@@ -560,9 +571,9 @@ export function stepKart(kart, input, track, dt = DT) {
     else if (drive < -maxR * P.tractionShare) drive = -maxR * P.tractionShare;
     // rocket thrust fades out approaching the boost top speed
     let thrust = 0;
-    if (boosting && u < P.boostTopSpeed) {
-      thrust = P.boostForce;
-      if (u > P.boostTopSpeed - 4) thrust *= (P.boostTopSpeed - u) / 4;
+    if (boosting && u < boostTop) {
+      thrust = superB ? P.superForce : P.boostForce;
+      if (u > boostTop - 4) thrust *= (boostTop - u) / 4;
       // the brake pedal wins over the rocket too (brake + boost would only spin the kart)
       if (pedalBrake > 0) thrust *= 1 - pedalBrake;
     }
@@ -768,7 +779,7 @@ export function stepKart(kart, input, track, dt = DT) {
   // engine rpm (audio): wheel-locked above clutch speed; flare when rear tyres slide / airborne
   let rpmTarget = rpmWheel > P.clutchRpm ? rpmWheel : IDLE_RPM + (P.clutchRpm - IDLE_RPM) * throttle;
   if (throttle > 0 && (rearUse > 0.98 || inAir)) rpmTarget += 900 * throttle;
-  const lim = boosting ? P.boostLimiterRpm : P.limiterRpm;
+  const lim = boosting ? boostLim : P.limiterRpm;
   if (rpmTarget > lim + 300) rpmTarget = lim + 300;
   kart.rpm = kart.rpm + (rpmTarget - kart.rpm) * 0.3;
 

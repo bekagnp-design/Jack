@@ -45,6 +45,8 @@ export const AI_TUNE = {
   velSteer: 0, // 1 = steer the velocity vector instead of the nose (worse with kart.js)
   throttleRate: 0.05, // max pedal change per tick
   slideThrottle: 0.3, // keep some drive while sliding (stabilises the rear)
+  superGrip: 1.35, // aLat factor while a skill super-boost grips harder (kart.js superGrip 1.4)
+  superDecel: 4, // m/s^2 the bot plans to shed before its super-boost grip ends
   boostBrakeMax: 0.6, // brake cap while a boost pushes (thrust + full rear brake spins the kart)
   rubber: 0.05, // max fraction of target speed a bot BEHIND the player gains (rubber band)
   rubberAhead: 0.09, // max fraction of target speed a bot AHEAD of the player gives up
@@ -266,6 +268,18 @@ export function botInput(state, kart) {
   const aLat = AI_TUNE.aLat + AI_TUNE.aLatSkill * skill;
   const decel = AI_TUNE.decel + AI_TUNE.decelSkill * skill;
   let vt = targetSpeed(track, kart.s, aLat, decel, absV * AI_TUNE.lead);
+  // skill super-boost (BURST / GRAPPLE release) grips harder: the bot trusts it in corners
+  // it reaches while still boosted, but must be back on the normal profile where it ends
+  const superLeft = kart.boostTicks > 0 ? Math.min(kart.superTicks || 0, kart.boostTicks) : 0;
+  if (superLeft > 0) {
+    const vs = targetSpeed(track, kart.s, aLat * AI_TUNE.superGrip, decel, absV * AI_TUNE.lead);
+    const after = targetSpeed(track, kart.s + (absV * superLeft) / 60, aLat, decel, absV * AI_TUNE.lead);
+    // where the super grip ends the kart must be at the normal profile; until then it can
+    // still brake (the pedal cuts the rocket): allow that much more now
+    const covered = (absV * superLeft) / 60;
+    const endAllowed = Math.sqrt(after * after + 2 * AI_TUNE.superDecel * covered);
+    vt = Math.min(vs, Math.max(vt, endAllowed));
+  }
   // sliding or far off the line: back off a bit
   const slip = Math.abs(kart.slip || 0);
   if (slip > 0.12) vt = Math.min(vt, absV * (1 - Math.min(0.15, (slip - 0.12) * 0.6)));

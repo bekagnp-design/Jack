@@ -23,7 +23,7 @@
 //   }
 //   handlers: { onStart(livery, trackId), onRestart(), onMenu(), onToggleMusic(on), onToggleSfx(on),
 //     onQuality?(level), onLanguage?(lang), onPause?(paused), onLiveryChange?(livery),
-//     onToggleAutoGas?(on),
+//     onToggleAutoGas?(on), volumes?: {engine: 0..1}, onVolume?(name, v), onVolumeCommit?(name, v),
 //     onTrackChange?(trackId), track?,
 //     preview?(hostElement, livery) -> {update(livery), dispose()} | void }
 //   livery = garage selection {character, body, color, coin, number} (roster.js
@@ -513,6 +513,21 @@ export function createUI(root, handlers = {}) {
   }
   $('numRange').addEventListener('input', (e) => updateLivery({ number: Number(e.target.value) }));
 
+  // volume sliders (settings): values live in the audio module (handlers.volumes / onVolume)
+  const volumes = { engine: 0.35, ...(handlers.volumes || {}) };
+  function renderVolumes() {
+    const v = Math.round(Math.max(0, Math.min(1, +volumes.engine || 0)) * 100);
+    $('engineVol').value = String(v);
+    setText($('engineVolVal'), `${v}%`);
+  }
+  $('engineVol').addEventListener('input', (e) => {
+    volumes.engine = Number(e.target.value) / 100;
+    setText($('engineVolVal'), `${Math.round(volumes.engine * 100)}%`);
+    handlers.onVolume?.('engine', volumes.engine);
+  });
+  $('engineVol').addEventListener('change', () => handlers.onVolumeCommit?.('engine', volumes.engine));
+  renderVolumes();
+
   // -------------------------------------------------------- settings
   function renderSettings() {
     for (const b of wrap.querySelectorAll('[data-a="toggle"]')) {
@@ -521,6 +536,7 @@ export function createUI(root, handlers = {}) {
       b.querySelector('.be-tog-label').textContent = on ? tr('on') : tr('off');
     }
     for (const b of wrap.querySelectorAll('[data-a="quality"]')) b.classList.toggle('is-on', b.dataset.v === settings.quality);
+    renderVolumes();
   }
 
   // ----------------------------------------------------- leaderboard
@@ -1204,7 +1220,13 @@ export function createUI(root, handlers = {}) {
       previewFn = fn;
       if (screen === 'garage') openPreview();
     },
-    getSettings: () => ({ ...settings, lang }),
+    getSettings: () => ({ ...settings, lang, engineVolume: volumes.engine }),
+    /** Set a slider value from outside (0..1); only 'engine' has a slider today. */
+    setVolume(name, v) {
+      if (name !== 'engine') return;
+      volumes.engine = Math.max(0, Math.min(1, +v || 0));
+      renderVolumes();
+    },
     setLanguage,
     getLanguage: () => lang,
     toast,
@@ -1336,6 +1358,7 @@ const TEMPLATE = /* html */ `
   <div class="be-rows be-scroll">
     <div class="be-row"><span data-t="music"></span><button class="be-tog" data-a="toggle" data-k="music"><i></i><b class="be-tog-label"></b></button></div>
     <div class="be-row"><span data-t="sfx"></span><button class="be-tog" data-a="toggle" data-k="sfx"><i></i><b class="be-tog-label"></b></button></div>
+    <div class="be-row be-row-vol"><span data-t="engine_vol"></span><input class="be-range be-vol" data-r="engineVol" type="range" min="0" max="100" step="5" value="35" aria-label="engine volume" /><b class="be-vol-val" data-r="engineVolVal">35%</b></div>
     <div class="be-row"><span data-t="haptics"></span><button class="be-tog" data-a="toggle" data-k="haptics"><i></i><b class="be-tog-label"></b></button></div>
     <div class="be-row be-row-hint"><span><span data-t="auto_gas"></span><small data-t="auto_gas_hint"></small></span><button class="be-tog" data-a="toggle" data-k="autoGas"><i></i><b class="be-tog-label"></b></button></div>
     <div class="be-row be-row-wide"><span data-t="quality"></span><div class="be-seg">
