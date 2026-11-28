@@ -1,48 +1,76 @@
-// Room transports (see NETCODE.md "Transport"). One interface, two implementations:
+// Room transports (see NETCODE.md "Transport"). One interface, three implementations:
 //
 //   SupabaseTransport  Supabase Realtime: one channel per room, broadcast + presence.
-//                      @supabase/supabase-js is imported dynamically, only when configured.
-//   LocalTransport     BroadcastChannel: tabs / pages of the same browser context (and Node
-//                      tests) play together. Selected with ?net=local. Optional simulated
-//                      latency / jitter / loss for netcode testing.
+//                      @supabase/supabase-js is imported dynamically on the first join.
+//   LocalTransport     BroadcastChannel: tabs of the same browser (and Node tests) play
+//                      together. ?net=local; simulated loss ?netloss=0.2, latency ?netlag=ms.
+//   MemoryTransport    src/net/memory.js: in-process hub with a virtual clock (tests).
 //
-// Interface (both):
+// Interface (all):
 //   join(roomCode, me) -> Promise<void>   me = presence meta {id, ...}; resolves when joined
-//                                         and the current member list has arrived
+//                                         and the current member list has arrived; rejects
+//                                         with a NetError {code, message} (friendly text)
 //   send(type, payload) -> boolean        broadcast to everyone else (never echoed to self);
 //                                         false when not joined or over the rate cap
-//   on(type, fn) -> unsubscribe           fn(payload, fromId, envelope); type 'presence':
-//                                         fn(list) whenever the member list changes
+//   on(type, fn) -> unsubscribe           fn(payload, fromId, envelope). Reserved types:
+//                                         'presence' fn(list) when the member list changes,
+//                                         'status' fn({status, error?}) on connection changes
 //   presence() -> [{id, ...meta}]         current members incl. me, sorted by id
 //   track(patch) -> void                  merge into my presence meta and republish
 //   leave() -> Promise<void>
-//   stats() -> {sent, received, dropped, sentPerSec}
-//   kind: 'supabase' | 'local'
+//   status -> 'idle'|'connecting'|'online'|'reconnecting'|'offline'|'closed'
+//   stats() -> {sent, received, dropped, sentPerSec, peakPerSec} (1 s windows)
+//   kind: 'supabase' | 'local' | 'memory'
 
-import { SUPABASE_KEY, SUPABASE_URL } from './config.js';
+import { SUPABASE_KEY, SUPABASE_URL, netAvailable, netConfigured, netParam } from './config.js';
 import { envelope, readEnvelope } from './protocol.js';
 
-/** Soft cap on sent messages per second (NETCODE.md budget is < 25/s). */
-export const DEFAULT_MAX_PER_SEC = 30;
+export { netAvailable, netConfigured };
 
-/** True when a real backend is configured. */
-export function netConfigured(url = SUPABASE_URL, key = SUPABASE_KEY) {
-  return typeof url === 'string' && url.length > 0 && typeof key === 'string' && key.length > 0;
+/** Hard cap on sent messages per second per client (NETCODE.md budget: < 25/s). */
+export const DEFAULT_MAX_PER_SEC = 25;
+
+/** Errors a join can end with. `message` is short, friendly English the UI may show as is. */
+export class NetError extends Error {
+  /** @param {'unavailable'|'unreachable'|'refused'|'offline'|'bad_code'|'full'|'closed'} code */
+  constructor(code, message, cause) {
+    super(message);
+    this.name = 'NetError';
+    this.code = code;
+    if (cause) this.cause = cause;
+  }
 }
+
+export const NET_ERRORS = Object.freeze({
+  unavailable: 'Online play is not available right now.',
+  unreachable: 'Cannot reach the race server. Check your connection and try again.',
+  refused: 'The race server is busy. Please try again in a minute.',
+  offline: 'Connection lost.',
+  bad_code: 'That room code does not look right.',
+  full: 'This room is full (8 racers).',
+  closed: 'The room was closed.',
+});
+const netError = (code, cause) => new NetError(code, NET_ERRORS[code] || code, cause);
 
 /** Which transport the page asks for: 'local' (?net=local), 'supabase' (configured) or null. */
 export function transportKind(search = typeof location !== 'undefined' ? location.search : '', cfg = {}) {
-  let net = null;
-  try {
-    net = new URLSearchParams(search || '').get('net');
-  } catch {}
+  const net = netParam('net', search);
   if (net === 'local' && typeof BroadcastChannel !== 'undefined') return 'local';
+  if (net === 'off') return null;
   return netConfigured(cfg.url ?? SUPABASE_URL, cfg.key ?? SUPABASE_KEY) ? 'supabase' : null;
 }
 
-/** Online play available on this page? (false => show "online coming soon"). */
-export function netAvailable(search, cfg) {
-  return transportKind(search, cfg) !== null;
+/** Local transport options from the URL: ?netloss=0.2 (0..0.9), ?netlag=120 (ms, jitter = lag/4). */
+export function localOptsFromUrl(search) {
+  const loss = Number(netParam('netloss', search));
+  const lag = Number(netParam('netlag', search));
+  const o = {};
+  if (Number.isFinite(loss) && loss > 0) o.loss = Math.min(0.9, loss);
+  if (Number.isFinite(lag) && lag > 0) {
+    o.latencyMs = Math.min(2000, lag);
+    o.jitterMs = Math.round(o.latencyMs / 4);
+  }
+  return o;
 }
 
 /**
@@ -50,21 +78,23 @@ export function netAvailable(search, cfg) {
  * @param {{search?:string, url?:string, key?:string, local?:Object, supabase?:Object}} [opts]
  */
 export function createTransport(opts = {}) {
-  const kind = transportKind(opts.search, opts);
-  if (kind === 'local') return new LocalTransport(opts.local);
+  const search = opts.search ?? (typeof location !== 'undefined' ? location.search : '');
+  const kind = transportKind(search, opts);
+  if (kind === 'local') return new LocalTransport({ ...localOptsFromUrl(search), ...opts.local });
   if (kind === 'supabase') return new SupabaseTransport({ url: opts.url ?? SUPABASE_URL, key: opts.key ?? SUPABASE_KEY, ...opts.supabase });
   return null;
 }
 
 // ------------------------------------------------------------------ shared base
-class BaseTransport {
+export class BaseTransport {
   constructor({ maxPerSec = DEFAULT_MAX_PER_SEC, now } = {}) {
     this.maxPerSec = maxPerSec;
     this.now = now || (() => Date.now());
     this.handlers = new Map();
     this.me = null;
     this.joined = false;
-    this._stats = { sent: 0, received: 0, dropped: 0 };
+    this.status = 'idle';
+    this._stats = { sent: 0, received: 0, dropped: 0, peakPerSec: 0 };
     this._win = { start: 0, n: 0, last: 0 };
   }
 
@@ -86,6 +116,12 @@ class BaseTransport {
     }
   }
 
+  _setStatus(status, error) {
+    if (this.status === status && !error) return;
+    this.status = status;
+    this._emit('status', error ? { status, error } : { status });
+  }
+
   /** Rate cap (1 s windows). Returns false when the message must be dropped. */
   _admit() {
     const t = this.now();
@@ -99,6 +135,7 @@ class BaseTransport {
       return false;
     }
     this._win.n++;
+    if (this._win.n > this._stats.peakPerSec) this._stats.peakPerSec = this._win.n;
     this._stats.sent++;
     return true;
   }
@@ -106,7 +143,7 @@ class BaseTransport {
   _deliver(raw) {
     const m = readEnvelope(raw);
     if (!m || !this.me || m.f === this.me.id) return;
-    if (m.t === 'presence') return; // reserved name
+    if (m.t === 'presence' || m.t === 'status') return; // reserved names
     this._stats.received++;
     this._emit(m.t, m.d, m.f, m);
   }
@@ -120,13 +157,13 @@ class BaseTransport {
 /**
  * BroadcastChannel transport. Presence is emulated: 'hello' on join (everyone answers with
  * their meta), a heartbeat every heartbeatMs, members expire after timeoutMs of silence,
- * 'bye' on leave.
+ * 'bye' on leave. Loss / latency apply to every incoming message (presence included).
  */
 export class LocalTransport extends BaseTransport {
   /**
    * @param {{channelFactory?:(name:string)=>BroadcastChannel, heartbeatMs?:number,
    *          timeoutMs?:number, latencyMs?:number, jitterMs?:number, loss?:number,
-   *          maxPerSec?:number, now?:()=>number, prefix?:string}} [opts]
+   *          rand?:()=>number, maxPerSec?:number, now?:()=>number, prefix?:string}} [opts]
    */
   constructor(opts = {}) {
     super(opts);
@@ -137,6 +174,7 @@ export class LocalTransport extends BaseTransport {
     this.latencyMs = opts.latencyMs ?? 0;
     this.jitterMs = opts.jitterMs ?? 0;
     this.loss = opts.loss ?? 0;
+    this.rand = opts.rand || Math.random;
     this.prefix = opts.prefix ?? 'be-net-';
     this.members = new Map(); // id -> {meta, seen}
     this.ch = null;
@@ -147,7 +185,13 @@ export class LocalTransport extends BaseTransport {
     if (this.ch) return Promise.reject(new Error('already joined'));
     this.me = { ...me };
     this.room = roomCode;
-    this.ch = this.channelFactory(this.prefix + roomCode);
+    this._setStatus('connecting');
+    try {
+      this.ch = this.channelFactory(this.prefix + roomCode);
+    } catch (e) {
+      this._setStatus('offline');
+      return Promise.reject(netError('unavailable', e));
+    }
     this.ch.onmessage = (ev) => this._later(() => this._onRaw(ev.data));
     this.members.clear();
     this.members.set(this.me.id, { meta: this.me, seen: this.now() });
@@ -158,6 +202,7 @@ export class LocalTransport extends BaseTransport {
     // presence of the others arrives asynchronously; resolve after one round trip
     return new Promise((resolve) => {
       const t = setTimeout(() => {
+        this._setStatus('online');
         this._emitPresence();
         resolve();
       }, Math.max(30, 2 * this.latencyMs + this.jitterMs + 10));
@@ -195,6 +240,7 @@ export class LocalTransport extends BaseTransport {
     await new Promise((r) => setTimeout(r, 5));
     ch.close();
     this.members.clear();
+    this._setStatus('closed');
   }
 
   _post(msg) {
@@ -206,8 +252,8 @@ export class LocalTransport extends BaseTransport {
   }
 
   _later(fn) {
-    if (this.loss > 0 && Math.random() < this.loss) return;
-    const d = this.latencyMs + (this.jitterMs ? Math.random() * this.jitterMs : 0);
+    if (this.loss > 0 && this.rand() < this.loss) return;
+    const d = this.latencyMs + (this.jitterMs ? this.rand() * this.jitterMs : 0);
     if (d <= 0) fn();
     else setTimeout(fn, d).unref?.();
   }
@@ -251,11 +297,18 @@ export class LocalTransport extends BaseTransport {
  * Supabase Realtime transport: channel `be:<ROOM>` with broadcast (self: false, no acks)
  * and presence keyed by player id. All messages use the single broadcast event 'm' with an
  * envelope payload {t, f, d}, routed by `t` here.
+ *
+ * Connection handling: supabase-js reconnects the socket and rejoins channels by itself
+ * (status CHANNEL_ERROR / TIMED_OUT -> 'reconnecting', SUBSCRIBED again -> 'online', and
+ * presence is tracked again). A channel that ends up CLOSED without leave() is rejoined
+ * here with backoff (1, 2, 4, 8, 15 s); after that, or when 'reconnecting' lasts longer
+ * than giveUpMs, status becomes 'offline' (the race keeps running locally; puppets hold).
  */
 export class SupabaseTransport extends BaseTransport {
   /**
    * @param {{url:string, key:string, loadClient?:()=>Promise<{createClient:Function}>,
-   *          joinTimeoutMs?:number, maxPerSec?:number, now?:()=>number}} opts
+   *          joinTimeoutMs?:number, presenceWaitMs?:number, giveUpMs?:number,
+   *          backoffMs?:number[], maxPerSec?:number, now?:()=>number}} opts
    */
   constructor(opts) {
     super(opts);
@@ -265,39 +318,80 @@ export class SupabaseTransport extends BaseTransport {
     this.loadClient = opts.loadClient || (() => import('@supabase/supabase-js'));
     this.joinTimeoutMs = opts.joinTimeoutMs ?? 10000;
     this.presenceWaitMs = opts.presenceWaitMs ?? 1500;
+    this.giveUpMs = opts.giveUpMs ?? 30000;
+    this.backoffMs = opts.backoffMs ?? [1000, 2000, 4000, 8000, 15000];
     this.client = null;
     this.ch = null;
+    this.room = null;
     this._list = [];
+    this._leaving = false;
+    this._retry = 0;
+    this._timers = new Set();
   }
 
   async join(roomCode, me) {
     if (this.ch) throw new Error('already joined');
-    if (!netConfigured(this.url, this.key)) throw new Error('online play is not configured');
+    if (!netConfigured(this.url, this.key)) throw netError('unavailable');
     this.me = { ...me };
-    const { createClient } = await this.loadClient();
+    this.room = roomCode;
+    this._leaving = false;
+    this._setStatus('connecting');
     if (!this.client) {
+      let createClient;
+      try {
+        ({ createClient } = await this.loadClient());
+      } catch (e) {
+        this._setStatus('offline', 'unavailable');
+        throw netError('unavailable', e);
+      }
       this.client = createClient(this.url, this.key, {
         auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
         realtime: { params: { eventsPerSecond: this.maxPerSec } },
       });
     }
-    const ch = this.client.channel(`be:${roomCode}`, {
+    try {
+      await this._subscribe();
+    } catch (e) {
+      await this._teardown();
+      this._setStatus('offline', e.code);
+      throw e;
+    }
+    // resolve once the member list is known (rooms settle the join order on it)
+    if (Object.keys(this.ch.presenceState() || {}).length < 2) {
+      await new Promise((resolve) => {
+        const t = this._timeout(resolve, this.presenceWaitMs);
+        const off = this.on('presence', () => {
+          this._clear(t);
+          off();
+          resolve();
+        });
+      });
+    }
+    this._syncPresence();
+  }
+
+  /** Create the channel and wait for SUBSCRIBED (first join and manual rejoins). */
+  _subscribe() {
+    const ch = this.client.channel(`be:${this.room}`, {
       config: { broadcast: { self: false, ack: false }, presence: { key: this.me.id } },
     });
     this.ch = ch;
     ch.on('broadcast', { event: 'm' }, (msg) => this._deliver(msg && msg.payload));
     ch.on('presence', { event: 'sync' }, () => this._syncPresence());
-    await new Promise((resolve, reject) => {
+    return new Promise((resolve, reject) => {
       let done = false;
-      const timer = setTimeout(() => {
-        if (!done) {
-          done = true;
-          reject(new Error('join timed out'));
-        }
+      const timer = this._timeout(() => {
+        if (done) return;
+        done = true;
+        reject(netError('unreachable'));
       }, this.joinTimeoutMs);
       ch.subscribe(async (status, err) => {
+        if (this.ch !== ch) return; // an old channel after a rejoin
         if (status === 'SUBSCRIBED') {
           this.joined = true;
+          this._retry = 0;
+          this._clear(this._giveUp);
+          this._setStatus('online');
           // (re)track on every (re)subscribe: after a mobile network drop the channel
           // rejoins by itself and our presence must be published again
           try {
@@ -307,40 +401,73 @@ export class SupabaseTransport extends BaseTransport {
           }
           if (!done) {
             done = true;
-            clearTimeout(timer);
+            this._clear(timer);
             resolve();
           }
-        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-          this.joined = status !== 'CLOSED' && this.joined; // supabase-js retries errors itself
+          return;
+        }
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
           if (!done) {
             done = true;
-            clearTimeout(timer);
-            reject(err || new Error(`channel ${status}`));
+            this._clear(timer);
+            const text = String((err && err.message) || err || '');
+            reject(netError(/too_many|limit|tenant/i.test(text) ? 'refused' : 'unreachable', err));
+            return;
           }
+          // supabase-js retries by itself; give up after giveUpMs
+          this._setStatus('reconnecting');
+          if (!this._giveUp) {
+            this._giveUp = this._timeout(() => {
+              this._giveUp = null;
+              if (this.status === 'reconnecting') this._setStatus('offline', 'offline');
+            }, this.giveUpMs);
+          }
+          return;
+        }
+        if (status === 'CLOSED') {
+          this.joined = false;
+          if (!done) {
+            done = true;
+            this._clear(timer);
+            reject(netError('unreachable'));
+            return;
+          }
+          if (!this._leaving) this._scheduleRejoin();
         }
       });
-    }).catch(async (e) => {
-      await this._teardown();
-      throw e;
     });
-    // resolve once the member list is known (rooms settle the join order on it)
-    if (Object.keys(ch.presenceState() || {}).length < 2) {
-      await new Promise((resolve) => {
-        const t = setTimeout(resolve, this.presenceWaitMs);
-        const off = this.on('presence', () => {
-          clearTimeout(t);
-          off();
-          resolve();
-        });
-      });
+  }
+
+  _scheduleRejoin() {
+    if (this._retry >= this.backoffMs.length) {
+      this._setStatus('offline', 'offline');
+      return;
     }
-    this._syncPresence();
+    this._setStatus('reconnecting');
+    const wait = this.backoffMs[this._retry++];
+    this._timeout(async () => {
+      if (this._leaving) return;
+      const old = this.ch;
+      this.ch = null;
+      try {
+        if (old) await this.client.removeChannel(old);
+      } catch {}
+      try {
+        await this._subscribe();
+      } catch {
+        if (!this._leaving) this._scheduleRejoin();
+      }
+    }, wait);
   }
 
   send(type, payload) {
     if (!this.joined || !this.ch || !this._admit()) return false;
-    const p = this.ch.send({ type: 'broadcast', event: 'm', payload: envelope(type, this.me.id, payload) });
-    p?.catch?.(() => {});
+    try {
+      const p = this.ch.send({ type: 'broadcast', event: 'm', payload: envelope(type, this.me.id, payload) });
+      p?.catch?.(() => {});
+    } catch {
+      return false;
+    }
     return true;
   }
 
@@ -351,15 +478,24 @@ export class SupabaseTransport extends BaseTransport {
   track(patch) {
     if (!this.me) return;
     Object.assign(this.me, patch);
-    if (this.joined && this.ch) this.ch.track(this.me)?.catch?.(() => {});
+    if (this.joined && this.ch) {
+      try {
+        this.ch.track(this.me)?.catch?.(() => {});
+      } catch {}
+    }
   }
 
   async leave() {
+    this._leaving = true;
+    for (const t of this._timers) clearTimeout(t);
+    this._timers.clear();
+    this._giveUp = null;
     if (!this.ch) return;
     try {
       await this.ch.untrack();
     } catch {}
     await this._teardown();
+    this._setStatus('closed');
   }
 
   async _teardown() {
@@ -372,6 +508,22 @@ export class SupabaseTransport extends BaseTransport {
         await this.client.removeChannel(ch);
       } catch {}
     }
+  }
+
+  _timeout(fn, ms) {
+    const t = setTimeout(() => {
+      this._timers.delete(t);
+      fn();
+    }, ms);
+    this._timers.add(t);
+    return t;
+  }
+
+  _clear(t) {
+    if (!t) return;
+    clearTimeout(t);
+    this._timers.delete(t);
+    if (t === this._giveUp) this._giveUp = null;
   }
 
   _syncPresence() {

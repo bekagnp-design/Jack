@@ -11,12 +11,29 @@
 // Received ticks are 16-bit on the wire: unwrapTick() maps them near the local tick.
 
 import { lerpAngle, wrapAngle } from '../sim/math.js';
+import { PF2 } from '../sim/puppet.js';
 
-export const DELAY_TICKS = 6; // render remote karts ~100 ms in the past
+export const DELAY_TICKS = 7; // render remote karts ~100 ms in the past (15 Hz senders)
 export const MAX_EXTRAP_TICKS = 15; // then hold (250 ms of extrapolation at most)
 export const SNAP_DIST = 6; // m: larger corrections jump instead of blending
 export const BLEND = 0.25; // per tick share of a small correction
 export const BUFFER_SIZE = 12;
+/** Two samples further apart than this (m, plus 60 m/s of travel) are a teleport (reset). */
+export const TELEPORT_DIST = 8;
+
+/** Interpolation delay for a sender interval (ticks between its states): 1.5 intervals + 1. */
+export function delayFor(intervalTicks) {
+  return Math.ceil(intervalTicks * 1.5) + 1;
+}
+
+/** Did the kart jump between these two samples (reset teleport) instead of driving? */
+export function isTeleport(a, b) {
+  if ((b.s.flags2 & PF2.RESET) && !(a.s.flags2 & PF2.RESET)) return true;
+  const dx = b.s.x - a.s.x;
+  const dz = b.s.z - a.s.z;
+  const lim = TELEPORT_DIST + (60 * Math.abs(b.tick - a.tick)) / 60;
+  return dx * dx + dz * dz > lim * lim;
+}
 
 /** Restore a 16-bit wire tick to the full tick closest to `ref`. */
 export function unwrapTick(t16, ref) {
@@ -59,6 +76,8 @@ export function createPuppetBuffer(opts = {}) {
       const b = buf[i];
       if (t >= a.tick && t <= b.tick) {
         const u = b.tick === a.tick ? 1 : (t - a.tick) / (b.tick - a.tick);
+        // never smear a reset teleport across the map: hold, then jump
+        if (isTeleport(a, b)) return { ...(u < 1 ? a.s : b.s) };
         return mix(a.s, b.s, u);
       }
     }
@@ -66,6 +85,7 @@ export function createPuppetBuffer(opts = {}) {
     const n = buf[buf.length - 1];
     const dt = Math.min(t - n.tick, maxExtrap) / 60;
     const out = { ...n.s };
+    if (n.s.flags2 & PF2.RESET) return out; // under the parachute: falls straight down
     out.x = n.s.x + Math.cos(n.s.heading) * n.s.speed * dt;
     out.z = n.s.z + Math.sin(n.s.heading) * n.s.speed * dt;
     out.progress = n.s.progress + n.s.speed * dt;
@@ -99,6 +119,7 @@ export function createPuppetBuffer(opts = {}) {
   }
 
   return {
+    delay,
     push,
     sample,
     target,
@@ -132,5 +153,6 @@ function mix(a, b, u) {
     lap: u < 1 ? a.lap : b.lap,
     item: u < 1 ? a.item : b.item,
     flags: u < 1 ? a.flags : b.flags,
+    flags2: u < 1 ? a.flags2 : b.flags2,
   };
 }

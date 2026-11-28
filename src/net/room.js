@@ -4,9 +4,11 @@
 //   const room = createRoom({ transport, profile: {name, hero, body, color, number} });
 //   const code = await room.create();      // or await room.join('K7QX2M')
 //   room.on('change', (s) => ...)          // lobby state changed (see state())
-//   room.on('start', (go) => ...)          // race starts: {startAtLocal, seed, track, laps,
-//                                          //   grid: {peerId: slot}, mySlot, hostId}
-//   room.on('full' | 'host' | 'lobby' | 'kicked', ...)
+//   room.on('start', (go) => ...)          // race starts: {startAtLocal, seed, track, laps, hz,
+//                                          //   grid: {peerId: slot}, mySlot, hostId, players}
+//   room.on('full' | 'host' | 'lobby' | 'waiting' | 'clock', ...)
+//                                          // 'waiting': a race is running that I am not in
+//                                          // (joined late): spectate the lobby until it ends
 //   room.setReady(true); room.setProfile({...}); room.setConfig({track, laps}) (host)
 //   room.start() (host); room.backToLobby() (host); room.hostNow(); await room.leave()
 //
@@ -159,6 +161,7 @@ export function createRoom(opts) {
   let pingTimers = [];
   let lastGo = null;
   let joined = false; // transport.join resolved (it waits for the first member list)
+  let waiting = false; // joined while the host races: wait for the next race
 
   const emit = (type, ...a) => {
     for (const fn of handlers.get(type) || []) {
@@ -193,6 +196,8 @@ export function createRoom(opts) {
       // what the host says: 'racing' while a race runs (late joiners wait for the next one)
       hostPhase: (players.find((p) => p.id === hostId) || {}).phase || 'lobby',
       allReady: players.length > 0 && players.every((p) => p.ready || p.id === hostId),
+      // joined while a race runs: not in it, the lobby says "race in progress, you are next"
+      waiting: waiting || (phase === 'lobby' && hostId !== id && ((players.find((p) => p.id === hostId) || {}).phase === 'racing')),
       clock: { ...clock },
     };
   }
@@ -248,7 +253,8 @@ export function createRoom(opts) {
   }
 
   function sendPing() {
-    if (!hostId || hostId === id || phase === 'left') return;
+    // no clock pings during a race (message budget); the race clock is fixed at GO
+    if (!hostId || hostId === id || phase === 'left' || phase === 'racing') return;
     transport.send(MSG.PING, { to: hostId, t0: now() });
   }
 
@@ -270,7 +276,14 @@ export function createRoom(opts) {
   function onGo(d, from) {
     if (from !== hostId || !d || typeof d.at !== 'number' || !d.grid || typeof d.grid !== 'object') return;
     const mySlot = d.grid[id];
-    if (!Number.isInteger(mySlot)) return; // joined after the start: wait for the next race
+    if (!Number.isInteger(mySlot)) {
+      // joined after the start: politely wait for the next race
+      waiting = true;
+      emit('waiting', state());
+      emit('change', state());
+      return;
+    }
+    waiting = false;
     phase = 'racing';
     me.ready = false;
     transport.track({ ready: false });
@@ -281,8 +294,10 @@ export function createRoom(opts) {
       track: typeof d.track === 'string' ? d.track : cfg.track,
       laps: d.laps | 0 || cfg.laps,
       grid: { ...d.grid },
+      hz: d.hz | 0 || 0,
       mySlot,
       hostId,
+      players: state().players,
     };
     emit('start', { ...lastGo });
     emit('change', state());
@@ -291,6 +306,7 @@ export function createRoom(opts) {
   function onLobby(_d, from) {
     if (from !== hostId) return;
     phase = 'lobby';
+    waiting = false;
     emit('lobby', state());
     emit('change', state());
   }
@@ -355,18 +371,23 @@ export function createRoom(opts) {
       emit('change', state());
       return true;
     },
-    /** Host only: broadcast GO. Returns the go info (also emitted as 'start' locally). */
-    start() {
+    /**
+     * Host only: broadcast GO. Returns the go info (also emitted as 'start' locally).
+     * @param {{hz?:number}} [opts]  state send rate for this race (race-net pickRates)
+     */
+    start(opts = {}) {
       if (hostId !== id || phase !== 'lobby') return null;
       const { grid } = assignGrid(players);
       const at = now() + startLeadMs;
       const seed = Math.floor(rand() * 0x100000000) >>> 0;
+      const hz = opts.hz | 0;
       const d = { at, seed, track: cfg.track, laps: cfg.laps, grid };
+      if (hz) d.hz = hz;
       phase = 'racing';
       me.ready = false;
       transport.track({ phase: 'racing', ready: false });
       transport.send(MSG.GO, d);
-      lastGo = { startAtLocal: at, startAtHost: at, seed, track: cfg.track, laps: cfg.laps, grid: { ...grid }, mySlot: grid[id], hostId: id };
+      lastGo = { startAtLocal: at, startAtHost: at, seed, track: cfg.track, laps: cfg.laps, grid: { ...grid }, hz, mySlot: grid[id], hostId: id, players: state().players };
       emit('start', { ...lastGo });
       emit('change', state());
       return { ...lastGo };

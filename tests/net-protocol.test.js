@@ -2,16 +2,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  MSG, MAX_MESSAGE_BYTES, KART_RECORD_BYTES, toB64, fromB64, packKartState, unpackKartState,
-  packBotStates, unpackBotStates, encodeFire, decodeFire, encodeHit, decodeHit, encodeBoom,
-  decodeBoom, encodePick, decodePick, encodeFinish, decodeFinish, encodeResults, decodeResults,
-  messageBytes, readEnvelope,
+  MSG, MAX_MESSAGE_BYTES, KART_RECORD_BYTES, EV, HIT_KIND, toB64, fromB64, packKartState, unpackKartState,
+  packBotStates, unpackBotStates, encodeEvent, decodeEvent, encodeStateMsg, decodeStateMsg, decodeEventList,
+  encodeResults, decodeResults, messageBytes, readEnvelope,
 } from '../src/net/protocol.js';
-import { netAvailable, transportKind, createTransport, SupabaseTransport, parsePresenceState } from '../src/net/transport.js';
-import { PF } from '../src/sim/puppet.js';
+import {
+  netAvailable, transportKind, createTransport, SupabaseTransport, parsePresenceState, NetError, localOptsFromUrl,
+} from '../src/net/transport.js';
+import { SUPABASE_URL, SUPABASE_KEY } from '../src/net/config.js';
+import { PF, PF2 } from '../src/sim/puppet.js';
 
 const ID = 'abc123'; // peer ids are 6 characters
-const S = { x: -311.4, z: 457.9, y: 9.53, heading: -3.1, speed: 31.27, steer: -0.5, slip: 0.21, lap: 3, progress: 2950.3, item: 'bomb', flags: PF.SPIN | PF.SHIELD };
+const S = {
+  x: -311.4, z: 457.9, y: 9.53, heading: -3.1, speed: 31.27, steer: -0.5, slip: 0.21, lap: 3, progress: 2950.3,
+  item: 'ball', flags: PF.SPIN | PF.SHIELD | PF.GAS, flags2: PF2.RESET | PF2.DRIFT_R | PF2.RAM,
+};
 
 test('base64url round-trips every length', () => {
   for (let n = 0; n < 40; n++) {
@@ -38,19 +43,21 @@ test('kart state packs into 19 bytes / 26 chars and round-trips within quantizat
   assert.ok(Math.abs(r.speed - S.speed) <= 0.005 + 1e-9);
   assert.ok(Math.abs(r.steer - S.steer) < 0.01);
   assert.ok(Math.abs(r.slip - S.slip) < 0.006);
-  assert.ok(Math.abs(r.progress - S.progress) <= 1 / 32);
+  assert.ok(Math.abs(r.progress - S.progress) <= 1 / 8 + 1e-9);
   assert.equal(r.lap, 3);
-  assert.equal(r.item, 'bomb');
+  assert.equal(r.item, 'ball');
   assert.equal(r.flags, S.flags);
+  assert.equal(r.flags2, S.flags2);
   // grid: negative progress, lap 0, no item; ticks wrap at 16 bits
-  const g = unpackKartState(packKartState(70000, { ...S, progress: -12.5, lap: 0, item: null, heading: 1, flags: 0 }));
+  const g = unpackKartState(packKartState(70000, { ...S, progress: -12.5, lap: 0, item: null, heading: 1, flags: 0, flags2: 0 }));
   assert.equal(g.tick, 70000 & 0xffff);
   assert.equal(g.progress, -12.5);
   assert.equal(g.lap, 0);
   assert.equal(g.item, null);
+  assert.equal(g.flags2, 0);
   // out-of-range values clamp instead of wrapping
-  const c = unpackKartState(packKartState(1, { ...S, x: 5000, z: -5000 }));
-  assert.ok(c.x > 1000 && c.z < -1000);
+  const c = unpackKartState(packKartState(1, { ...S, x: 5000, z: -5000, progress: 1e6 }));
+  assert.ok(c.x > 1000 && c.z < -1000 && c.progress > 16000);
   // garbage is rejected
   assert.equal(unpackKartState('xx'), null);
   assert.equal(unpackKartState(42), null);
@@ -69,40 +76,64 @@ test('bot batch: 7 bots in one message under the size budget', () => {
   assert.deepEqual(unpackBotStates(packBotStates(5, [])).bots, []);
 });
 
-test('event codecs round-trip and every message stays under 200 bytes', () => {
-  const fire = { slot: 7, type: 'rocket', target: 3, x: -311.25, z: 457.875, heading: -2.5, speed: 57.3, dir: -1, seq: 41, tick: 21000 };
-  const f = decodeFire(encodeFire(fire));
-  assert.deepEqual({ ...f, heading: Math.round(f.heading * 1000) / 1000 }, fire);
-  assert.equal(decodeFire([1, 99, 0, 0, 0, 0, 0, 1, 0, 0]), null);
-  assert.equal(decodeFire('nope'), null);
+const EVENTS = [
+  { kind: 'fire', seq: 41, age: 3, slot: 7, type: 'rocket', net: 12, x: -311.25, z: 457.875, y: 9.5, heading: -2.5, speed: 57.3, dir: -1, target: 3 },
+  { kind: 'fire', seq: 42, age: 0, slot: 2, type: 'ball', net: 50013, x: 1.5, z: 2.25, y: -1.2, heading: 0.75, speed: 41.2, dir: 1, target: -1 },
+  { kind: 'fire', seq: 43, age: 0, slot: 2, type: 'trap', net: 50014, x: 1.5, z: 2.25, y: 0, heading: 0.75, speed: 0, dir: 1, target: -1 },
+  { kind: 'use', seq: 44, age: 1, slot: 0, type: 'turbo' },
+  { kind: 'pick', seq: 45, age: 2, slot: 4, box: 11 },
+  { kind: 'hit', seq: 46, age: 0, victim: 2, by: 7, cause: 'ball', hitKind: HIT_KIND.HIT, net: { o: 7, s: 12 } },
+  { kind: 'hit', seq: 47, age: 0, victim: 1, by: -1, cause: 'skill', hitKind: HIT_KIND.SLOWED, net: null },
+  { kind: 'boom', seq: 48, age: 5, net: { o: 0, s: 3 }, x: 10.5, z: -20.25 },
+  { kind: 'skill', seq: 49, age: 0, slot: 5, target: 4 },
+  { kind: 'finish', seq: 50, age: 0, slot: 5, finishTick: 8123, bestLapTicks: 2501 },
+];
 
-  const hit = { victim: 2, by: 7, cause: 'bomb', blocked: true, net: { o: 7, s: 41 }, tick: 21010 };
-  assert.deepEqual(decodeHit(encodeHit(hit)), hit);
-  assert.deepEqual(decodeHit(encodeHit({ victim: 1, by: -1, cause: 'oil', tick: 5 })), { victim: 1, by: -1, cause: 'oil', blocked: false, net: null, tick: 5 });
+test('event tuples round-trip; malformed tuples are rejected', () => {
+  for (const e of EVENTS) {
+    const d = decodeEvent(encodeEvent(e));
+    assert.ok(d, e.kind);
+    assert.deepEqual({ ...d, ...(d.heading !== undefined ? { heading: Math.round(d.heading * 1000) / 1000 } : {}) }, e);
+  }
+  assert.equal(encodeEvent(EVENTS[0])[0], EV.FIRE);
+  assert.equal(decodeEvent([EV.FIRE, 1, 0, 9, 1, 0, 0, 0, 0, 0, 1, -1, 0]), null, 'slot 9');
+  assert.equal(decodeEvent([EV.FIRE, 1, 0, 1, 3, 0, 0, 0, 0, 0, 1, -1, 0]), null, 'turbo is not a world item');
+  assert.equal(decodeEvent([EV.PICK, 1, 0, 1]), null, 'short');
+  assert.equal(decodeEvent([EV.HIT, 1, 0, 1, 2, 99, 0, -1, -1]), null, 'bad cause');
+  assert.equal(decodeEvent([99, 1, 0]), null);
+  assert.equal(decodeEvent([EV.PICK, 1, 0, 1, 1.5]), null, 'floats');
+  assert.equal(decodeEvent('nope'), null);
+  assert.deepEqual(decodeEventList([encodeEvent(EVENTS[4]), [1, 2], 'x']).map((e) => e.kind), ['pick']);
+});
 
-  const boom = { net: { o: 0, s: 3 }, x: 10.5, z: -20.25, tick: 100 };
-  assert.deepEqual(decodeBoom(encodeBoom(boom)), boom);
-  assert.deepEqual(decodePick(encodePick({ slot: 4, box: 11, tick: 900 })), { slot: 4, box: 11, tick: 900 });
-  assert.deepEqual(decodeFinish(encodeFinish({ slot: 5, finishTick: 8123, bestLapTicks: 2501 })), { slot: 5, finishTick: 8123, bestLapTicks: 2501 });
-  const rows = [0, 1, 2, 3, 4, 5, 6, 7].map((slot) => ({ slot, finishTick: slot === 7 ? -1 : 20000 + slot, bestLapTicks: 6000 + slot }));
-  assert.deepEqual(decodeResults(encodeResults(rows)), rows);
-  assert.equal(decodeResults([[1, 2]]), null);
+test('state message: state + piggybacked events, every message under 200 bytes', () => {
+  const st = packKartState(21600, S);
+  const d = encodeStateMsg(st, [encodeEvent(EVENTS[0]), encodeEvent(EVENTS[5]), encodeEvent(EVENTS[9])]);
+  const m = decodeStateMsg(d);
+  assert.equal(m.state.tick, 21600);
+  assert.deepEqual(m.events.map((e) => e.kind), ['fire', 'hit', 'finish']);
+  assert.equal(decodeStateMsg([42]), null);
+  assert.equal(decodeStateMsg('x'), null);
 
-  const go = { at: 1764340000000 + 2500, seed: 4294967295, track: 'moon', laps: 3, grid: Object.fromEntries(['a1b2c3', 'd4e5f6', 'g7h8i9', 'j0k1l2', 'm3n4o5', 'p6q7r8', 's9t0u1', 'v2w3x4'].map((id, i) => [id, i])) };
+  const rows = [0, 1, 2, 3, 4, 5, 6, 7].map((slot) => ({ slot, finishTick: 20000 + slot * 77, bestLapTicks: 6000 + slot, estimated: slot === 7 }));
+  const r = decodeResults(encodeResults(rows, 21599));
+  assert.equal(r.endTick, 21599);
+  assert.deepEqual(r.rows, rows);
+  assert.equal(decodeResults([[1, 2], 3]), null);
+  assert.equal(decodeResults([[1, 2, 3, 0], [1, 5, 6, 0], 9]), null, 'duplicate slot');
+
+  const go = { at: 1764340000000 + 2500, seed: 4294967295, track: 'moon', laps: 3, hz: 15, grid: Object.fromEntries(['a1b2c3', 'd4e5f6', 'g7h8i9', 'j0k1l2', 'm3n4o5', 'p6q7r8', 's9t0u1', 'v2w3x4'].map((id, i) => [id, i])) };
   const sizes = {
-    st: messageBytes(MSG.STATE, ID, packKartState(21600, S)),
-    fi: messageBytes(MSG.FIRE, ID, encodeFire(fire)),
-    hi: messageBytes(MSG.HIT, ID, encodeHit(hit)),
-    bm: messageBytes(MSG.BOOM, ID, encodeBoom(boom)),
-    pk: messageBytes(MSG.PICK, ID, encodePick({ slot: 4, box: 11, tick: 21600 })),
-    fn: messageBytes(MSG.FINISH, ID, encodeFinish({ slot: 5, finishTick: 21600, bestLapTicks: 7000 })),
-    rs: messageBytes(MSG.RESULTS, ID, encodeResults(rows)),
+    st: messageBytes(MSG.STATE, ID, [st]),
+    stWithEvents: messageBytes(MSG.STATE, ID, d),
+    ev: messageBytes(MSG.EVENTS, ID, [21600, ...EVENTS.slice(0, 4).map(encodeEvent)]),
+    rs: messageBytes(MSG.RESULTS, ID, encodeResults(rows, 21599)),
     pi: messageBytes(MSG.PING, ID, { to: 'd4e5f6', t0: 1764340000000 }),
     po: messageBytes(MSG.PONG, ID, { to: 'd4e5f6', t0: 1764340000000, th: 1764340000123 }),
     go: messageBytes(MSG.GO, ID, go),
   };
   for (const [k, n] of Object.entries(sizes)) assert.ok(n < MAX_MESSAGE_BYTES, `${k}: ${n} B`);
-  assert.ok(sizes.st <= 60, `state ${sizes.st} B`);
+  assert.ok(sizes.st <= 64, `bare state ${sizes.st} B`);
 });
 
 test('envelopes from the network are validated', () => {
@@ -112,19 +143,27 @@ test('envelopes from the network are validated', () => {
   assert.ok(readEnvelope({ t: 'st', f: ID, d: 'AAAA' }));
 });
 
-test('transport selection: empty config -> online unavailable; ?net=local -> LocalTransport', () => {
+test('transport selection: Supabase configured; ?net=local -> LocalTransport with loss / lag', () => {
+  assert.match(SUPABASE_URL, /^https:\/\/zdtphgtnzpvwdcizzctt\.supabase\.co$/);
+  assert.match(SUPABASE_KEY, /^sb_publishable_/);
+  assert.equal(netAvailable(''), true);
   assert.equal(netAvailable('', { url: '', key: '' }), false);
+  assert.equal(netAvailable('?net=off'), false);
   assert.equal(transportKind('?room=ABCDEF', { url: '', key: '' }), null);
   assert.equal(createTransport({ search: '', url: '', key: '' }), null);
   assert.equal(transportKind('?net=local', { url: '', key: '' }), 'local');
-  assert.equal(transportKind('', { url: 'https://x.supabase.co', key: 'sb_publishable_x' }), 'supabase');
-  const t = createTransport({ search: '?net=local' });
+  assert.equal(transportKind(''), 'supabase');
+  assert.equal(createTransport({ search: '' }).kind, 'supabase');
+  const t = createTransport({ search: '?net=local&netloss=0.2&netlag=120' });
   assert.equal(t.kind, 'local');
+  assert.equal(t.loss, 0.2);
+  assert.equal(t.latencyMs, 120);
+  assert.deepEqual(localOptsFromUrl('?netloss=5'), { loss: 0.9 });
 });
 
 /** Minimal fake of the supabase-js v2 Realtime channel API used by SupabaseTransport. */
-function fakeSupabase() {
-  const bus = { channels: [] };
+function fakeSupabase(behave = {}) {
+  const bus = { channels: [], subscribes: 0 };
   const createClient = (url, key) => ({
     url,
     key,
@@ -140,7 +179,11 @@ function fakeSupabase() {
           return this;
         },
         subscribe(cb) {
-          setTimeout(() => cb('SUBSCRIBED'), 1);
+          this.cb = cb;
+          const n = bus.subscribes++;
+          const mode = typeof behave.subscribe === 'function' ? behave.subscribe(n) : behave.subscribe || 'ok';
+          if (mode === 'ok') setTimeout(() => cb('SUBSCRIBED'), 1);
+          else if (mode === 'error') setTimeout(() => cb('CHANNEL_ERROR', new Error('too_many_connections')), 1);
           return this;
         },
         async track(meta) {
@@ -220,4 +263,52 @@ test('SupabaseTransport refuses to join without config; rate cap drops excess se
 test('parsePresenceState keeps the newest meta per key', () => {
   const list = parsePresenceState({ k1: [{ id: 'k1', n: 1 }, { id: 'k1', n: 2 }], k2: [{ name: 'no id' }], k3: [] });
   assert.deepEqual(list, [{ id: 'k1', n: 2 }, { id: 'k2', name: 'no id' }]);
+});
+
+test('SupabaseTransport: friendly errors when unreachable / refused / library missing', async () => {
+  const never = fakeSupabase({ subscribe: 'never' });
+  const statuses = [];
+  const t1 = new SupabaseTransport({ url: 'u', key: 'k', loadClient: never.loadClient, joinTimeoutMs: 30 });
+  t1.on('status', (s) => statuses.push(s.status));
+  await assert.rejects(t1.join('ABCDEF', { id: 'aaaaaa' }), (e) => e instanceof NetError && e.code === 'unreachable' && /reach/.test(e.message));
+  assert.deepEqual(statuses, ['connecting', 'offline']);
+  assert.equal(t1.send('st', 'A'), false);
+
+  const busy = fakeSupabase({ subscribe: 'error' });
+  const t2 = new SupabaseTransport({ url: 'u', key: 'k', loadClient: busy.loadClient });
+  await assert.rejects(t2.join('ABCDEF', { id: 'aaaaaa' }), (e) => e.code === 'refused');
+
+  const t3 = new SupabaseTransport({ url: 'u', key: 'k', loadClient: async () => { throw new Error('chunk load failed'); } });
+  await assert.rejects(t3.join('ABCDEF', { id: 'aaaaaa' }), (e) => e.code === 'unavailable');
+});
+
+test('SupabaseTransport: reconnect states and manual rejoin after CLOSED', async () => {
+  const fake = fakeSupabase();
+  const t = new SupabaseTransport({ url: 'u', key: 'k', loadClient: fake.loadClient, backoffMs: [5, 5], giveUpMs: 40, presenceWaitMs: 5 });
+  const statuses = [];
+  t.on('status', (s) => statuses.push(s.status));
+  await t.join('ABCDEF', { id: 'aaaaaa' });
+  const ch = fake.bus.channels[0];
+  // supabase-js retrying by itself
+  ch.cb('CHANNEL_ERROR', new Error('socket'));
+  assert.equal(t.status, 'reconnecting');
+  ch.cb('SUBSCRIBED');
+  await new Promise((r) => setTimeout(r, 2));
+  assert.equal(t.status, 'online');
+  // retries that never succeed -> offline after giveUpMs
+  ch.cb('TIMED_OUT');
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(t.status, 'offline');
+  ch.cb('SUBSCRIBED');
+  await new Promise((r) => setTimeout(r, 2));
+  // the channel closes under us: a new channel is created and subscribed
+  ch.cb('CLOSED');
+  assert.equal(t.status, 'reconnecting');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(t.status, 'online');
+  assert.ok(fake.bus.subscribes >= 2);
+  assert.equal(t.send('st', 'A'), true);
+  assert.ok(statuses.includes('reconnecting') && statuses.includes('offline'));
+  await t.leave();
+  assert.equal(t.status, 'closed');
 });

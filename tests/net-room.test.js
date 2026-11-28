@@ -223,3 +223,36 @@ test('LocalTransport: messages route by type, never echo, latency option delays'
   a.send(MSG.FIRE, [1]);
   await wait(100);
 });
+
+test('late joiner during a race waits politely for the next one; GO carries the send rate', async (t) => {
+  roomSalt++;
+  const h = mkRoom('H');
+  const code = await h.create();
+  await wait(5);
+  const g = mkRoom('G');
+  await g.join(code);
+  await until(() => h.state().players.length === 2, 1000, 'joined');
+  let go = null;
+  g.on('start', (d) => (go = d));
+  const mine = h.start({ hz: 12 });
+  assert.equal(mine.hz, 12);
+  assert.equal(mine.players.length, 2);
+  await until(() => go, 1000, 'start');
+  assert.equal(go.hz, 12);
+  assert.equal(go.players.find((p) => p.isHost).name, 'H');
+  // a third player arrives mid-race
+  await wait(5);
+  const late = mkRoom('L');
+  let waited = 0;
+  late.on('waiting', () => waited++);
+  await late.join(code);
+  t.after(async () => {
+    for (const r of [h, g, late]) await r.leave();
+  });
+  await until(() => late.state().waiting, 1000, 'waiting flag');
+  assert.equal(late.state().phase, 'lobby');
+  assert.equal(late.lastStart(), null);
+  h.backToLobby();
+  await until(() => !late.state().waiting, 1000, 'race over');
+  assert.equal(waited, 0, 'no GO was seen by the late joiner');
+});
