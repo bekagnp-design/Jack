@@ -284,6 +284,13 @@ function arcPts(r, a0, a1, cy = 0, cz = 0, x = 0, n = 8) {
   return pts;
 }
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
+/** closed elliptic ring (xz plane, at height y) with a round tube: bands, rims, belts */
+function ellRing(rx, rz, r, y = 0, seg = 32, radial = 6) {
+  const pts = [];
+  const n = sg(seg, 10);
+  for (let i = 0; i < n; i++) { const a = (i / n) * 2 * PI; pts.push(V(rx * Math.cos(a), y, rz * Math.sin(a))); }
+  return tube(pts, r, n, radial, true);
+}
 function cone(r, h, radial = 10, hs = 1) { return new THREE.ConeGeometry(r, h, sg(radial, 4), hs); }
 function capsule(r, len, radial = 8, caps = 3) { return new THREE.CapsuleGeometry(r, len, Math.max(1, Math.round(caps * SEG)), sg(radial, 4)); }
 function rbox(w, h, d, r = 0.2) {
@@ -331,11 +338,11 @@ const LOOKS = {
   bonk: { fam: 'dog', mask: 'muzzle', ears: 'pointy', earH: 0.5, skull: [1.04, 0.9, 1.1], brows: 'bold', browCol: '#8a4a18', iris: '#9a5a2a', mouth: 'dog', mouthOpen: 1, tongueOut: true, acc: ['bat', 'bandage'], tail: 'stub', feet: 'paw', size: 1.02 },
   wif: { fam: 'dog', mask: 'shiba', cheek: 0.14, ears: 'none', brows: 'none', lid: 0.42, iris: '#9a5a2a', mouth: 'dog', mouthOpen: 0.3, acc: ['beanie'], tail: 'curl', collar: '#ff8fc0', feet: 'paw' },
   floki: { fam: 'dog', mask: 'muzzle', ears: 'none', skull: [1.0, 0.92, 1.06], brows: 'bold', browCol: '#7a3a10', iris: '#9a5a2a', mouth: 'dog', mouthOpen: 0.85, acc: ['viking', 'beard', 'shield', 'cape'], tail: 'curl', feet: 'boot', size: 1.04, body: 1.1 },
-  brett: { fam: 'frog', blob: true, lid: 0.48, iris: '#2a3a7a', mouth: 'frog', acc: ['hood'], top: 'hoodie', hoodie: '#2556c9', feet: 'sneaker', sneaker: '#ff9f1c' },
+  brett: { fam: 'frog', blob: true, lid: 0.45, iris: '#2a4aa8', mouth: 'frog', mouthW: 0.6, happyMouth: 'smug', acc: ['hood'], top: 'hoodie', hoodie: '#2556c9', feet: 'sneaker', sneaker: '#ff9f1c' },
   popcat: { fam: 'cat', mask: 'cat', iris: '#3a6a3a', mouth: 'cat', pop: true, collar: '#ff4d6d', tag: 'bell', tail: 'cat', feet: 'paw' },
   mog: { fam: 'cat', mask: 'tabby', shades: true, noBlink: true, iris: '#2a9ab0', lid: 0.3, mouth: 'cat', happyMouth: 'smug', tail: 'cat', chain: true, feet: 'paw' },
   mew: { fam: 'cat', mask: 'kitten', size: 0.82, cushion: true, eyeScale: 1.18, iris: '#4a8ad0', blush: '#ffb3c7', mouth: 'cat', tail: 'cat', bow: true, arm: 0.85, feet: 'paw' },
-  turbo: { fam: 'frog', toad: true, iris: '#7a5a1a', lid: 0.2, mouth: 'frog', mouthW: 1.2, acc: ['goggles', 'sweatband'], top: 'tank', arm: 1.8, body: 1.12, feet: 'frog', brows: 'bold', browCol: '#3e5a1a' },
+  turbo: { fam: 'frog', toad: true, iris: '#7a5a1a', lid: 0.2, mouth: 'frog', mouthW: 1.2, acc: ['goggles'], wristbands: true, top: 'tank', arm: 1.8, body: 1.12, feet: 'frog', brows: 'bold', browCol: '#3e5a1a' },
   fwog: { fam: 'frog', size: 0.84, look: [[0.15, -0.42], [-0.2, 0.42]], iris: '#3a5a2a', mouth: 'frog', mouthW: 0.55, tongueTip: true, blush: '#ffb3c7', arm: 0.85, feet: 'frog', belly: true },
   neiro: { fam: 'dog', mask: 'pup', cheek: 0.34, fluff: true, ears: 'pointy', earH: 0.5, size: 0.88, iris: '#9a5a2a', eyeScale: 1.1, blush: '#ffb3c7', mouth: 'dog', mouthOpen: 0.6, tail: 'curl', collar: '#ff8fab', tag: 'heart', feet: 'paw' },
   pnut: { fam: 'squirrel', iris: '#8a4a1a', mouth: 'squirrel', acc: ['peanut'], tail: 'squirrel', feet: 'paw' },
@@ -343,7 +350,7 @@ const LOOKS = {
   pengu: { fam: 'penguin', iris: '#1b1030', blush: '#ff9bb5', mouth: 'beak', acc: ['scarf'], feet: 'flipper', tail: 'none' },
   goat: { fam: 'goat', iris: '#e8b53a', goatPupil: true, mouth: 'goat', acc: ['crown', 'goatee', 'horns', 'cape'], tail: 'stub', feet: 'hoof' },
   not: { fam: 'coin', iris: '#1b1030', mouth: 'coin', arm: 0.5, feet: 'sneaker', sneaker: '#3a8bff' },
-  dogs: { fam: 'dog', mask: 'none', ears: 'floppy', patch: true, brows: 'ink', browCol: '#1b1b1f', iris: '#1b1b1f', mouth: 'dog', mouthOpen: 0.5, outlineMul: 1.5, ink: true, tail: 'stub', collar: '#38b6ff', feet: 'paw' },
+  dogs: { fam: 'dog', mask: 'none', ears: 'floppy', skull: [0.95, 0.88, 0.98], snout: [1.3, 1.0, 0.86], patch: true, brows: 'ink', browCol: '#1b1b1f', iris: '#1b1b1f', mouth: 'dog', mouthOpen: 0.5, outlineMul: 1.5, ink: true, tail: 'stub', collar: '#38b6ff', feet: 'paw' },
   fart: { fam: 'cloud', iris: '#6a3dff', mouth: 'cloud', arm: 1.2, tail: 'puffs', feet: 'none' },
 };
 
@@ -399,8 +406,9 @@ const FAMILY_HEAD = {
     };
     B.add(ball(22, 15, skullW), skullCol, { p: C, s: hr });
     // snout + nose
-    const S = [C[0] + 0.8 * R * k[0], C[1] - 0.3 * R, 0];
-    const Sr = [0.4 * R, 0.29 * R, 0.43 * R];
+    const sn = L.snout || [1, 1, 1];
+    const S = [C[0] + (0.8 * k[0] + 0.3 * (sn[0] - 1)) * R, C[1] - 0.3 * R, 0];
+    const Sr = [0.4 * R * sn[0], 0.29 * R * sn[1], 0.43 * R * sn[2]];
     const bridge = mask === 'shiba' || mask === 'pup';
     B.add(ball(14, 10), (x, y) => (bridge ? mix(cream, main, sm(0.42, 0.62, y - 0.35 * x)) : (mask === 'none' ? main : cream)), { p: S, s: Sr });
     const N = [S[0] + Sr[0] * 0.92, S[1] + Sr[1] * 0.58, 0];
@@ -426,8 +434,8 @@ const FAMILY_HEAD = {
     }
     if (L.tufts) { // SHIB: sharp cheek tufts
       for (const s of [-1, 1]) {
-        for (const [dy, dz, len] of [[-0.25, 0, 0.36], [-0.48, -0.06, 0.28]]) {
-          B.add(cone(0.11 * R, len * R, 8), cream, { p: [C[0] + 0.1 * R, C[1] + dy * R, s * (hr[2] * (1 + cheek) + 0.08 * R + dz * R)], r: [s * (PI / 2 + 0.35), 0, 0] });
+        for (const [dy, dx, len, ang] of [[-0.28, 0.12, 0.3, 0.75], [-0.48, -0.05, 0.24, 1.0]]) {
+          B.add(cone(0.12 * R, len * R, 9), cream, { p: [C[0] + dx * R, C[1] + dy * R, s * (hr[2] * (1 + cheek) + 0.02 * R)], r: [s * (PI / 2 + ang), 0.35 * s, 0], s: [0.45, 1, 1] });
         }
       }
     }
@@ -437,7 +445,7 @@ const FAMILY_HEAD = {
       ctx.top = Math.max(ctx.top, C[1] + 1.15 * R);
     }
     if (L.patch) { // DOGS: ink eye patch (right eye)
-      B.face(dome(f.e * 1.55, 16, 2), col.second, f.eyes[1], { out: -0.01 * R, s: [0.14, 1.05, 1], r: [0.3, 0, 0] });
+      B.face(dome(f.e * 1.4, 16, 2), col.second, shiftAnchor(f.eyes[1], 0.05, 0.06), { out: -0.01 * R, s: [0.14, 1.12, 0.92], r: [0.5, 0, 0] });
       f.lidR = col.second;
     }
     if (L.ink) { // sketchy pen strokes on the cheeks and forehead
@@ -496,7 +504,7 @@ const FAMILY_HEAD = {
 
   frog(ctx) {
     const { B, R, C, f, L, col } = ctx;
-    const hr = L.blob ? [R * 1.02, R * 0.86, R * 1.22] : [R * 1.04, R * 0.74, R * 1.3];
+    const hr = L.blob ? [R * 1.0, R * 0.95, R * 1.14] : [R * 1.04, R * 0.74, R * 1.3];
     const Cf = [0.02 * R, C[1] - 0.06 * R, 0];
     ctx.hr = hr;
     const main = col.main;
@@ -513,9 +521,18 @@ const FAMILY_HEAD = {
     B.add(ball(22, 15, warp), skin, { p: Cf, s: hr });
     // eye bulbs on top
     const eyes = [];
-    const br = (L.blob ? 0.36 : 0.42) * R;
+    const br = 0.42 * R;
+    if (L.blob) { // BRETT: smooth blob face, big eyes set into the front, hood frames it
+      f.eyes = [-1, 1].map((s) => anchor(Cf, hr, s * 0.36, 0.3));
+      f.e = 0.31 * R;
+      f.mouthAt = anchor(Cf, hr, 0, -0.2);
+      f.wide = true;
+      f.blushAt = (s) => anchor(Cf, hr, s * 0.62, -0.05);
+      ctx.top = Cf[1] + hr[1];
+      return;
+    }
     for (const s of [-1, 1]) {
-      const bc = [Cf[0] + 0.2 * R, Cf[1] + (L.blob ? 0.5 : 0.56) * R, s * 0.5 * R];
+      const bc = [Cf[0] + 0.2 * R, Cf[1] + 0.56 * R, s * 0.5 * R];
       B.add(ball(14, 10), main, { p: bc, s: [br, br, br] });
       eyes.push(anchor(bc, [br, br, br], s * 0.28, 0.18));
     }
@@ -524,7 +541,7 @@ const FAMILY_HEAD = {
       for (const [az, el] of warts) B.face(dome(0.07 * R, 7, 2), shade(main, 0.8), anchor(Cf, hr, az + PI * 0.18 * Math.sign(az), el * 0.7), { out: -0.006 * R, s: [0.5, 1, 1], decal: false });
     }
     f.eyes = eyes;
-    f.e = (L.blob ? 0.27 : 0.32) * R * (L.eyeScale || 1);
+    f.e = 0.32 * R * (L.eyeScale || 1);
     f.mouthAt = anchor(Cf, hr, 0, -0.18);
     f.wide = true;
     f.blushAt = (s) => anchor(Cf, hr, s * 0.62, -0.02);
@@ -702,10 +719,9 @@ const HEAD_ACC = {
   headband({ B, R, C, hr, col }) {
     const y = C[1] + 0.36 * R;
     const k = Math.sqrt(1 - (0.36 * 0.36) / ((hr[1] / R) * (hr[1] / R)));
-    B.add(new THREE.TorusGeometry(1, 0.085 * R, sg(8, 4), sg(28, 12)), (x, yy, z) => mix(col.accent, shade(col.accent, 0.8), sm(0, -1, z)), { p: [C[0], y, 0], r: [PI / 2, 0, 0.05], s: [hr[0] * k * 1.03, hr[2] * k * 1.03, 1.2] });
-    // white disc emblem on the forehead (our own: plain disc, no symbol)
-    B.add(ball(12, 8), WHITE, { p: [C[0] + hr[0] * k * 1.06, y, 0], s: [0.025 * R, 0.13 * R, 0.13 * R] });
-    B.add(ball(10, 6), col.accent, { p: [C[0] + hr[0] * k * 1.06 + 0.015 * R, y, 0], s: [0.02 * R, 0.07 * R, 0.07 * R], decal: true });
+    B.add(ellRing(hr[0] * k * 1.04, hr[2] * k * 1.04, 0.085 * R, 0, 32, 6), (x, yy) => mix(shade(col.accent, 0.82), col.accent, sm(-0.05 * R, 0.05 * R, yy)), { p: [C[0], y, 0], r: [0, 0, 0.05] });
+    // small steel forehead plate (plain, no symbol)
+    B.add(rbox(0.05 * R, 0.17 * R, 0.3 * R, 0.4), '#dfe4ee', { p: [C[0] + hr[0] * k * 1.1, y + 0.005 * R, 0], r: [0, 0, 0.05] });
     // knot + two long tails flowing back
     const kx = C[0] - hr[0] * k * 1.04;
     B.add(ball(10, 8), col.accent, { p: [kx, y, 0], s: [0.09 * R, 0.12 * R, 0.12 * R] });
@@ -720,48 +736,52 @@ const HEAD_ACC = {
     const dk = shade(pink, 0.82);
     const ribs = 18;
     // ribbed knit dome pulled low over the ears
-    const cap = new THREE.SphereGeometry(1, sg(36, 18), sg(12, 6), 0, 2 * PI, 0, PI * 0.56);
+    const cap = new THREE.SphereGeometry(1, sg(36, 18), sg(10, 6), 0, 2 * PI, 0, PI * 0.47);
     const p = cap.getAttribute('position');
     for (let i = 0; i < p.count; i++) {
       const x = p.getX(i);
       const y = p.getY(i);
       const z = p.getZ(i);
       const a = Math.atan2(z, x);
-      const rib = 1 + 0.035 * Math.cos(a * ribs);
+      const rib = 1 + 0.03 * Math.cos(a * ribs) * (0.4 + 0.6 * Math.min(1, Math.hypot(x, z) * 2));
       p.setXYZ(i, x * rib, y, z * rib);
     }
     cap.computeVertexNormals();
-    B.add(cap, (x, y, z) => mix(pink, dk, 0.5 + 0.5 * Math.cos(Math.atan2(z, x) * ribs) * 0.8), { p: [C[0] - 0.08 * R, C[1] + 0.02 * R, 0], s: [hr[0] * 1.12, hr[1] * 1.18, hr[2] * 1.1], r: [0, 0, 0.12] });
-    // folded brim (thick ribbed band)
-    const brim = new THREE.TorusGeometry(1, 0.17 * R, sg(8, 4), sg(36, 14));
-    B.add(brim, (x, y, z) => mix(shade(pink, 1.08), dk, 0.5 + 0.5 * Math.cos(Math.atan2(y, x) * ribs * 1.0)), { p: [C[0] - 0.06 * R, C[1] + 0.2 * R, 0], r: [PI / 2, 0.12, 0], s: [hr[0] * 1.08, hr[2] * 1.06, 1] });
+    const Cc = [C[0] - 0.05 * R, C[1] + 0.1 * R, 0];
+    const sc = [hr[0] * 1.12, hr[1] * 1.34, hr[2] * 1.1];
+    const tilt = [0, 0, 0.2];
+    B.add(cap, (x, y, z) => mix(shade(pink, 1.06), dk, 0.5 + 0.5 * Math.cos(Math.atan2(z, x) * ribs)), { p: Cc, s: sc, r: tilt });
+    // folded brim (thick ribbed band) along the cap's lower edge
+    const th1 = PI * 0.47;
+    const brim = ellRing(Math.sin(th1) * sc[0] * 0.97, Math.sin(th1) * sc[2] * 0.97, 0.12 * R, Math.cos(th1) * sc[1] + 0.04 * R, 48, 7);
+    B.add(brim, (x, y, z) => mix(shade(pink, 1.12), shade(pink, 0.8), 0.5 + 0.5 * Math.cos(Math.atan2(z, x) * ribs * 1.6)), { p: Cc, r: tilt });
     // tiny folded top nub (knit gather)
-    B.add(ball(10, 8), dk, { p: [C[0] - 0.2 * R, C[1] + hr[1] * 1.18, 0], s: [0.12 * R, 0.08 * R, 0.12 * R] });
-    ctx.top = C[1] + hr[1] * 1.22;
+    B.add(ball(10, 8), dk, { p: [Cc[0] - 0.22 * R, Cc[1] + sc[1] * 0.98, 0], s: [0.12 * R, 0.08 * R, 0.12 * R], r: tilt });
+    ctx.top = Cc[1] + sc[1] * 1.04;
   },
   viking(ctx) {
     const { B, R, C, hr, col } = ctx;
     const steel = col.accent;
     const steelDk = shade(steel, 0.72);
-    const hc = [C[0] - 0.03 * R, C[1] + 0.1 * R, 0];
-    const hs = [hr[0] * 1.09, hr[1] * 1.1, hr[2] * 1.09];
+    const hc = [C[0] - 0.05 * R, C[1] + 0.36 * R, 0];
+    const hs = [hr[0] * 1.02, hr[1] * 0.86, hr[2] * 1.02];
     B.add(new THREE.SphereGeometry(1, sg(24, 12), sg(8, 5), 0, 2 * PI, 0, PI * 0.5), (x, y, z) => (Math.abs(z) < 0.07 && x > 0 ? steelDk : mix(steel, shade(steel, 1.2), sm(0.3, 1, y))), { p: hc, s: hs });
     // gold rim band with rivets
-    B.add(new THREE.TorusGeometry(1, 0.075 * R, sg(6, 4), sg(32, 12)), '#d9a23a', { p: [hc[0], hc[1] + 0.02 * R, 0], r: [PI / 2, 0, 0], s: [hs[0] * 1.0, hs[2] * 1.0, 1] });
+    B.add(ellRing(hs[0], hs[2], 0.075 * R, 0, 32, 6), '#d9a23a', { p: [hc[0], hc[1] + 0.02 * R, 0] });
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * 2 * PI + 0.2;
       B.add(ball(5, 3), '#fff0b0', { p: [hc[0] + Math.cos(a) * hs[0] * 1.03, hc[1] + 0.02 * R, Math.sin(a) * hs[2] * 1.03], s: [0.035 * R, 0.035 * R, 0.035 * R] });
     }
     // nose guard
-    B.add(rbox(0.07 * R, 0.42 * R, 0.1 * R, 0.4), steelDk, { p: [hc[0] + hs[0] * 0.98, hc[1] - 0.1 * R, 0], r: [0, 0, -0.1] });
+    B.add(rbox(0.07 * R, 0.36 * R, 0.1 * R, 0.4), steelDk, { p: [hc[0] + hs[0] * 1.0, hc[1] - 0.06 * R, 0], r: [0, 0, -0.18] });
     // big curved horns
     for (const s of [-1, 1]) {
-      const b0 = [hc[0] - 0.02 * R, hc[1] + 0.3 * R, s * hs[2] * 0.92];
+      const b0 = [hc[0] - 0.02 * R, hc[1] + 0.18 * R, s * hs[2] * 0.9];
       const pts = [V(b0[0], b0[1], b0[2]), V(b0[0], b0[1] + 0.12 * R, b0[2] + s * 0.32 * R), V(b0[0] + 0.05 * R, b0[1] + 0.48 * R, b0[2] + s * 0.5 * R), V(b0[0] + 0.12 * R, b0[1] + 0.82 * R, b0[2] + s * 0.42 * R)];
       B.add(taper(pts, (t) => 0.16 * R * (1 - 0.9 * t) + 0.01 * R, 10, 7), (x, y) => mix('#fff6e0', '#e8d2a8', sm(0.1, 0.4, Math.abs(y - b0[1]) / R)), {});
       B.add(new THREE.TorusGeometry(0.15 * R, 0.035 * R, 5, sg(12, 6)), '#d9a23a', { p: [b0[0], b0[1] + 0.05 * R, b0[2] + s * 0.12 * R], r: [0, PI / 2, s * 0.5] });
     }
-    ctx.top = hc[1] + hs[1] + 0.75 * R;
+    ctx.top = hc[1] + hs[1] + 0.6 * R;
   },
   beard({ B, R, C, col }) {
     // braided fur beard under the snout
@@ -774,24 +794,35 @@ const HEAD_ACC = {
   hood(ctx) {
     const { B, R, C, hr, L } = ctx;
     const hoodie = L.hoodie;
-    const Cf = [0.02 * R - 0.12 * R, C[1] - 0.02 * R, 0];
-    const g = new THREE.SphereGeometry(1, sg(30, 14), sg(16, 8), PI + 1.05, 2 * PI - 2.1, 0, PI * 0.78);
-    B.add(g, (x, y, z) => mix(hoodie, shade(hoodie, 1.15), sm(0.3, 1, y)), { p: Cf, s: [hr[0] * 1.2, hr[1] * 1.45, hr[2] * 1.12] });
-    // thick hood rim framing the face
+    const Cf = [0.02 * R - 0.1 * R, C[1] + 0.02 * R, 0];
+    const sc = [hr[0] * 1.2, hr[1] * 1.22, hr[2] * 1.16];
+    const open = 1.0; // half opening angle at the front
+    const thL = PI * 0.74;
+    const g = new THREE.SphereGeometry(1, sg(30, 14), sg(14, 8), PI + open, 2 * PI - 2 * open, 0, thL);
+    const hc = (x, y) => mix(hoodie, shade(hoodie, 1.18), sm(0.2, 1, y));
+    B.add(g, hc, { p: Cf, s: sc, r: [0, 0, -0.08] });
+    // thick rim along the face opening (bottom left -> crown -> bottom right)
     const rim = [];
-    for (let i = 0; i <= 16; i++) {
-      const a = -PI * 0.36 + (i / 16) * PI * 0.72;
-      rim.push(V(Cf[0] + hr[0] * 0.62 * 1.2 + 0.02 * R, Cf[1] + hr[1] * 1.3 * Math.cos(a * 1.25) * 0.98 - 0.12 * R, hr[2] * 1.12 * Math.sin(a) * 1.25));
+    const n = 18;
+    for (let i = 0; i <= n; i++) {
+      const u = i / n;
+      const phi = u < 0.5 ? PI + open : PI - open;
+      const th = u < 0.5 ? thL * (1 - u * 2) : thL * (u * 2 - 1);
+      const x = -Math.cos(phi) * Math.sin(th);
+      const z = Math.sin(phi) * Math.sin(th);
+      const y = Math.cos(th);
+      rim.push(V(x * sc[0], y * sc[1], z * sc[2]));
     }
-    B.add(tube(rim, 0.075 * R, 20, 6), shade(hoodie, 0.85));
-    ctx.top = Cf[1] + hr[1] * 1.45;
+    rim[n / 2].y += 0.02 * R;
+    B.add(tube(rim, 0.08 * R, 24, 6), shade(hoodie, 0.86), { p: Cf, r: [0, 0, -0.08] });
+    ctx.top = Cf[1] + sc[1] + 0.05 * R;
   },
   goggles({ B, R, C, col }) {
     const Cf = [0.02 * R, C[1] - 0.06 * R, 0];
     const hr2 = [R * 1.04, R * 0.74, R * 1.3];
-    B.add(new THREE.TorusGeometry(1, 0.045 * R, 5, sg(28, 12)), '#2a2a36', { p: [Cf[0], Cf[1] + 0.42 * R, 0], r: [PI / 2, 0, 0.1], s: [hr2[0] * 0.98, hr2[2] * 0.98, 1] });
+    B.add(ellRing(hr2[0] * 0.7, hr2[2] * 0.74, 0.045 * R, 0, 28, 5), '#2a2a36', { p: [Cf[0] - 0.08 * R, Cf[1] + 0.52 * R, 0], r: [0, 0, 0.3] });
     for (const s of [-1, 1]) {
-      const a = anchor(Cf, hr2, s * 0.3, 0.72);
+      const a = anchor(Cf, hr2, s * 0.32, 1.02);
       B.face(new THREE.TorusGeometry(0.19 * R, 0.065 * R, 6, sg(16, 8)).rotateY(PI / 2), '#e0e4ec', a, { out: 0.04 * R, decal: false });
       B.face(dome(0.19 * R, 14, 3), (x, y) => mix('#7fe3ff', '#d8fbff', sm(0, 0.15 * R, y)), a, { out: 0.03 * R, s: [0.55, 1, 1], decal: false });
       B.face(dome(0.06 * R, 8, 1), PURE, a, { out: 0.03 * R + 0.1 * R, off: [0, 0.07 * R, -0.06 * R], s: [0.2, 1, 1] });
@@ -799,7 +830,7 @@ const HEAD_ACC = {
   },
   sweatband({ B, R, C, col }) {
     const Cf = [0.02 * R, C[1] - 0.06 * R, 0];
-    B.add(new THREE.TorusGeometry(1, 0.07 * R, 6, sg(28, 12)), col.accent, { p: [Cf[0] - 0.04 * R, Cf[1] + 0.24 * R, 0], r: [PI / 2, 0, 0.05], s: [R * 1.06, R * 1.32, 1] });
+    B.add(ellRing(R * 0.98, R * 1.24, 0.075 * R, 0, 32, 6), (x, y, z) => (Math.abs(y) > 0.05 * R ? WHITE : col.accent), { p: [Cf[0] - 0.02 * R, Cf[1] + 0.3 * R, 0], r: [0, 0, 0.08] });
   },
   crown(ctx) {
     const { B, R, C, hr, col } = ctx;
@@ -822,15 +853,15 @@ const HEAD_ACC = {
   },
   horns({ B, R, C, hr, col }) {
     for (const s of [-1, 1]) {
-      const O = [C[0] - 0.22 * R, C[1] + 0.55 * R, s * 0.62 * R];
+      const O = [C[0] - 0.12 * R, C[1] + 0.58 * R, s * 0.78 * R];
       const pts = [];
-      for (let i = 0; i <= 12; i++) {
-        const t = i / 12;
-        const th = 0.5 + t * 1.75 * PI;
-        const rr = 0.38 * R * (1 - 0.5 * t);
-        pts.push(V(O[0] - rr * Math.cos(th) * 0.9, O[1] + rr * Math.sin(th), O[2] + s * (0.12 * R + 0.28 * R * t)));
+      for (let i = 0; i <= 14; i++) {
+        const t = i / 14;
+        const th = 0.35 + t * 1.8 * PI;
+        const rr = 0.5 * R * (1 - 0.55 * t);
+        pts.push(V(O[0] - rr * Math.cos(th) * 0.85, O[1] + rr * Math.sin(th), O[2] + s * (0.05 * R + 0.36 * R * t)));
       }
-      B.add(taper(pts, (t) => 0.11 * R * (1 - 0.72 * t), 22, 8), (x, y, z) => {
+      B.add(taper(pts, (t) => 0.16 * R * (1 - 0.7 * t), 24, 8), (x, y, z) => {
         const ring = Math.sin((x * 3 + y * 5 + z * 2) * 70) > 0.6;
         return ring ? shade(col.accent, 0.8) : mix(col.accent, '#fff0b8', 0.25);
       }, {});
@@ -843,8 +874,8 @@ const HEAD_ACC = {
   },
   bandage({ B, R, C }) {
     // white plaster cross on the left ear base
-    const p = [C[0] - 0.02 * R, C[1] + 0.86 * R, -0.62 * R];
-    for (const rz of [0.7, -0.7]) B.add(rbox(0.06 * R, 0.34 * R, 0.1 * R, 0.4), '#fff4e0', { p, r: [-0.36, 0, rz] });
+    const p = [C[0] + 0.0 * R, C[1] + 0.86 * R, 0.6 * R];
+    for (const rz of [0.75, -0.75]) B.add(rbox(0.07 * R, 0.36 * R, 0.12 * R, 0.4), (x, y, z) => (Math.abs(y) < 0.05 * R ? '#e8c8a0' : '#fff4e0'), { p, r: [0.36, 0.0, rz] });
   },
   bat() {}, peanut() {}, shield() {}, cape() {}, bowtie() {}, scarf() {},
 };
@@ -860,7 +891,7 @@ function eye(F, f, a, i, st, hero) {
   const lidCol = (s > 0 && f.lidR) || f.lid;
   const closed = (blink && expr !== 'dizzy' && expr !== 'shocked') || expr === 'cheer';
   // ink rim (reads as an outline at any distance)
-  F.face(dome(e * 1.1, 16, 1), INK, a, { out, s: [0.2, 1, 1] });
+  F.face(dome(e * 1.08, 16, 1), INK, a, { out, s: [0.2, 1, 1] });
   if (closed) {
     F.face(dome(e * 1.06, 14, 2), lidCol, a, { out: out + 0.002, s: [0.5, 1, 1] });
     const happy = expr === 'cheer' || expr === 'happy';
@@ -1087,6 +1118,7 @@ function buildBody(hero, L, sz) {
   const arm = { sleeve: torsoCol, mitt: mittCol, thick: L.arm || 1, cuff: null };
   if (L.top === 'tank') arm.sleeve = main;
   if (L.top === 'hoodie') arm.cuff = shade(L.hoodie, 0.82);
+  if (L.wristbands) arm.cuff = col.accent;
   if (fam === 'coin') arm.sleeve = '#2a2140';
   if (fam === 'penguin') arm.flipper = true;
 
@@ -1202,7 +1234,10 @@ function buildBody(hero, L, sz) {
       B.add(cone(0.022, 0.028, 4), '#ffd21f', { p: [tp[0], tp[1] - 0.012 + lift, tp[2]], r: [PI, PI / 4, 0], s: [0.4, 1, 1] });
     }
   }
-  if (L.belt) B.add(new THREE.TorusGeometry(1, 0.03 * sz, 6, sg(24, 10)), L.belt, { p: [0, 0.1 * sz + lift, 0], r: [PI / 2, 0, 0], s: [0.17 * sz, 0.18 * sz, 1] });
+  if (L.belt) {
+    B.add(ellRing(0.168 * sz, 0.178 * sz, 0.03 * sz, 0, 28, 6), L.belt, { p: [0, 0.1 * sz + lift, 0] });
+    for (const s of [-1, 1]) B.add(taper([V(-0.17 * sz, 0.1 * sz + lift, s * 0.02), V(-0.21 * sz, 0.03 * sz + lift, s * 0.05), V(-0.2 * sz, -0.04 * sz + lift, s * 0.07)], (t) => 0.022 * sz * (1 - 0.3 * t), 6, 5), L.belt, {});
+  }
   if (L.chain) {
     const pts = [];
     for (let i = 0; i <= 12; i++) { const a = -PI * 0.55 + (i / 12) * PI * 1.1; pts.push(V(0.06 + 0.1 * Math.cos(a) * sz, neckY - 0.07 - 0.05 * Math.cos(a), 0.13 * Math.sin(a) * sz)); }
@@ -1217,12 +1252,12 @@ function buildBody(hero, L, sz) {
   const acc = L.acc || [];
   if (acc.includes('bat')) {
     // wooden baseball bat resting on the shoulder (knob down front, barrel up behind)
-    const a0 = V(0.06, 0.2 + lift, 0.17);
-    const a1 = V(-0.2, 0.66 + lift, 0.2);
+    const a0 = V(0.08, 0.2 + lift, 0.19);
+    const a1 = V(-0.1, 0.8 + lift, 0.4);
     B.add(taper([a0, a0.clone().lerp(a1, 0.35), a0.clone().lerp(a1, 0.7), a1], (t) => 0.018 + 0.03 * sm(0.25, 0.95, t), 12, 9), (x, y) => (y < 0.27 + lift ? '#2a2140' : mix(col.accent, '#e0a868', sm(0.4, 0.7, y))), {});
     B.add(ball(8, 6), '#2a2140', { p: [a0.x, a0.y - 0.012, a0.z], s: [0.026, 0.016, 0.026] });
     B.add(ball(12, 8), (x, y) => mix(col.accent, '#e0a868', 0.6), { p: [a1.x, a1.y, a1.z], s: [0.048, 0.04, 0.048] });
-    B.add(tube([V(-0.12, 0.47 + lift, 0.19), V(-0.13, 0.5 + lift, 0.185)], 0.05, 3, 8), '#e23b3b'); // red tape
+    B.add(tube([a0.clone().lerp(a1, 0.2), a0.clone().lerp(a1, 0.26)], 0.024, 3, 8), '#e23b3b'); // red grip tape
   }
   if (acc.includes('peanut')) {
     // big peanut hugged to the chest
@@ -1233,7 +1268,7 @@ function buildBody(hero, L, sz) {
     ell(shade(pc, 0.82), [0.18 * sz, 0.235 * sz, 0], [0.052, 0.03, 0.052], [10, 6]);
   }
   if (acc.includes('scarf')) {
-    const stripes = (x, y, z) => (Math.sin(Math.atan2(z, x) * 7) > 0 ? col.accent : WHITE);
+    const stripes = (x, y, z) => (Math.sin(Math.atan2(y, x) * 7) > 0 ? col.accent : WHITE);
     B.add(new THREE.TorusGeometry(0.17 * sz, 0.05 * sz, 8, sg(26, 12)), stripes, { p: [0, neckY - 0.03, 0], r: [PI / 2, 0, -0.1] });
     const tail = [V(0.04, neckY - 0.05, 0.13), V(0.0, neckY - 0.14, 0.2), V(-0.08, neckY - 0.22, 0.22), V(-0.18, neckY - 0.24, 0.24)];
     B.add(taper(tail, (t) => 0.038 * (1 - 0.15 * t), 14, 6), (x, y) => (Math.sin(y * 70) > 0 ? col.accent : WHITE), { s: [1, 1, 1] });
@@ -1279,7 +1314,7 @@ function buildArm(arm, L0, sz) {
   }
   B.add(capsule(r, Math.max(0.05, L0 - mr - r), 8, 2), arm.sleeve, { p: [(L0 - mr) / 2, 0, 0], r: [0, 0, PI / 2] });
   if (arm.thick > 1.4) B.add(ball(12, 9), arm.sleeve, { p: [L0 * 0.36, 0.018, 0], s: [0.11, 0.08, 0.08] }); // bicep
-  if (arm.cuff) B.add(new THREE.TorusGeometry(r * 1.05, r * 0.35, 6, sg(12, 6)), arm.cuff, { p: [L0 - mr - 0.005, 0, 0], r: [0, PI / 2, 0] });
+  if (arm.cuff) B.add(capsule(r * 1.25, r * 0.5, 10, 2), arm.cuff, { p: [L0 - mr - 0.01, 0, 0], r: [0, 0, PI / 2] });
   B.add(ball(11, 8), arm.mitt, { p: [L0, 0, 0], s: [mr, mr * 0.92, mr * 1.05] });
   B.add(ball(7, 5), arm.mitt, { p: [L0 - 0.012, mr * 0.72, 0.012], s: [mr * 0.4, mr * 0.42, mr * 0.4] }); // thumb
   return B.build();

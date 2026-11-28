@@ -337,11 +337,11 @@ export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } 
     lighting: {
       hemiSky: P.ambientSky,
       hemiGround: '#3a2a5e',
-      hemiIntensity: 1.55,
+      hemiIntensity: 1.7,
       sunColor: P.sun,
       sunIntensity: 2.1,
       toneMapping: 'neutral',
-      exposure: 1.05,
+      exposure: 1.12,
     },
     fireworks,
     stats: () => ({

@@ -133,7 +133,7 @@ export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } 
     removeOutline(structMesh);
     if (OUTLINE[level]) addOutline(structMesh, { thickness: OUTLINE[level] });
     for (const m of barriers.children) for (const c of [...m.children]) if (c.userData.isOutline) m.remove(c);
-    if (level === 'high') barriers.userData.outline?.(0.035);
+    if (level !== 'low') barriers.userData.outline?.(0.035); // same ink on every track (medium too)
   };
   applyOutlines(quality);
 

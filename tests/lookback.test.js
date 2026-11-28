@@ -151,7 +151,7 @@ test('lookBack: logs without lookBack replay identically (missing field == false
   assert.ok(TRACKS.lake && TRACKS.moon);
 });
 
-const PINNED = { lake: '9367071b', moon: '49cd029a' };
+const PINNED = { lake: '0ce0b826', moon: '3ba1cf1f' };
 
 test('lookBack: a bot fires its rocket backward at a close threat when nobody is ahead in range', async () => {
   const { botInput } = await import('../src/sim/ai.js');

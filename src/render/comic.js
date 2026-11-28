@@ -261,7 +261,7 @@ varying float vAlpha;
 void main() {
   vec4 mv = modelViewMatrix * vec4(aCenter, 1.0);
   // far bursts keep a readable on-screen size (>= ~9% of the screen height at size 0.9)
-  float grow = clamp(-mv.z / 10.0, 1.0, 6.0);
+  float grow = clamp(-mv.z / 8.0, 1.0, 7.0);
   vec2 c = position.xy * aSize * aAnim.xy * grow;
   float cr = cos(aAnim.z);
   float sr = sin(aAnim.z);

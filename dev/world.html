@@ -24,7 +24,7 @@
     <script type="module">
       // Standalone world viewer: no sim, fake karts drive the centerline.
       // URL params: track=lake|moon|city, mode=fly|overview|chase|orbit|cam (cam=x,y,z&look=x,y,z), q=low|medium|high, s=<start metres>, speed=<m/s>, still=1, t=<seconds of world time to fast-forward>
-      // demo=ball|brake|gas|reverse|reset|lookback (round 3 fx/camera checks on the player kart), dt=<sim seconds to pre-run>
+      // demo=ball|brake|gas|reverse|reset|lookback (round 3 fx/camera checks on the player kart), dt=<sim seconds to pre-run>, freeze=1 (stop the clock after it)
       import { buildTrack } from '/src/sim/track.js';
       import { trackById } from '/src/sim/tracks/index.js';
       import { BOT_PROFILES, DEFAULT_PLAYER_LIVERY } from '/src/sim/liveries.js';
@@ -150,7 +150,8 @@
           cur = fakeSnap(tick, s);
           if (f >= nF - 30 || f % 10 === 0) r.setState(prev, cur, 1, 0);
         }
-        if (nF > 0) performance.now = realNow;
+        // freeze=1 keeps the renderer clock stopped after the pre-run (screenshots of one moment)
+        if (nF > 0 && P.get('freeze') !== '1') performance.now = realNow;
       }
       let last = performance.now();
       let acc = 0;

@@ -823,6 +823,25 @@ export function buildMoonRocks(track, heightAt, site, { quality = 'medium', outl
       if (ok(x, z, s)) spots.push([x, z, s]);
     }
   }
+  // small boulder clusters along both sides of the circuit (the chase view sees the near
+  // ground most: it should not be an empty plain)
+  const every = Math.max(1, Math.round(11 / (track.spacing || 1)));
+  for (let i = 0; i < track.n; i += every) {
+    for (const side of [-1, 1]) {
+      if (rand() > 0.45 * (mult + 0.2)) continue;
+      const wall = track.pw[i] + track.pr[i] + 1.2;
+      const off = (wall + 3 + rand() * 9) * side;
+      const cx = track.px[i] + track.nx[i] * off;
+      const cz = track.pz[i] + track.nz[i] * off;
+      const nR = 1 + Math.floor(rand() * 3);
+      for (let j = 0; j < nR; j++) {
+        const x = cx + (rand() - 0.5) * 3;
+        const z = cz + (rand() - 0.5) * 3;
+        const s = (j === 0 ? 0.55 : 0.3) + rand() * (j === 0 ? 0.8 : 0.4);
+        if (ok(x, z, s)) spots.push([x, z, s]);
+      }
+    }
+  }
   const mat = makeToonMaterial({ color: 0xffffff, rim: 0.25, shared: false, name: 'moon-rocks' });
   mat.flatShading = true;
   const mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, spots.length));

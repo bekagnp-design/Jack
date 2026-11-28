@@ -348,7 +348,19 @@ item_pop    {item, x, z}
 trap_drop   {kartId, x, z, skin}
 reset_start / reset_land (section 3), hop {kartId}, drift_end {kartId, ticks},
 ball_throw {kartId, backward}, ball_bounce {item, x, z}, boost gains optional cause
+// added by sim (round 3, already emitted):
+reset_lift  {kartId, reason, auto, x, y, z}   // same tick as reset_start: the OLD place (hook / balloon)
+reset_drop  {kartId, x, y, z}                 // same tick: the NEW place 4 m up (parachute opens)
+ball_hit    {kartId (victim), by, item, x, z} // before the usual hit {cause:'ball'} (also when a shield blocks)
+brake_skid  {kartId, speed}                   // pedal brake >= 0.5 above 10 m/s: on the edge, then every 20 ticks
+reverse     {kartId, on}                      // kart.reverse toggled
 ```
+
+Sim notes (round 3): the brake pedal also cancels boost thrust (`thrust *= 1 - brake`);
+a kart whose centre is within 0.3 m of the barrier line counts as wall contact for the
+`stuck (wall)` counter; the GRAPPLE pull acts along the kart's nose (not straight at the
+target), only beyond 8 m, below 36 m/s and while not braking, and an early release (< 3 m)
+also ends the tether boost; a bounce-skill kart in the air skips kart-kart collisions.
 
 `hit.cause` may now be `'rocket' | 'bomb' | 'ball' | 'skill' | 'trap'`.
 
