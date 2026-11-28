@@ -66,8 +66,10 @@ export function createRenderer(canvas, track, opts = {}) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias, powerPreference: 'high-performance', stencil: false });
   renderer.setPixelRatio(pixelRatio(quality));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
+  // cartoon look: Neutral tone mapping keeps saturated hues (ACES washed them out); the
+  // world theme may override below (world.lighting.toneMapping / exposure)
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = QUALITY[quality].shadow;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   const anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy?.() || 1);
@@ -99,6 +101,22 @@ export function createRenderer(canvas, track, opts = {}) {
 
   const world = buildWorld(scene, track, { quality, anisotropy });
   const heightAt = world.heightAt;
+  // theme lighting / fog / tone mapping (toon ramps want one strong key + coloured fill)
+  const sunDir = (world.sunDir || SKY.sunDir).clone().normalize();
+  {
+    const L = world.lighting || {};
+    if (L.hemiSky) hemi.color.set(L.hemiSky);
+    if (L.hemiGround) hemi.groundColor.set(L.hemiGround);
+    if (L.hemiIntensity !== undefined) hemi.intensity = L.hemiIntensity;
+    if (L.sunColor) sun.color.set(L.sunColor);
+    if (L.sunIntensity !== undefined) sun.intensity = L.sunIntensity;
+    sun.position.copy(sunDir).multiplyScalar(100);
+    const TM = { neutral: THREE.NeutralToneMapping, aces: THREE.ACESFilmicToneMapping, agx: THREE.AgXToneMapping, none: THREE.NoToneMapping };
+    if (L.toneMapping && TM[L.toneMapping] !== undefined) renderer.toneMapping = TM[L.toneMapping];
+    if (L.exposure !== undefined) renderer.toneMappingExposure = L.exposure;
+    if (world.fogColor) scene.fog.color.copy(world.fogColor);
+    scene.background = (world.background || world.fogColor || fogColor).clone();
+  }
 
   // optional fx module
   let fx = null;
@@ -373,7 +391,7 @@ export function createRenderer(canvas, track, opts = {}) {
     // shadow follows the player
     if (renderer.shadowMap.enabled) {
       sun.target.position.set(x, y, z);
-      sun.position.set(x + SKY.sunDir.x * 80, y + SKY.sunDir.y * 80, z + SKY.sunDir.z * 80);
+      sun.position.set(x + sunDir.x * 80, y + sunDir.y * 80, z + sunDir.z * 80);
     }
     void cur;
   }

@@ -37,8 +37,9 @@ function speckle(ctx, w, h, n, rand, alpha, light, dark, size = 1) {
 }
 
 /**
- * Asphalt: u across the road (0 = left edge, 1 = right edge), v along the lap.
- * Subtle aggregate noise, a darker rubbered racing groove and white edge lines.
+ * Cartoon asphalt: u across the road (0 = left edge, 1 = right edge), v along the lap.
+ * Violet-grey (ART palette road #5d5a6b) with soft painted blotches, a few chunky light
+ * pebbles, cream edge lines and a dashed centre line.
  */
 export function asphaltTexture(aniso) {
   const W = 256;
@@ -46,101 +47,109 @@ export function asphaltTexture(aniso) {
   const c = makeCanvas(W, H);
   const ctx = c.getContext('2d');
   const rand = prng(1234);
-  ctx.fillStyle = '#4a4c51';
+  ctx.fillStyle = '#5d5a6b';
   ctx.fillRect(0, 0, W, H);
-  // low-frequency blotches (patch repairs, wear)
-  for (let i = 0; i < 40; i++) {
+  // big soft painted blotches (two tones), wrapped so the tile repeats
+  for (let i = 0; i < 26; i++) {
     const x = rand() * W;
     const y = rand() * H;
-    const r = 8 + rand() * 30;
-    const g = rand() < 0.5 ? 60 : 88;
-    const grd = ctx.createRadialGradient(x, y, 0, x, y, r);
-    grd.addColorStop(0, `rgba(${g},${g},${g + 3},0.18)`);
-    grd.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = grd;
+    const r = 14 + rand() * 34;
+    const light = rand() < 0.5;
     for (const ox of [-W, 0, W]) for (const oy of [-H, 0, H]) {
-      ctx.save();
-      ctx.translate(ox, oy);
-      ctx.fillRect(x - r, y - r, r * 2, r * 2);
-      ctx.restore();
+      ctx.beginPath();
+      ctx.ellipse(x + ox, y + oy, r, r * (0.5 + rand() * 0.4), rand() * 3, 0, Math.PI * 2);
+      ctx.fillStyle = light ? 'rgba(122,118,142,0.12)' : 'rgba(64,60,80,0.12)';
+      ctx.fill();
     }
   }
-  speckle(ctx, W, H, 9000, rand, 0.35, 125, 35, 1);
-  speckle(ctx, W, H, 600, rand, 0.25, 150, 25, 2);
-  // rubbered racing groove: darker band slightly off-centre on both sides
+  // chunky cartoon pebbles
+  for (let i = 0; i < 170; i++) {
+    const x = rand() * W;
+    const y = rand() * H;
+    const r = 0.8 + rand() * 1.6;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = rand() < 0.6 ? 'rgba(150,146,172,0.55)' : 'rgba(48,44,62,0.5)';
+    ctx.fill();
+  }
+  // darker racing groove
   const groove = ctx.createLinearGradient(0, 0, W, 0);
   groove.addColorStop(0.0, 'rgba(0,0,0,0)');
-  groove.addColorStop(0.25, 'rgba(20,20,24,0.18)');
-  groove.addColorStop(0.5, 'rgba(20,20,24,0.10)');
-  groove.addColorStop(0.75, 'rgba(20,20,24,0.18)');
+  groove.addColorStop(0.3, 'rgba(40,34,60,0.14)');
+  groove.addColorStop(0.5, 'rgba(40,34,60,0.04)');
+  groove.addColorStop(0.7, 'rgba(40,34,60,0.14)');
   groove.addColorStop(1.0, 'rgba(0,0,0,0)');
   ctx.fillStyle = groove;
   ctx.fillRect(0, 0, W, H);
-  // white edge lines (~16 cm on a 12 m road)
-  ctx.fillStyle = 'rgba(235,235,230,0.92)';
-  ctx.fillRect(4, 0, 4, H);
-  ctx.fillRect(W - 8, 0, 4, H);
-  // slight dirt at the very edges
-  const edge = ctx.createLinearGradient(0, 0, W, 0);
-  edge.addColorStop(0, 'rgba(70,60,40,0.35)');
-  edge.addColorStop(0.03, 'rgba(70,60,40,0)');
-  edge.addColorStop(0.97, 'rgba(70,60,40,0)');
-  edge.addColorStop(1, 'rgba(70,60,40,0.35)');
-  ctx.fillStyle = edge;
-  ctx.fillRect(0, 0, W, H);
+  // cream edge lines with an ink rim
+  ctx.fillStyle = '#2a2140';
+  ctx.fillRect(2, 0, 9, H);
+  ctx.fillRect(W - 11, 0, 9, H);
+  ctx.fillStyle = '#fff6d8';
+  ctx.fillRect(3, 0, 7, H);
+  ctx.fillRect(W - 10, 0, 7, H);
+  // dashed centre line (2 dashes per 12 m tile)
+  ctx.fillStyle = 'rgba(255,246,216,0.85)';
+  for (const y0 of [20, 148]) ctx.fillRect(W / 2 - 3, y0, 6, 70);
   return canvasTexture(c, { aniso });
 }
 
-/** Red/white kerb stripes along v, with a raised-edge shading across u. */
+/** Bright red/white kerb stripes along v (ART kerbA/kerbB), ink seams, raised-edge shading. */
 export function kerbTexture(aniso) {
   const c = makeCanvas(64, 64);
   const ctx = c.getContext('2d');
-  ctx.fillStyle = '#d42a2a';
+  ctx.fillStyle = '#ff3b3b';
   ctx.fillRect(0, 0, 64, 32);
-  ctx.fillStyle = '#f2f2ee';
+  ctx.fillStyle = '#fffaf0';
   ctx.fillRect(0, 32, 64, 32);
+  ctx.fillStyle = 'rgba(27,16,48,0.55)';
+  ctx.fillRect(0, 0, 64, 2);
+  ctx.fillRect(0, 31, 64, 2);
   const g = ctx.createLinearGradient(0, 0, 64, 0);
-  g.addColorStop(0, 'rgba(0,0,0,0.25)');
-  g.addColorStop(0.2, 'rgba(0,0,0,0)');
-  g.addColorStop(0.8, 'rgba(255,255,255,0.08)');
-  g.addColorStop(1, 'rgba(0,0,0,0.3)');
+  g.addColorStop(0, 'rgba(27,16,48,0.35)');
+  g.addColorStop(0.12, 'rgba(0,0,0,0)');
+  g.addColorStop(0.55, 'rgba(255,255,255,0.18)');
+  g.addColorStop(0.9, 'rgba(0,0,0,0)');
+  g.addColorStop(1, 'rgba(27,16,48,0.35)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 64, 64);
-  const rand = prng(77);
-  speckle(ctx, 64, 64, 300, rand, 0.15, 255, 0, 1);
   return canvasTexture(c, { aniso });
 }
 
-/** Tileable grass (used by verge and terrain, tinted by vertex colours). */
+/**
+ * Painted cartoon grass (multiplied by the terrain/verge vertex colours, so it stays near
+ * white): soft brush dabs plus little V-shaped blade tufts.
+ */
 export function grassTexture(aniso) {
   const W = 256;
   const c = makeCanvas(W, W);
   const ctx = c.getContext('2d');
   const rand = prng(99);
-  ctx.fillStyle = '#d8e8c8';
+  ctx.fillStyle = '#f1f8e6';
   ctx.fillRect(0, 0, W, W);
-  for (let i = 0; i < 70; i++) {
+  for (let i = 0; i < 40; i++) {
     const x = rand() * W;
     const y = rand() * W;
-    const r = 10 + rand() * 40;
-    const light = rand() < 0.5;
-    const grd = ctx.createRadialGradient(x, y, 0, x, y, r);
-    grd.addColorStop(0, light ? 'rgba(255,255,230,0.18)' : 'rgba(60,80,30,0.16)');
-    grd.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = grd;
-    for (const ox of [-W, 0, W]) for (const oy of [-W, 0, W]) ctx.fillRect(x - r + ox, y - r + oy, r * 2, r * 2);
+    const r = 14 + rand() * 30;
+    const light = rand() < 0.55;
+    for (const ox of [-W, 0, W]) for (const oy of [-W, 0, W]) {
+      ctx.beginPath();
+      ctx.ellipse(x + ox, y + oy, r, r * 0.6, rand() * 3, 0, Math.PI * 2);
+      ctx.fillStyle = light ? 'rgba(255,255,240,0.22)' : 'rgba(150,190,120,0.16)';
+      ctx.fill();
+    }
   }
-  // blades
-  for (let i = 0; i < 5000; i++) {
-    const x = rand() * W;
-    const y = rand() * W;
-    const l = 2 + rand() * 4;
-    const v = rand();
-    ctx.strokeStyle = v < 0.5 ? `rgba(40,70,20,${0.25 + rand() * 0.3})` : `rgba(240,255,210,${0.15 + rand() * 0.25})`;
-    ctx.lineWidth = 1;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 520; i++) {
+    const x = 4 + rand() * (W - 8);
+    const y = 6 + rand() * (W - 12);
+    const l = 3 + rand() * 4;
+    ctx.strokeStyle = rand() < 0.65 ? 'rgba(70,130,40,0.45)' : 'rgba(255,255,235,0.6)';
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + (rand() - 0.5) * 2, y - l);
+    ctx.moveTo(x - l * 0.5, y - l);
+    ctx.lineTo(x, y);
+    ctx.lineTo(x + l * 0.5, y - l);
     ctx.stroke();
   }
   return canvasTexture(c, { aniso });

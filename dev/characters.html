@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <title>Burn &amp; Earn: driver heroes showroom (dev)</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #3aa8ff; overflow: hidden; font: 12px/1.3 system-ui, sans-serif; color: #fff; }
+      canvas { display: block; position: fixed; inset: 0; width: 100vw; height: 100vh; touch-action: none; }
+      #hud { position: fixed; left: 8px; top: 8px; background: rgba(27,16,48,.7); padding: 6px 9px; border-radius: 8px; max-width: 40vw; pointer-events: none; }
+      #hud b { color: #ffd21f; }
+      #btns { position: fixed; right: 8px; top: 8px; display: flex; flex-wrap: wrap; gap: 5px; max-width: 56vw; justify-content: flex-end; }
+      button { background: #1b1030; color: #fff; border: 2px solid #fff6; border-radius: 8px; padding: 5px 9px; font: 600 12px system-ui, sans-serif; }
+      button.on { background: #ff4d6d; border-color: #fff; }
+      .tag { position: fixed; transform: translate(-50%, -100%); pointer-events: auto; cursor: pointer; text-align: center; white-space: nowrap;
+             font: 800 11px/1.1 system-ui, sans-serif; color: #fff; text-shadow: 0 0 3px #1b1030, 0 0 3px #1b1030, 0 1px 0 #1b1030; }
+      .tag small { display: block; font-weight: 600; font-size: 9px; color: #ffd21f; }
+      #taunt { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); background: #fffaf0; color: #1b1030; border: 3px solid #1b1030;
+               border-radius: 14px; padding: 6px 12px; font: 800 14px system-ui, sans-serif; display: none; max-width: 80vw; text-align: center; }
+    </style>
+  </head>
+  <body>
+    <canvas id="c"></canvas>
+    <div id="hud"><b>Driver heroes</b> (20, all original designs)<br />tap a name: close-up + taunt; drag to orbit<div id="stats"></div></div>
+    <div id="btns">
+      <button data-e="happy" class="on">happy</button>
+      <button data-e="angry">angry</button>
+      <button data-e="shocked">shocked</button>
+      <button data-e="dizzy">dizzy</button>
+      <button data-e="smug">smug</button>
+      <button data-a="hit">hit!</button>
+      <button data-a="overtake">overtake</button>
+      <button data-a="cheer">cheer</button>
+      <button data-a="steer" class="on">steer</button>
+      <button data-a="boost">boost</button>
+      <button data-a="spin" class="on">turntables</button>
+      <button data-a="outline" class="on">outlines</button>
+      <button data-a="all">grid</button>
+    </div>
+    <div id="taunt"></div>
+    <script type="module">
+      // Showroom for src/render/characters.js. URL params: hero=<id> (close-up), expr=<expression>,
+      // spin=0, steer=0, still=1 (freeze time, for screenshots).
+      import * as THREE from 'three';
+      import { CHARACTERS, makeCharacter, EXPRESSIONS } from '../src/render/characters.js';
+      import { makeToonLights, makeToonMaterial, addOutline, setOutlineVisible } from '../src/render/toon.js';
+
+      const qs = new URLSearchParams(location.search);
+      const canvas = document.getElementById('c');
+      const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+      renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color('#7cc8ff');
+      scene.fog = new THREE.Fog('#bfe9ff', 18, 40);
+      scene.add(makeToonLights('lake'));
+      const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 100);
+
+      // floor: candy-green grass + checker road pad
+      const floorMat = makeToonMaterial({ color: '#5fcf3a', rim: 0 });
+      const floor = new THREE.Mesh(new THREE.CircleGeometry(30, 40).rotateX(-Math.PI / 2), floorMat);
+      floor.position.y = -0.3;
+      scene.add(floor);
+
+      const COLS = 4;
+      const SX = 1.7;
+      const SZ = 1.95;
+      const plinthGeo = new THREE.CylinderGeometry(0.62, 0.66, 0.12, 28);
+      const seatGeo = new THREE.BoxGeometry(0.42, 0.22, 0.46);
+      const plinthMats = ['#ff4d6d', '#ffd21f', '#38b6ff', '#a66cff'].map((c) => makeToonMaterial({ color: c }));
+      const seatMat = makeToonMaterial({ color: '#2b2d44' });
+      const entries = [];
+      CHARACTERS.forEach((c, i) => {
+        const col = i % COLS;
+        const row = Math.floor(i / COLS);
+        const base = new THREE.Group();
+        base.position.set((col - (COLS - 1) / 2) * SX, 0, (row - 2) * SZ);
+        scene.add(base);
+        const plinth = new THREE.Mesh(plinthGeo, plinthMats[(col + row) % 4]);
+        plinth.position.y = -0.24;
+        base.add(plinth);
+        addOutline(plinth, { thickness: 0.02 });
+        const spin = new THREE.Group();
+        base.add(spin);
+        const seat = new THREE.Mesh(seatGeo, seatMat);
+        seat.position.set(-0.05, -0.08, 0);
+        spin.add(seat);
+        addOutline(seat, { thickness: 0.02 });
+        const hero = makeCharacter(c.id, { withWheel: true });
+        hero.position.set(0, 0.03, 0);
+        spin.add(hero);
+        spin.rotation.y = -Math.PI / 2 + (i % 3 - 1) * 0.5; // face the camera (+z), a bit varied
+        const tag = document.createElement('div');
+        tag.className = 'tag';
+        tag.innerHTML = `${c.name}<small>${c.ticker}</small>`;
+        tag.onclick = () => focus(i);
+        document.body.appendChild(tag);
+        entries.push({ c, base, spin, hero, tag, phase: i * 0.7, holder: new THREE.Object3D() });
+      });
+
+      const stats = document.getElementById('stats');
+      const maxTris = Math.max(...entries.map((e) => e.hero.userData.triangles));
+      // orbit camera
+      let focusIdx = -1;
+      let yaw = 0;
+      let pitch = 0.58;
+      let dist = 12.5;
+      const target = new THREE.Vector3(0, 0.2, 0);
+      const tTarget = target.clone();
+      let tDist = dist;
+      function focus(i, quiet = false) {
+        focusIdx = i;
+        const tauntEl = document.getElementById('taunt');
+        if (i < 0) { tTarget.set(0, 0.2, 0); tDist = 12.5; pitch = 0.58; tauntEl.style.display = 'none'; return; }
+        const e = entries[i];
+        tTarget.copy(e.base.position).add(new THREE.Vector3(0, 0.38, 0));
+        tDist = 2.6;
+        pitch = 0.2;
+        yaw = 0;
+        e.spin.rotation.y = -Math.PI / 2 + 0.5;
+        tauntEl.textContent = `${e.c.name} (${e.c.ticker}): "${e.c.taunt}"`;
+        tauntEl.style.display = 'block';
+        if (!quiet) e.hero.setExpression('smug', 1.2);
+      }
+      let drag = null;
+      canvas.addEventListener('pointerdown', (ev) => { drag = { x: ev.clientX, y: ev.clientY, yaw, pitch }; });
+      addEventListener('pointerup', () => { drag = null; });
+      addEventListener('pointermove', (ev) => {
+        if (!drag) return;
+        yaw = drag.yaw - (ev.clientX - drag.x) * 0.006;
+        pitch = Math.max(0.05, Math.min(1.35, drag.pitch + (ev.clientY - drag.y) * 0.005));
+      });
+      canvas.addEventListener('wheel', (ev) => { tDist = Math.max(1.2, Math.min(20, tDist * (1 + Math.sign(ev.deltaY) * 0.1))); }, { passive: true });
+
+      // buttons
+      let spinOn = qs.get('spin') !== '0';
+      let steerOn = qs.get('steer') !== '0';
+      let boost = false;
+      let cheer = false;
+      const pend = { hit: false, overtake: false };
+      const setExprAll = (name) => {
+        for (const e of entries) e.hero.setExpression(name);
+        document.querySelectorAll('[data-e]').forEach((b) => b.classList.toggle('on', b.dataset.e === name));
+      };
+      document.querySelectorAll('[data-e]').forEach((b) => (b.onclick = () => setExprAll(b.dataset.e)));
+      document.querySelectorAll('[data-a]').forEach((b) => (b.onclick = () => {
+        const a = b.dataset.a;
+        if (a === 'hit' || a === 'overtake') pend[a] = true;
+        if (a === 'cheer') { cheer = !cheer; b.classList.toggle('on', cheer); for (const e of entries) e.hero.cheer(cheer); }
+        if (a === 'steer') { steerOn = !steerOn; b.classList.toggle('on', steerOn); }
+        if (a === 'boost') { boost = !boost; b.classList.toggle('on', boost); }
+        if (a === 'spin') { spinOn = !spinOn; b.classList.toggle('on', spinOn); }
+        if (a === 'outline') { const on = !b.classList.contains('on'); b.classList.toggle('on', on); setOutlineVisible(scene, on); }
+        if (a === 'all') focus(-1);
+      }));
+      if (qs.get('expr') && EXPRESSIONS.includes(qs.get('expr'))) setExprAll(qs.get('expr'));
+      if (qs.get('hero')) focus(Math.max(0, CHARACTERS.findIndex((c) => c.id === qs.get('hero'))), true);
+      if (qs.get('cheer') === '1') { cheer = true; for (const e of entries) e.hero.cheer(true); }
+      const still = qs.get('still') === '1';
+      if (qs.get('clean') === '1') for (const id of ['hud', 'btns', 'taunt']) document.getElementById(id).style.visibility = 'hidden';
+      if (still) { target.copy(tTarget); dist = tDist; }
+
+      function resize() {
+        const w = innerWidth;
+        const h = innerHeight;
+        renderer.setSize(w, h, false);
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+      }
+      addEventListener('resize', resize);
+      resize();
+
+      const clock = new THREE.Clock();
+      let t = 0;
+      const v = new THREE.Vector3();
+      function frame() {
+        const dt = still ? 1 / 60 : Math.min(0.05, clock.getDelta());
+        t += dt;
+        target.lerp(tTarget, Math.min(1, dt * 5));
+        dist += (tDist - dist) * Math.min(1, dt * 5);
+        camera.position.set(
+          target.x + Math.sin(yaw) * Math.cos(pitch) * dist,
+          target.y + Math.sin(pitch) * dist,
+          target.z + Math.cos(yaw) * Math.cos(pitch) * dist,
+        );
+        camera.lookAt(target);
+        for (const e of entries) {
+          if (spinOn && !still) e.spin.rotation.y += dt * 0.6;
+          const steer = steerOn && !still ? Math.sin(t * 1.4 + e.phase) * 0.9 : 0;
+          e.hero.update(dt, { steer, accel: 0.8, boost, hit: pend.hit, overtake: pend.overtake });
+          v.set(0, 1.08, 0).add(e.base.position).project(camera);
+          const solo = focusIdx < 0 || focusIdx === entries.indexOf(e);
+        e.base.visible = solo; // close-up: hide the rows in front of the camera
+        const vis = v.z < 1 && solo;
+          e.tag.style.display = vis ? 'block' : 'none';
+          e.tag.style.left = `${(v.x * 0.5 + 0.5) * innerWidth}px`;
+          e.tag.style.top = `${(-v.y * 0.5 + 0.5) * innerHeight}px`;
+        }
+        pend.hit = false;
+        pend.overtake = false;
+        renderer.render(scene, camera);
+        const info = renderer.info.render;
+        stats.innerHTML = `draw calls: <b>${info.calls}</b> &middot; triangles: <b>${info.triangles}</b><br>triangles per hero (max): <b>${maxTris}</b>`;
+        requestAnimationFrame(frame);
+      }
+      frame();
+    </script>
+  </body>

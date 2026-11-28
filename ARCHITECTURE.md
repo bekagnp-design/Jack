@@ -1,6 +1,6 @@
 # Burn & Earn: architecture and contracts
 
-Read `DECISIONS.md` first. This file is the binding contract between modules. If you need
+Read `DECISIONS.md` first. Art direction and the cartoon-overhaul render contracts live in `ART.md`. This file is the binding contract between modules. If you need
 to change a contract, change it here as well and keep the old shape working.
 
 Stack: Vite 5, vanilla JS ES modules, three.js 0.169, Node 22 for tests (`node --test`).
@@ -27,6 +27,10 @@ src/sim/                DETERMINISTIC simulation, runs in browser and in Node (s
 src/render/             three.js renderer (reads snapshots only)
   index.js              createRenderer(canvas, track, opts)
   kart-model.js         makeKart(livery) -> THREE.Group
+  toon.js               cartoon toolkit: toon materials, outlines, vertex AO, PALETTE (see ART.md)
+  characters.js         20 driver heroes (CHARACTERS, makeCharacter)      -- contract in ART.md
+  kart-bodies.js        8 cosmetic kart bodies (makeKartBody)             -- contract in ART.md
+  comic.js              comic FX: BOOM/REKT bursts, coin rain, confetti   -- contract in ART.md
 src/ui/index.js         DOM overlay: menu, garage, HUD, touch buttons, results
 src/audio/index.js      Web Audio: engine, sfx, music (procedural)
 tests/*.test.js         node:test suites

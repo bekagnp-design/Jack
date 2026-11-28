@@ -1,35 +1,46 @@
-// Barriers along the wall line (where the sim pushes karts back): tyre walls on the
-// outside of bends, armco rails elsewhere. Two InstancedMeshes.
+// Barriers along the wall line (where the sim pushes karts back): chunky cartoon tyre stacks
+// in bright colours on the outside of bends, a rounded candy rail fence elsewhere.
+// Two InstancedMeshes (+ outlines on medium/high).
 import * as THREE from 'three';
 import { KERB_WIDTH } from '../../sim/track.js';
-import { GeoBuilder, hex } from './builder.js';
+import { makeToonMaterial, addOutline, themePalette } from '../toon.js';
+import { PartBuilder, PRIM } from './toonfx.js';
 
 const TYRE_SEG = 1.95; // m per tyre-wall instance (3 stacks)
-const ARMCO_SEG = 4; // m per armco instance
+const ARMCO_SEG = 4; // m per rail instance
 
-function tyreGeometry() {
-  const b = new GeoBuilder();
-  const black = hex('#1b1b1d');
-  const paint = [1, 1, 1]; // tinted per instance (red / white)
+function tyreGeometry(lowPoly = false) {
+  const tyreRing = new THREE.TorusGeometry(0.27, 0.13, lowPoly ? 3 : 4, lowPoly ? 6 : 8).rotateX(Math.PI / 2);
+  tyreRing.deleteAttribute('uv');
+  // three stacks of 3 fat tyres; vertex colour = black rubber with a white (tintable) band
+  const b = new PartBuilder();
   for (let k = 0; k < 3; k++) {
     const x = (k - 1) * 0.65;
-    b.cylinder(x, 0, 0, 0.5, 0.33, 6, black, null, false);
-    b.cylinder(x, 0, 0.5, 0.78, 0.335, 6, paint, black);
+    for (let t = 0; t < 3; t++) {
+      b.add(tyreRing, { pos: [x, 0.13 + t * 0.25, 0], scale: [1, 1.05, 1], color: t === 1 ? 0xffffff : 0x2a2440, rot: [0, k * 0.7 + t, 0] });
+    }
   }
-  return b.build();
+  const g = b.build();
+  g.deleteAttribute('aAnim');
+  tyreRing.dispose();
+  return g;
 }
 
 function armcoGeometry() {
-  const b = new GeoBuilder();
-  const steel = hex('#b9c0c6');
-  const post = hex('#7d858c');
-  b.box(0, 0.62, 0, 0, ARMCO_SEG / 2 + 0.05, 0.17, 0.05, { top: steel, side: steel });
-  b.box(0, 0.62, 0.06, 0, ARMCO_SEG / 2 + 0.05, 0.05, 0.02, hex('#d9dde0'));
-  b.box(-ARMCO_SEG / 2 + 0.1, 0.4, -0.08, 0, 0.06, 0.4, 0.06, post);
-  return b.build();
+  // rounded candy rail: two fat beams and a post with a ball top
+  const b = new PartBuilder();
+  const white = 0xfffaf0;
+  for (const y of [0.42, 0.78]) {
+    b.add(PRIM.cyl, { pos: [0, y, 0], rot: [0, 0, Math.PI / 2], scale: [0.09, ARMCO_SEG + 0.05, 0.09], color: white });
+  }
+  b.add(PRIM.cyl, { pos: [-ARMCO_SEG / 2 + 0.1, 0.45, -0.05], scale: [0.09, 0.9, 0.09], color: 0xffffff });
+  b.add(PRIM.tiny, { pos: [-ARMCO_SEG / 2 + 0.1, 0.95, -0.05], scale: 0.14, color: 0xffffff });
+  const g = b.build();
+  g.deleteAttribute('aAnim');
+  return g;
 }
 
-export function buildBarriers(track, { curvS, limits }) {
+export function buildBarriers(track, { curvS, limits, quality = 'medium' }) {
   const n = track.n;
   const tyres = [];
   const armco = [];
@@ -56,13 +67,14 @@ export function buildBarriers(track, { curvS, limits }) {
   }
   const group = new THREE.Group();
   group.name = 'barriers';
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const mat = makeToonMaterial({ vertexColors: true, rim: 0.25, shared: false, name: 'barriers' });
+  const P = themePalette('lake');
+  const tyreCols = [P.kerbA, P.accent[1], P.accent[2], '#ffffff', P.accent[3], '#3ddc84', P.accent[0], '#ff8c1a'].map((c) => new THREE.Color(c));
+  const railCols = ['#38b6ff', '#ff4d6d', '#ffd21f', '#a66cff'].map((c) => new THREE.Color(c));
   const m4 = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const up = new THREE.Vector3(0, 1, 0);
   const one = new THREE.Vector3(1, 1, 1);
-  const red = new THREE.Color('#d8282a');
-  const white = new THREE.Color('#f2f2f2');
   const place = (geo, list, colorFn) => {
     if (!list.length) return null;
     const mesh = new THREE.InstancedMesh(geo, mat, list.length);
@@ -77,8 +89,13 @@ export function buildBarriers(track, { curvS, limits }) {
     group.add(mesh);
     return mesh;
   };
-  place(tyreGeometry(), tyres, (i) => (i % 2 ? red : white));
-  place(armcoGeometry(), armco, () => white);
+  const tm = place(tyreGeometry(quality === 'low'), tyres, (i) => tyreCols[(i * 3 + (i >> 2)) % tyreCols.length]);
+  const am = place(armcoGeometry(), armco, (i) => railCols[Math.floor(i / 6) % railCols.length]);
+  if (tm) tm.name = 'tyre-stacks';
+  if (am) am.name = 'rail-fence';
+  group.userData.outline = (thickness) => {
+    for (const m of [tm, am]) if (m) addOutline(m, { thickness });
+  };
   group.userData.counts = { tyres: tyres.length, armco: armco.length };
   return group;
 }

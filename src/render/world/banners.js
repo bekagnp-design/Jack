@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { KERB_WIDTH } from '../../sim/track.js';
 import { bannerAtlas } from './logos.js';
 import { GeoBuilder, hex } from './builder.js';
+import { makeToonMaterial } from '../toon.js';
 
 /**
  * Banner board builder shared by trackside banners, the gantry and the paddock.
@@ -53,7 +54,10 @@ export function createBoardBuilder() {
       g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
       g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
       g.computeBoundingSphere();
-      const mat = new THREE.MeshLambertMaterial({ map: atlas.texture, emissive: 0xffffff, emissiveMap: atlas.texture, emissiveIntensity: 0.18 });
+      const mat = makeToonMaterial({ map: atlas.texture, rim: 0.2, shared: false, name: 'banner-boards' });
+      mat.emissive.set(0xffffff);
+      mat.emissiveMap = atlas.texture;
+      mat.emissiveIntensity = 0.3;
       const m = new THREE.Mesh(g, mat);
       m.name = 'banner-boards';
       return m;
@@ -63,7 +67,8 @@ export function createBoardBuilder() {
 
 export function buildBanners(track, boards, heightAt, limits) {
   const frame = new GeoBuilder();
-  const postCol = hex('#3a3f47');
+  const postCol = hex('#38b6ff');
+  const postTop = hex('#ffd21f');
   const W = 6.4;
   const H = 1.6;
   for (const b of track.banners) {
@@ -90,9 +95,10 @@ export function buildBanners(track, boards, heightAt, limits) {
     for (const s of [-1, 1]) {
       const px = x + rx * (W / 2 - 0.3) * s - fx * 0.08;
       const pz = z + rz * (W / 2 - 0.3) * s - fz * 0.08;
-      frame.box(px, y + (1.0 + H) / 2, pz, 0, 0.07, (1.0 + H) / 2 + 0.05, 0.07, postCol);
+      frame.box(px, y + (1.0 + H) / 2, pz, 0, 0.11, (1.0 + H) / 2 + 0.05, 0.11, postCol);
     }
-    frame.box(x - fx * 0.08, cy + H / 2 + 0.05, z - fz * 0.08, Math.atan2(rz, rx), W / 2, 0.05, 0.06, postCol);
+    frame.box(x - fx * 0.08, cy + H / 2 + 0.07, z - fz * 0.08, Math.atan2(rz, rx), W / 2 + 0.1, 0.08, 0.08, postTop);
+    frame.box(x - fx * 0.08, cy - H / 2 - 0.07, z - fz * 0.08, Math.atan2(rz, rx), W / 2 + 0.1, 0.08, 0.08, postTop);
   }
   return frame;
 }

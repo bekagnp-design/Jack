@@ -4,9 +4,11 @@ import { KERB_WIDTH } from '../../sim/track.js';
 import { GeoBuilder, hex } from './builder.js';
 
 export function buildBridges(track, heightAt, b = new GeoBuilder()) {
-  const wood = hex('#8a5f3a');
-  const woodDark = hex('#5e3e24');
-  const plank = hex('#a4774b');
+  // painted cartoon bridge (ART.md: wooden bridge painted red), cream rails, warm planks
+  const wood = hex('#e8304a');
+  const woodDark = hex('#a8203a');
+  const plank = hex('#f0b071');
+  const rail = hex('#fffaf0');
   const n = track.n;
   for (const br of track.bridges || []) {
     const len = (br.i1 - br.i0 + n) % n;
@@ -35,13 +37,13 @@ export function buildBridges(track, heightAt, b = new GeoBuilder()) {
       // plank walkways (between road edge and railing)
       for (const s of [-1, 1]) {
         const wm = (w + wl) / 2;
-        b.box(cx + nx * wm * s, y - 0.03, cz + nz * mid * s, heading, segLen, 0.04, (wl - w) / 2 + 0.05, k % 2 ? plank : wood);
+        b.box(cx + nx * wm * s, y - 0.03, cz + nz * wm * s, heading, segLen, 0.04, (wl - w) / 2 + 0.05, k % 2 ? plank : hex('#e09a5c'));
         // fascia beam
         b.box(cx + nx * (wl + 0.12) * s, y - 0.35, cz + nz * (wl + 0.12) * s, heading, segLen, 0.42, 0.1, woodDark);
         // railing: top rail + mid rail, post every 2 samples
-        b.box(cx + nx * (wl - 0.05) * s, y + 1.0, cz + nz * (wl - 0.05) * s, heading, segLen, 0.07, 0.07, wood);
+        b.box(cx + nx * (wl - 0.05) * s, y + 1.0, cz + nz * (wl - 0.05) * s, heading, segLen, 0.1, 0.1, rail);
         b.box(cx + nx * (wl - 0.05) * s, y + 0.5, cz + nz * (wl - 0.05) * s, heading, segLen, 0.05, 0.05, wood);
-        if (k % 2 === 0) b.box(ax + nx * (wl - 0.05) * s, y + 0.5, az + nz * (wl - 0.05) * s, heading, 0.09, 0.55, 0.09, woodDark);
+        if (k % 2 === 0) b.box(ax + nx * (wl - 0.05) * s, y + 0.55, az + nz * (wl - 0.05) * s, heading, 0.13, 0.6, 0.13, wood);
       }
       // trestles every 6 m below the deck
       if (k % 6 === 3) {

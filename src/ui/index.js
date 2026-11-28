@@ -16,14 +16,20 @@
 //                            // updateHud() reads snapshot.events (last tick only).
 //     setPreview(fn)         // garage 3D preview hook, see handlers.preview
 //     getSettings(), setLanguage('ka'|'en'), getLanguage(), toast(text), haptic(kind), dispose()
+//     showTracks(), getTrackId(), setTrackId(id)   // track select (lake | moon | city)
 //   }
-//   handlers: { onStart(livery), onRestart(), onMenu(), onToggleMusic(on), onToggleSfx(on),
+//   handlers: { onStart(livery, trackId), onRestart(), onMenu(), onToggleMusic(on), onToggleSfx(on),
 //     onQuality?(level), onLanguage?(lang), onPause?(paused), onLiveryChange?(livery),
-//     track?, preview?(hostElement, livery) -> {update(livery), dispose()} | void }
-//   If no preview is given (or it throws / returns nothing), a flat 2D kart card is shown.
+//     onTrackChange?(trackId), track?,
+//     preview?(hostElement, livery) -> {update(livery), dispose()} | void }
+//   livery = garage selection {character, body, color, coin, number} (roster.js
+//   sanitizeSelection); persisted in localStorage 'be.livery', the track in 'be.track'.
+//   Flow: menu RACE -> track select -> race; garage (driver carousel / kart body / paint)
+//   -> NEXT -> track select. If no preview is given (or it throws / returns nothing), a flat
+//   2D hero + kart card is shown instead.
 
 import './ui.css';
-import { COINS, coinById } from '../sim/liveries.js';
+import { COINS } from '../sim/liveries.js';
 import { sampleAt } from '../sim/track.js';
 import { t, ordinal, detectLang } from './i18n.js';
 import {
@@ -33,7 +39,6 @@ import {
   finishToRaceTicks,
   countdownLabel,
   sanitizeSettings,
-  sanitizeLivery,
   wrapNumber,
   leaderboardStub,
   createWrongWay,
@@ -42,10 +47,17 @@ import { ITEM_ICONS, FLAME_LOGO, coinSticker, kartCard } from './icons.js';
 import { initTelegram, haptic as rawHaptic, tgLanguageCode, tgUserName } from './telegram.js';
 import { createControls } from './controls.js';
 import { createMinimap } from './minimap.js';
+import {
+  HEROES, HERO_IDS, BODIES, TRACK_LIST, heroInfo, bodyInfo, trackInfo, sanitizeSelection, sanitizeTrackId, stepIndex,
+} from './roster.js';
+import { heroFace, bodyIcon, trackArt, garageFallback } from './art.js';
 
 const K_LIVERY = 'be.livery';
 const K_SETTINGS = 'be.settings';
 const K_STATS = 'be.stats';
+const K_TRACK = 'be.track';
+const K_BEST = (id) => `be.best.${id}`; // written by main.js (best finish per track)
+const GARAGE_TABS = ['hero', 'kart', 'paint'];
 const ITEM_ORDER = ['rocket', 'oil', 'turbo', 'shield', 'bomb'];
 const SPEED_MAX_KMH = 120;
 
@@ -64,7 +76,10 @@ const save = (k, v) => {
 
 export function createUI(root, handlers = {}) {
   let settings = sanitizeSettings(load(K_SETTINGS));
-  let livery = sanitizeLivery(load(K_LIVERY));
+  let livery = sanitizeSelection(load(K_LIVERY));
+  let trackId = sanitizeTrackId(load(K_TRACK));
+  let garageTab = 'hero';
+  let tracksBack = 'menu';
   let stats = { races: 0, wins: 0, bestTicks: 0, bestLapTicks: 0, ...(load(K_STATS) || {}) };
   let lang = detectLang({
     saved: settings.lang,
@@ -74,7 +89,7 @@ export function createUI(root, handlers = {}) {
   let previewFn = handlers.preview || null;
   let previewInst = null;
   let track = handlers.track || null;
-  let screen = null; // 'menu' | 'garage' | 'settings' | 'leaderboard' | 'hud' | 'results' | null
+  let screen = null; // 'menu' | 'garage' | 'tracks' | 'settings' | 'leaderboard' | 'hud' | 'results' | null
   let lastResult = null;
   let paused = false;
   let externalEvents = false;
@@ -92,6 +107,7 @@ export function createUI(root, handlers = {}) {
   const screens = {
     menu: $('menu'),
     garage: $('garage'),
+    tracks: $('tracks'),
     settings: $('settings'),
     leaderboard: $('leaderboard'),
     hud: $('hud'),
@@ -118,6 +134,7 @@ export function createUI(root, handlers = {}) {
     if (screen === 'leaderboard') renderLeaderboard();
     if (screen === 'results' && lastResult) renderResults(lastResult);
     if (screen === 'garage') renderGarage();
+    if (screen === 'tracks') renderTracks();
   }
   function setLanguage(l) {
     if (l !== 'ka' && l !== 'en') return;
@@ -134,7 +151,7 @@ export function createUI(root, handlers = {}) {
     screen = name;
     for (const [k, el] of Object.entries(screens)) el.classList.toggle('is-on', k === name);
     wrap.dataset.screen = name || 'none';
-    const back = { garage: showMenu, settings: showMenu, leaderboard: showMenu, results: () => handlers.onMenu ? handlers.onMenu() : showMenu() }[name];
+    const back = { garage: showMenu, tracks: () => tracksBackFn(), settings: showMenu, leaderboard: showMenu, results: () => handlers.onMenu ? handlers.onMenu() : showMenu() }[name];
     tgc.setBack(back || null);
     if (name !== 'hud') {
       controls.reset();
@@ -148,6 +165,15 @@ export function createUI(root, handlers = {}) {
     show('garage');
     renderGarage();
     openPreview();
+  }
+  function showTracks(from) {
+    tracksBack = from === 'garage' ? 'garage' : 'menu';
+    show('tracks');
+    renderTracks();
+  }
+  function tracksBackFn() {
+    if (tracksBack === 'garage') showGarage();
+    else showMenu();
   }
   function showSettings() {
     show('settings');
@@ -167,11 +193,22 @@ export function createUI(root, handlers = {}) {
 
   // ----------------------------------------------------------- menu / actions
   const actions = {
-    play: () => {
+    play: () => showTracks(screen === 'garage' ? 'garage' : 'menu'),
+    start: () => {
       tgc.requestBrowserFullscreen();
-      handlers.onStart?.(livery);
+      handlers.onStart?.({ ...livery }, trackId);
     },
+    track: (el) => {
+      const same = el.dataset.v === trackId;
+      setTrackId(el.dataset.v);
+      if (same) actions.start();
+    },
+    tracksBack: () => tracksBackFn(),
     garage: showGarage,
+    tab: (el) => setTab(el.dataset.v),
+    hero: (el) => pickHero(el.dataset.v),
+    heroStep: (el) => stepHero(Number(el.dataset.d) || 1),
+    body: (el) => updateLivery({ body: el.dataset.v }),
     settings: showSettings,
     leaderboard: showLeaderboard,
     back: showMenu,

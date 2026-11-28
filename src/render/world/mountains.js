@@ -1,64 +1,70 @@
-// Low-poly mountain backdrop: jagged flat-shaded cones with snow caps and aerial haze
-// baked into vertex colours (not fogged, so they read as silhouettes on the horizon).
+// Cartoon mountain backdrop: big soft gumdrop peaks in lavender / periwinkle / lilac with
+// wavy "icing" snow caps and a green skirt at the base, toon shaded (smooth normals, banded
+// light), aerial haze baked into vertex colours (not fogged: they read as a skyline).
 import * as THREE from 'three';
 import { prng } from './noise.js';
 import { SKY } from './sky.js';
+import { makeToonMaterial, themePalette } from '../toon.js';
 
-const ROCK = new THREE.Color('#66717f');
-const ROCK2 = new THREE.Color('#77757a');
-const FOREST = new THREE.Color('#2f4a35');
-const SNOW = new THREE.Color('#f4f7fb');
+const PAL = themePalette('lake');
+const HUES = ['#7b8fd1', '#8f86d9', '#6f9fd8', '#a08bd6', '#7fa0e0'].map((h) => new THREE.Color(h));
+const FOREST = new THREE.Color('#3e9e2a');
+const SNOW = new THREE.Color(PAL.snow);
 const HAZE = new THREE.Color(SKY.horizon);
+const FOG = new THREE.Color(PAL.fog);
 
-function addPeak(pos, col, rand, m, heightAt, haze) {
-  const SEG = 13;
-  const RINGS = [0, 0.3, 0.55, 0.75, 0.9];
-  const ringPts = [];
-  const tilt = (rand() - 0.5) * 0.25;
-  for (let r = 0; r < RINGS.length; r++) {
-    const f = RINGS[r];
-    const ring = [];
-    for (let k = 0; k < SEG; k++) {
-      const a = (k / SEG) * Math.PI * 2 + r * 0.37;
-      const jag = 0.72 + rand() * 0.5;
-      const rad = m.r * Math.pow(1 - f, 1.05) * jag;
-      const x = m.x + Math.cos(a) * rad + tilt * m.r * f;
-      const z = m.z + Math.sin(a) * rad;
-      const y = r === 0 ? heightAt(x, z) - 6 : heightAt(m.x, m.z) - 6 + m.h * f * (0.85 + rand() * 0.3);
-      ring.push([x, y, z]);
-    }
-    ringPts.push(ring);
-  }
-  const top = [m.x + tilt * m.r, heightAt(m.x, m.z) - 6 + m.h, m.z];
-  const snowLine = 0.58 + rand() * 0.1;
-  const baseY = heightAt(m.x, m.z) - 6;
+function addPeak(pos, col, idx, rand, m, heightAt, haze) {
+  const SEG = 28;
+  const RINGS = 14;
+  const base = pos.length / 3;
+  const baseY = heightAt(m.x, m.z) - 8;
+  const hue = HUES[Math.floor(rand() * HUES.length)];
+  const lean = (rand() - 0.5) * 0.25;
+  const snowLine = 0.6 + rand() * 0.12;
+  const lobes = 2 + Math.floor(rand() * 3);
+  const lobePh = rand() * 6.28;
+  const wav = 3 + Math.floor(rand() * 3);
   const c = new THREE.Color();
-  const shade = (p) => {
-    const f = Math.min(1, Math.max(0, (p[1] - baseY) / m.h));
-    if (f > snowLine + (rand() - 0.5) * 0.08) c.copy(SNOW);
-    else if (f < 0.22) c.copy(FOREST).lerp(ROCK, f / 0.22);
-    else c.copy(ROCK).lerp(ROCK2, rand());
-    c.lerp(HAZE, haze * (1 - f * 0.45));
-    return [c.r, c.g, c.b];
-  };
-  const tri = (a, b, d) => {
-    pos.push(...a, ...b, ...d);
-    // flat colour per face from its highest vertex for crisp snow edges
-    const hi = a[1] > b[1] ? (a[1] > d[1] ? a : d) : b[1] > d[1] ? b : d;
-    const cc = shade([0, (a[1] + b[1] + d[1]) / 3 * 0.4 + hi[1] * 0.6, 0]);
-    for (let k = 0; k < 3; k++) col.push(...cc);
-  };
-  for (let r = 0; r < RINGS.length - 1; r++) {
-    const A = ringPts[r];
-    const B = ringPts[r + 1];
+  for (let r = 0; r <= RINGS; r++) {
+    const f = r / RINGS; // 0 base .. 1 top
+    // gumdrop profile: steep sides, rounded shoulder, soft top
+    const prof = Math.pow(1 - f, 0.62) * (1 - 0.15 * f);
+    for (let k = 0; k < SEG; k++) {
+      const a = (k / SEG) * Math.PI * 2;
+      const bump = 1 + 0.12 * Math.sin(a * lobes + lobePh) * (1 - f * 0.5);
+      const rad = m.r * prof * bump;
+      const x = m.x + Math.cos(a) * rad + lean * m.r * f;
+      const z = m.z + Math.sin(a) * rad;
+      const y = r === 0 ? Math.min(heightAt(x, z), baseY + 8) - 8 : baseY + m.h * f;
+      pos.push(x, y, z);
+      // colour: green skirt -> hue -> wavy icing snow cap
+      const sl = snowLine + 0.05 * Math.sin(a * wav + lobePh);
+      if (f > sl) c.copy(SNOW);
+      else if (f < 0.12) c.copy(FOREST).lerp(hue, f / 0.12);
+      else c.copy(hue).multiplyScalar(0.92 + 0.12 * f);
+      c.lerp(HAZE, haze * (1 - f * 0.4));
+      // feet dissolve into the fog colour so peaks never look like they float
+      c.lerp(FOG, Math.max(0, 1 - f / 0.28) * 0.9);
+      col.push(c.r, c.g, c.b);
+    }
+  }
+  // top cap vertex
+  const top = pos.length / 3;
+  pos.push(m.x + lean * m.r, baseY + m.h * 1.01, m.z);
+  c.copy(SNOW).lerp(HAZE, haze * 0.6);
+  col.push(c.r, c.g, c.b);
+  for (let r = 0; r < RINGS; r++) {
     for (let k = 0; k < SEG; k++) {
       const k1 = (k + 1) % SEG;
-      tri(A[k], B[k], A[k1]);
-      tri(A[k1], B[k], B[k1]);
+      const a0 = base + r * SEG + k;
+      const a1 = base + r * SEG + k1;
+      const b0 = a0 + SEG;
+      const b1 = a1 + SEG;
+      idx.push(a0, b0, a1, a1, b0, b1);
     }
   }
-  const L = ringPts[RINGS.length - 1];
-  for (let k = 0; k < SEG; k++) tri(L[k], top, L[(k + 1) % SEG]);
+  const lastRing = base + RINGS * SEG;
+  for (let k = 0; k < SEG; k++) idx.push(lastRing + k, top, lastRing + ((k + 1) % SEG));
 }
 
 /**
@@ -94,16 +100,20 @@ export function buildMountains(track, heightAt) {
   const rand = prng(4243);
   const pos = [];
   const col = [];
+  const idx = [];
   const { near, far } = backdropMountains(track);
-  for (const m of near) addPeak(pos, col, rand, m, heightAt, 0.42);
-  for (const m of far) addPeak(pos, col, rand, m, heightAt, 0.6);
+  // bigger and rounder than the realistic build: fun silhouettes on every side
+  for (const m of near) addPeak(pos, col, idx, rand, { ...m, h: m.h * 1.25, r: m.r * 1.05 }, heightAt, 0.22);
+  for (const m of far) addPeak(pos, col, idx, rand, { ...m, h: m.h * 1.3, r: m.r * 0.95 }, heightAt, 0.38);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(pos.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, fog: false });
+  const mat = makeToonMaterial({ vertexColors: true, rim: 0.3, fog: false, shared: false, name: 'mountains' });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'mountains';
+  mesh.userData.noOutline = true;
   return mesh;
 }

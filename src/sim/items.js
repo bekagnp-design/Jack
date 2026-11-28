@@ -19,7 +19,7 @@ import { atan2, angleDiff, clamp, cos, q, sin, wrapAngle } from './math.js';
 import { sampleAt, surfaceAt } from './track.js';
 
 // Tuning (these intentionally override constants.js where the race spec differs).
-export const BOX_RESPAWN = 3 * 60;
+export const BOX_RESPAWN = Math.round(4.5 * 60); // audit: 3 s -> 4.5 s (item uses per race were up to ~50)
 export const SHIELD_DURATION = 8 * 60;
 export const TURBO_DURATION = Math.round(1.5 * 60);
 export const OIL_SPIN_TICKS = Math.round(1.2 * 60);
@@ -39,7 +39,7 @@ const BOMB_CONTACT_R = 1.6;
 const DT = 1 / 60;
 
 /**
- * Pick up item boxes: any kart overlapping an active box takes it (box respawns after 3 s).
+ * Pick up item boxes: any kart overlapping an active box takes it (box respawns after 4.5 s).
  * A kart that already holds an item still breaks the box but gets nothing.
  * @param {import('./race.js').RaceState} state
  */
@@ -295,6 +295,8 @@ function explode(state, it) {
   for (const k of state.karts) {
     const dx = k.x - it.x;
     const dz = k.z - it.z;
+    // the dropper is immune while the bomb is still arming (someone ran into it at once)
+    if (k.id === it.owner && it.armTicks > 0) continue;
     if (dx * dx + dz * dz <= BOMB_RADIUS * BOMB_RADIUS) hitKart(state, k, 'bomb', it.owner);
   }
 }

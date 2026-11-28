@@ -1,8 +1,10 @@
-// Cheap animated water: one ShaderMaterial shared by lake, stream and pond (one merged
-// mesh). Analytic ripple normals from a few travelling waves, fresnel blend between a
-// deep colour and the sky colour, sun glint, scene fog, tone mapping.
+// Stylised cartoon water: one ShaderMaterial shared by lake, stream and pond (one merged
+// mesh). Hard colour bands deep -> turquoise -> shallow, a solid white foam lip at the
+// shore, animated foam rings travelling to the shore, drifting wave dashes and twinkling
+// star sparkles. Scene fog, tone mapping. `shore` attribute: 0 = open water, 1 = shore.
 import * as THREE from 'three';
 import { streamWaterY, pondWaterY } from './terrain.js';
+import { themePalette } from '../toon.js';
 
 const VERT = /* glsl */ `
 attribute float shore;
@@ -21,39 +23,51 @@ void main() {
 const FRAG = /* glsl */ `
 uniform float uTime;
 uniform vec3 uDeep;
+uniform vec3 uWater;
 uniform vec3 uShallow;
-uniform vec3 uSky;
+uniform vec3 uFoam;
 uniform vec3 uSunDir;
-uniform vec3 uSunColor;
 varying vec3 vWorld;
 varying float vShore;
 #include <fog_pars_fragment>
-vec2 wave(vec2 p, vec2 dir, float freq, float speed, float amp) {
-  float ph = dot(p, dir) * freq + uTime * speed;
-  return dir * (cos(ph) * freq * amp);
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 p) {
+  vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 void main() {
   vec2 p = vWorld.xz;
-  vec2 g = wave(p, vec2(0.80, 0.60), 0.55, 1.3, 0.05)
-         + wave(p, vec2(-0.45, 0.89), 0.9, 1.7, 0.03)
-         + wave(p, vec2(0.99, -0.14), 1.7, 2.3, 0.015)
-         + wave(p, vec2(-0.7, -0.71), 3.1, 3.1, 0.008);
-  vec3 n = normalize(vec3(-g.x, 1.0, -g.y));
-  vec3 v = normalize(cameraPosition - vWorld);
-  float ndv = max(dot(n, v), 0.0);
-  float fres = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
-  vec3 base = mix(uDeep, uShallow, vShore);
-  vec3 col = mix(base, uSky, clamp(fres, 0.0, 1.0));
-  vec3 r = reflect(-v, n);
-  float spec = pow(max(dot(r, uSunDir), 0.0), 120.0);
-  col += uSunColor * spec * 1.6;
+  float wob = vnoise(p * 0.08 + uTime * 0.05) - 0.5;
+  float s = clamp(vShore + wob * 0.08, 0.0, 1.0);
+  // hard toon colour bands
+  vec3 col = uDeep;
+  col = mix(col, uWater, step(0.42, s));
+  col = mix(col, uShallow, step(0.8, s));
+  // drifting wave dashes (lighter streaks), broken up by noise
+  float wl = sin(p.x * 0.35 + p.y * 0.12 + uTime * 0.9 + vnoise(p * 0.15) * 4.0);
+  float dash = step(0.93, wl) * step(0.45, vnoise(p * 0.3 + uTime * 0.1));
+  col = mix(col, uShallow, dash * 0.7);
+  // foam rings rolling towards the shore
+  float ring = fract(s * 2.2 - uTime * 0.18);
+  float ringMask = smoothstep(0.55, 0.7, s) * step(0.86, ring) * step(0.35, vnoise(p * 0.5 + 3.0));
+  col = mix(col, uFoam, ringMask * 0.85);
+  // solid foam lip at the shore, scalloped edge
+  float lip = step(0.93 - vnoise(p * 0.6 + uTime * 0.2) * 0.05, s);
+  col = mix(col, uFoam, lip);
+  // twinkling star sparkles (one per 3 m cell, blinking at random times)
+  vec2 cell = floor(p / 3.0);
+  vec2 cp = fract(p / 3.0) - 0.5 - (vec2(hash(cell), hash(cell + 7.0)) - 0.5) * 0.6;
+  float tw = pow(max(0.0, sin(uTime * 2.5 + hash(cell + 3.0) * 40.0)), 24.0);
+  float star = (1.0 - smoothstep(0.0, 0.06, abs(cp.x) * abs(cp.y) * 40.0 + length(cp) * 0.6)) * tw;
+  col = mix(col, vec3(1.0), clamp(star * (1.0 - lip), 0.0, 1.0));
   gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
   #include <fog_fragment>
 }`;
 
-export function createWaterMaterial({ sunDir, skyColor }) {
+export function createWaterMaterial({ sunDir, theme = 'lake' } = {}) {
+  const P = themePalette(theme);
   return new THREE.ShaderMaterial({
     vertexShader: VERT,
     fragmentShader: FRAG,
@@ -63,11 +77,11 @@ export function createWaterMaterial({ sunDir, skyColor }) {
       THREE.UniformsLib.fog,
       {
         uTime: { value: 0 },
-        uDeep: { value: new THREE.Color('#1d4a5e') },
-        uShallow: { value: new THREE.Color('#3f7f78') },
-        uSky: { value: new THREE.Color(skyColor) },
-        uSunDir: { value: sunDir.clone().normalize() },
-        uSunColor: { value: new THREE.Color('#fff2d8') },
+        uDeep: { value: new THREE.Color(P.waterDeep || '#1478c8') },
+        uWater: { value: new THREE.Color(P.water || '#2fc3e8') },
+        uShallow: { value: new THREE.Color('#7fe6f2') },
+        uFoam: { value: new THREE.Color(P.foam || '#ffffff') },
+        uSunDir: { value: (sunDir || new THREE.Vector3(0, 1, 0)).clone().normalize() },
       },
     ]),
   });
@@ -79,7 +93,7 @@ export function buildWaterGeometry(track) {
   const pos = [];
   const shore = [];
   const idx = [];
-  const disc = (cx, cz, rx, rz, y, rings = 6, seg = 56, over = 1.06) => {
+  const disc = (cx, cz, rx, rz, y, rings = 12, seg = 64, over = 1.16) => {
     const base = pos.length / 3;
     pos.push(cx, y, cz);
     shore.push(0);
@@ -88,7 +102,7 @@ export function buildWaterGeometry(track) {
       for (let k = 0; k < seg; k++) {
         const a = (k / seg) * Math.PI * 2;
         pos.push(cx + Math.cos(a) * rx * f, y, cz + Math.sin(a) * rz * f);
-        shore.push(Math.min(1, Math.max(0, (f - 0.7) / 0.35)));
+        shore.push(Math.min(1, Math.max(0, (f - 0.6) / 0.52)));
       }
     }
     for (let k = 0; k < seg; k++) idx.push(base, base + 1 + ((k + 1) % seg), base + 1 + k);
@@ -138,11 +152,13 @@ export function buildWaterGeometry(track) {
       tz /= l;
       const y = streamWaterY(st, acc[k] / total);
       pos.push(dense[k].x + tz * hw, y, dense[k].z - tx * hw);
+      pos.push(dense[k].x, y, dense[k].z);
       pos.push(dense[k].x - tz * hw, y, dense[k].z + tx * hw);
-      shore.push(1, 1);
+      shore.push(1, 0.5, 1);
       if (k > 0) {
-        const o = base + (k - 1) * 2;
-        idx.push(o, o + 2, o + 1, o + 1, o + 2, o + 3);
+        const o = base + (k - 1) * 3;
+        idx.push(o, o + 3, o + 1, o + 1, o + 3, o + 4);
+        idx.push(o + 1, o + 4, o + 2, o + 2, o + 4, o + 5);
       }
     }
     if (st.pond) disc(st.pond.x, st.pond.z, st.pond.r, st.pond.r, pondWaterY(st), 3, 32, 1.12);

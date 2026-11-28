@@ -1,31 +1,44 @@
-// Item visuals + effects. Owned by the RENDER (kart art / fx) builder.
+// Item visuals + effects (cartoon style, ART.md sections 2 and 9). Owned by the RENDER
+// (kart art / fx) builder.
 //
 // CONTRACT:
 //   createFx(scene, opts?) -> {
 //     sync(snapshot, alpha, prevSnapshot?, dt?)  // once per rendered frame
 //     event(e)                                   // sim events (every tick's events)
-//     dispose()
-//     setQuality(level), group
+//     dispose(), reset()
+//     setQuality(level), group, comic            // comic = createComic() handle (comic.js)
 //   }
 //   opts: { track?: Track (ground heights for items), quality?: 'low'|'medium'|'high',
-//           autoEvents?: boolean (default true) }
+//           autoEvents?: boolean (default true), playerId?: number (default: the kart
+//           with isPlayer in the snapshot, else 0) }
 //
 // Reads snapshots only. Interpolates karts/items between the previous and current
 // snapshot (the previous one is remembered by tick if prevSnapshot is not passed).
 // Events: call event(e) for every tick's events (main.js forwards them). Until event() is
 // called once, sync() consumes snapshot.events itself (autoEvents) so effects work even if
 // nobody forwards events; after the first event() call it stops, to avoid doubles.
+// Besides the sim events, fx derives 'overtake' {kartId, place} from snapshot ranks (and
+// accepts it through event() too) and dust on landing / surface changes.
 //
-// Everything is pooled and drawn with a handful of draw calls:
-//   item boxes (2 instanced) | rockets (1 instanced) | flames (1 instanced, rockets + turbo)
-//   oil slicks (1 instanced) | bombs (1 instanced) | shields (1 instanced)
-//   explosions (2 instanced: fireball + ground shockwave) | skid marks (1 ribbon buffer)
-//   particles (2 Points: alpha-blended smoke/dust/confetti + additive fire/sparks)
+// Comic wiring (comic.js):  hit by rocket -> POW | bomb_explode -> BOOM + puffs |
+//   oil_spin -> REKT | turbo -> TO THE MOON (+ speed lines while the player boosts) |
+//   shield_block -> HODL! | countdown GO -> GM | big player bump -> BONK! |
+//   overtake -> coin rain (+ ZOOM for the player) | finish -> WAGMI / NGMI + confetti |
+//   spinning karts -> dizzy stars | grass/kerb/landing -> cartoon dust puffs.
+//
+// Everything is pooled and drawn with a handful of draw calls (outlines +1 each, hidden
+// on 'low'):
+//   gift boxes (body + outline, ribbons, "?" coins: 4 instanced) | rockets (1 + outline)
+//   flames (1) | oil puddles (1) + banana peels (1 + outline) | bombs (1 + outline)
+//   shields (1) | explosions (2: flash + shockwave) | skid marks (1 ribbon buffer)
+//   particles (2 Points: toon smoke/dust/confetti + additive fire/sparks) | comic (<= 8)
 // Render-side only: Math.random/Math.sin are fine here (never in src/sim).
 
 import * as THREE from 'three';
 import { EXHAUST_OFFSET, REAR_WHEEL_OFFSETS } from './kart-model.js';
 import { coinById } from '../sim/liveries.js';
+import { PALETTE, INK, makeToonMaterial, addOutline, bakeVertexAO } from './toon.js';
+import { createComic } from './comic.js';
 
 const DT = 1 / 60;
 const MAX_BOXES = 32;
@@ -48,6 +61,7 @@ function lerpAngle(a, b, t) {
 }
 const rnd = Math.random;
 const rs = (s) => (rnd() * 2 - 1) * s;
+const easeOutBack = (x) => 1 + 3.2 * (x - 1) ** 3 + 2.2 * (x - 1) ** 2;
 
 function makeCanvas(w, h) {
   if (typeof document !== 'undefined' && document.createElement) {
@@ -70,95 +84,97 @@ function canvasTex(cv) {
 // ---------------------------------------------------------------------------------------
 // Procedural textures
 
-function boxFaceTexture() {
-  const cv = makeCanvas(128, 128);
-  if (!cv) return null;
-  const c = cv.getContext('2d');
-  // faint glassy fill + rainbow neon frame
-  const g = c.createLinearGradient(0, 0, 128, 128);
-  g.addColorStop(0, 'rgba(255,255,255,0.28)');
-  g.addColorStop(1, 'rgba(160,220,255,0.12)');
-  c.fillStyle = g;
-  c.fillRect(0, 0, 128, 128);
-  const fr = c.createLinearGradient(0, 0, 128, 0);
-  ['#ff4d6d', '#ffb020', '#ffe94d', '#4dff88', '#3ad7ff', '#a66bff'].forEach((col, i, a) => fr.addColorStop(i / (a.length - 1), col));
-  c.strokeStyle = fr;
-  c.lineWidth = 12;
-  c.strokeRect(6, 6, 116, 116);
-  c.strokeStyle = 'rgba(255,255,255,0.9)';
-  c.lineWidth = 2;
-  c.strokeRect(13, 13, 102, 102);
-  // shine streak
-  c.fillStyle = 'rgba(255,255,255,0.35)';
-  c.beginPath();
-  c.moveTo(20, 20);
-  c.lineTo(54, 20);
-  c.lineTo(20, 54);
-  c.fill();
-  return canvasTex(cv);
-}
-
 function coinTexture() {
-  // whole canvas gold (cylinder side samples the corner), "?" coin face in the middle
+  // "?" coin: whole canvas gold (cylinder side samples the corner), ink ring, chunky "?"
   const cv = makeCanvas(128, 128);
   if (!cv) return null;
   const c = cv.getContext('2d');
-  c.fillStyle = '#c8901a';
+  c.fillStyle = PALETTE.fx.coinRim;
   c.fillRect(0, 0, 128, 128);
-  const g = c.createRadialGradient(46, 40, 6, 64, 64, 62);
-  g.addColorStop(0, '#fff6c0');
-  g.addColorStop(0.35, '#ffd23f');
-  g.addColorStop(1, '#b07a10');
-  c.fillStyle = g;
+  c.fillStyle = PALETTE.ink;
   c.beginPath();
-  c.arc(64, 64, 60, 0, Math.PI * 2);
+  c.arc(64, 64, 62, 0, Math.PI * 2);
   c.fill();
-  c.strokeStyle = '#8a5a08';
+  c.fillStyle = PALETTE.fx.coin;
+  c.beginPath();
+  c.arc(64, 64, 56, 0, Math.PI * 2);
+  c.fill();
+  // toon highlight crescent + inner ring
+  c.fillStyle = '#ffe58a';
+  c.beginPath();
+  c.arc(64, 64, 46, Math.PI * 0.95, Math.PI * 1.75);
+  c.arc(70, 70, 46, Math.PI * 1.75, Math.PI * 0.95, true);
+  c.fill();
+  c.strokeStyle = PALETTE.fx.coinRim;
   c.lineWidth = 5;
   c.beginPath();
-  c.arc(64, 64, 50, 0, Math.PI * 2);
+  c.arc(64, 64, 46, 0, Math.PI * 2);
   c.stroke();
-  c.font = 'bold 76px Arial, Helvetica, sans-serif';
+  c.font = '900 72px "Arial Black", Arial, sans-serif';
   c.textAlign = 'center';
   c.textBaseline = 'middle';
-  c.lineWidth = 8;
-  c.strokeStyle = '#7a4a00';
+  c.lineJoin = 'round';
+  c.lineWidth = 12;
+  c.strokeStyle = PALETTE.ink;
   c.strokeText('?', 64, 68);
-  c.fillStyle = '#ffffff';
+  c.fillStyle = PALETTE.white;
   c.fillText('?', 64, 68);
   return canvasTex(cv);
 }
 
 function oilTexture() {
+  // cartoon puddle: glossy violet-black blob with a thick ink outline, toon bands,
+  // white highlight swooshes and a few splash droplets
   const cv = makeCanvas(256, 256);
   if (!cv) return null;
   const c = cv.getContext('2d');
   c.clearRect(0, 0, 256, 256);
-  // irregular blob = several overlapping dark ellipses
-  const blobs = [[128, 128, 92, 80], [80, 110, 52, 44], [176, 150, 56, 48], [140, 70, 44, 36], [100, 182, 46, 34], [196, 96, 30, 26], [54, 160, 24, 20]];
-  c.fillStyle = 'rgba(8,8,10,0.92)';
-  for (const [x, y, rx, ry] of blobs) {
+  const blobs = [[128, 128, 84, 72], [82, 112, 46, 40], [172, 148, 50, 42], [138, 76, 40, 32], [102, 176, 40, 30], [190, 100, 26, 22]];
+  const drops = [[40, 70, 11], [222, 186, 9], [212, 58, 7], [52, 204, 8]];
+  const shape = (grow) => {
     c.beginPath();
-    c.ellipse(x, y, rx, ry, (x * 0.03) % 3, 0, Math.PI * 2);
-    c.fill();
-  }
-  // oily rainbow sheen
+    for (const [x, y, rx, ry] of blobs) {
+      c.moveTo(x + rx + grow, y);
+      c.ellipse(x, y, rx + grow, ry + grow, 0, 0, Math.PI * 2);
+    }
+    for (const [x, y, r] of drops) {
+      c.moveTo(x + r + grow, y);
+      c.arc(x, y, r + grow, 0, Math.PI * 2);
+    }
+  };
+  c.fillStyle = PALETTE.ink;
+  shape(6);
+  c.fill();
+  c.fillStyle = '#2a1f3d';
+  shape(0);
+  c.fill();
   c.globalCompositeOperation = 'source-atop';
-  const sheen = c.createLinearGradient(40, 40, 220, 220);
-  ['rgba(120,40,200,0)', 'rgba(60,120,255,0.3)', 'rgba(40,220,160,0.22)', 'rgba(255,220,60,0.25)', 'rgba(255,60,140,0.22)', 'rgba(120,40,200,0)'].forEach((col, i, a) =>
-    sheen.addColorStop(i / (a.length - 1), col),
-  );
-  c.fillStyle = sheen;
-  c.globalAlpha = 0.55;
-  c.fillRect(0, 0, 256, 256);
-  c.globalAlpha = 1;
-  c.fillStyle = 'rgba(255,255,255,0.18)';
+  c.fillStyle = '#463466'; // lighter toon band toward the upper-left
   c.beginPath();
-  c.ellipse(104, 96, 26, 10, -0.6, 0, Math.PI * 2);
+  c.ellipse(108, 104, 70, 52, -0.5, 0, Math.PI * 2);
+  c.fill();
+  c.fillStyle = '#6a4f96';
+  c.beginPath();
+  c.ellipse(96, 92, 38, 24, -0.5, 0, Math.PI * 2);
   c.fill();
   c.globalCompositeOperation = 'source-over';
-  const t = canvasTex(cv);
-  return t;
+  c.strokeStyle = 'rgba(255,250,240,0.95)';
+  c.lineCap = 'round';
+  c.lineWidth = 9;
+  c.beginPath();
+  c.arc(118, 118, 58, Math.PI * 1.05, Math.PI * 1.4);
+  c.stroke();
+  c.lineWidth = 6;
+  c.beginPath();
+  c.arc(170, 150, 30, Math.PI * 1.2, Math.PI * 1.5);
+  c.stroke();
+  c.fillStyle = 'rgba(255,250,240,0.95)';
+  for (const [x, y, r] of [[88, 84, 7], [148, 70, 4], [40, 68, 3]]) {
+    c.beginPath();
+    c.arc(x, y, r, 0, Math.PI * 2);
+    c.fill();
+  }
+  return canvasTex(cv);
 }
 
 function ringTexture() {
@@ -216,63 +232,151 @@ function mergeColored(parts) {
 }
 
 function rocketGeometry() {
-  // meme rocket, nose +x, ~1 m long: white body, red nose + fins, googly-eye window
+  // meme rocket, nose +x, ~1 m long: cream body with red stripes, red nose, blue fins,
+  // googly eyes with angry brows and a toothy grin on both sides
   const P = [];
-  const body = new THREE.CylinderGeometry(0.17, 0.15, 0.62, 10);
+  const body = new THREE.CylinderGeometry(0.19, 0.16, 0.62, 12);
   body.rotateZ(-Math.PI / 2);
-  P.push({ g: body, color: 0xf4f4f2 });
-  const nose = new THREE.ConeGeometry(0.17, 0.34, 10);
+  P.push({ g: body, color: PALETTE.white });
+  const nose = new THREE.SphereGeometry(0.19, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2);
+  nose.scale(1, 1.9, 1);
   nose.rotateZ(-Math.PI / 2);
-  nose.translate(0.48, 0, 0);
-  P.push({ g: nose, color: 0xe8304a });
-  const band = new THREE.CylinderGeometry(0.175, 0.175, 0.06, 10, 1, true);
-  band.rotateZ(-Math.PI / 2);
-  band.translate(0.18, 0, 0);
-  P.push({ g: band, color: 0xffd23f });
-  const nozzle = new THREE.CylinderGeometry(0.11, 0.14, 0.1, 8, 1, true);
+  nose.translate(0.31, 0, 0);
+  P.push({ g: nose, color: '#ff4d6d' });
+  for (const x of [-0.05, -0.2]) {
+    const band = new THREE.CylinderGeometry(0.188, 0.183, 0.06, 12, 1, true);
+    band.rotateZ(-Math.PI / 2);
+    band.translate(x, 0, 0);
+    P.push({ g: band, color: '#ff4d6d' });
+  }
+  const nozzle = new THREE.CylinderGeometry(0.12, 0.16, 0.12, 10);
   nozzle.rotateZ(-Math.PI / 2);
-  nozzle.translate(-0.36, 0, 0);
-  P.push({ g: nozzle, color: 0x3a3d44 });
+  nozzle.translate(-0.37, 0, 0);
+  P.push({ g: nozzle, color: '#5d5a6b' });
   for (let i = 0; i < 4; i++) {
-    const fin = new THREE.BoxGeometry(0.22, 0.2, 0.025);
-    fin.translate(-0.2, 0.22, 0);
+    const fin = new THREE.BoxGeometry(0.24, 0.22, 0.04);
+    fin.translate(-0.22, 0.25, 0);
     fin.rotateX((i * Math.PI) / 2 + Math.PI / 4);
-    P.push({ g: fin, color: 0xe8304a });
+    P.push({ g: fin, color: '#38b6ff' });
   }
   for (const s of [-1, 1]) {
-    // googly eyes
-    const eye = new THREE.SphereGeometry(0.07, 8, 6);
-    eye.scale(1, 1, 0.5);
-    eye.translate(0.12, 0.07, 0.15 * s);
-    P.push({ g: eye, color: 0xffffff });
-    const pupil = new THREE.SphereGeometry(0.035, 6, 4);
+    const eye = new THREE.SphereGeometry(0.085, 10, 8);
+    eye.scale(1, 1.15, 0.55);
+    eye.translate(0.16, 0.07, 0.165 * s);
+    P.push({ g: eye, color: '#ffffff' });
+    const pupil = new THREE.SphereGeometry(0.04, 8, 6);
     pupil.scale(1, 1, 0.5);
-    pupil.translate(0.15, 0.06, 0.18 * s);
-    P.push({ g: pupil, color: 0x111111 });
+    pupil.translate(0.2, 0.06, 0.205 * s);
+    P.push({ g: pupil, color: PALETTE.ink });
+    const brow = new THREE.BoxGeometry(0.12, 0.025, 0.03);
+    brow.rotateZ(-0.45); // angry: low at the front
+    brow.translate(0.16, 0.17, 0.165 * s);
+    P.push({ g: brow, color: PALETTE.ink });
+    const mouth = new THREE.TorusGeometry(0.075, 0.022, 4, 10, Math.PI);
+    mouth.rotateZ(Math.PI); // grin: arc opens upward
+    mouth.translate(0.12, -0.06, 0.175 * s);
+    P.push({ g: mouth, color: '#7a1030' });
+    const tooth = new THREE.BoxGeometry(0.05, 0.03, 0.02);
+    tooth.translate(0.12, -0.075, 0.19 * s);
+    P.push({ g: tooth, color: '#ffffff' });
+  }
+  const g = mergeColored(P);
+  bakeVertexAO(g, { strength: 0.3 });
+  return g;
+}
+
+const BOMB_R = 0.38;
+const FUSE_CURVE = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0, BOMB_R + 0.06, 0),
+  new THREE.Vector3(-0.04, BOMB_R + 0.16, 0.03),
+  new THREE.Vector3(-0.12, BOMB_R + 0.2, -0.02),
+  new THREE.Vector3(-0.16, BOMB_R + 0.3, 0.02),
+]);
+const FUSE_TIP = FUSE_CURVE.getPoint(1);
+
+function bombGeometry() {
+  // round cartoon bomb: violet-black ball, big shine, metal cap, curly fuse, angry face
+  const P = [];
+  P.push({ g: new THREE.SphereGeometry(BOMB_R, 18, 14), color: '#2c2540' });
+  const shine = new THREE.SphereGeometry(0.1, 10, 8);
+  shine.scale(1, 0.6, 0.35);
+  shine.rotateX(0.6);
+  shine.translate(0.12, 0.24, -0.2);
+  P.push({ g: shine, color: '#d8d0ff' });
+  const shine2 = new THREE.SphereGeometry(0.035, 6, 4);
+  shine2.translate(0.2, 0.2, -0.27);
+  P.push({ g: shine2, color: '#ffffff' });
+  const cap = new THREE.CylinderGeometry(0.11, 0.13, 0.1, 10);
+  cap.translate(0, BOMB_R + 0.02, 0);
+  P.push({ g: cap, color: '#a7a2bb' });
+  P.push({ g: new THREE.TubeGeometry(FUSE_CURVE, 8, 0.024, 5), color: '#d9a066' });
+  for (const s of [-1, 1]) {
+    const e = new THREE.SphereGeometry(0.075, 8, 6);
+    e.scale(0.45, 1.1, 1);
+    e.translate(0.34, 0.06, 0.12 * s);
+    P.push({ g: e, color: '#ffffff' });
+    const pu = new THREE.SphereGeometry(0.035, 6, 4);
+    pu.scale(0.5, 1, 1);
+    pu.translate(0.375, 0.04, 0.12 * s);
+    P.push({ g: pu, color: '#ff3864' });
+    const brow = new THREE.BoxGeometry(0.03, 0.025, 0.13);
+    brow.rotateX(0.5 * s);
+    brow.translate(0.34, 0.17, 0.12 * s);
+    P.push({ g: brow, color: '#fffaf0' });
   }
   return mergeColored(P);
 }
 
-function bombGeometry() {
+function peelGeometry() {
+  // banana peel lying flat: three droopy petals around a stub, brown tip
   const P = [];
-  P.push({ g: new THREE.SphereGeometry(0.36, 14, 10), color: 0x1c1d22 });
-  const band = new THREE.TorusGeometry(0.36, 0.025, 4, 18);
-  band.rotateX(Math.PI / 2);
-  P.push({ g: band, color: 0xe8304a });
-  const cap = new THREE.CylinderGeometry(0.1, 0.12, 0.1, 8);
-  cap.translate(0, 0.38, 0);
-  P.push({ g: cap, color: 0x8a8e96 });
-  const fuse = new THREE.CylinderGeometry(0.02, 0.02, 0.18, 4);
-  fuse.rotateZ(0.5);
-  fuse.translate(-0.04, 0.5, 0);
-  P.push({ g: fuse, color: 0xc8a878 });
-  // skull-ish meme face: two white eyes
-  for (const s of [-1, 1]) {
-    const e = new THREE.SphereGeometry(0.06, 6, 4);
-    e.scale(0.5, 1, 1);
-    e.translate(0.33, 0.06, 0.11 * s);
-    P.push({ g: e, color: 0xffffff });
+  const stub = new THREE.CylinderGeometry(0.07, 0.11, 0.2, 8);
+  stub.translate(0, 0.12, 0);
+  P.push({ g: stub, color: '#ffd21f' });
+  const tip = new THREE.CylinderGeometry(0.035, 0.05, 0.07, 6);
+  tip.translate(0, 0.25, 0);
+  P.push({ g: tip, color: '#8a5a33' });
+  for (let i = 0; i < 3; i++) {
+    const petal = new THREE.SphereGeometry(0.2, 8, 6);
+    petal.scale(1.35, 0.22, 0.55);
+    petal.rotateZ(-0.35); // droop outward
+    petal.translate(0.24, 0.07, 0);
+    petal.rotateY((i / 3) * Math.PI * 2 + 0.4);
+    P.push({ g: petal, color: i === 1 ? '#ffe14d' : '#ffd21f' });
+    const inner = new THREE.SphereGeometry(0.15, 6, 4);
+    inner.scale(1.3, 0.12, 0.45);
+    inner.rotateZ(-0.35);
+    inner.translate(0.24, 0.1, 0);
+    inner.rotateY((i / 3) * Math.PI * 2 + 0.4);
+    P.push({ g: inner, color: '#fff6c8' });
   }
+  const g = mergeColored(P);
+  bakeVertexAO(g, { strength: 0.35 });
+  return g;
+}
+
+const GIFT = 1.0; // gift box edge (m)
+function giftRibbonGeometry() {
+  // ribbon cross over the top and down the sides + a bow; drawn untinted (gold)
+  const P = [];
+  const w = 0.2;
+  const e = GIFT + 0.03;
+  P.push({ g: new THREE.BoxGeometry(w, e, e), color: '#ffd21f' });
+  P.push({ g: new THREE.BoxGeometry(e, e, w), color: '#ffd21f' });
+  for (const s of [-1, 1]) {
+    const loop = new THREE.TorusGeometry(0.15, 0.05, 6, 12);
+    loop.scale(1, 0.75, 1);
+    loop.rotateZ(0.55 * s);
+    loop.translate(0.15 * s, GIFT / 2 + 0.13, 0);
+    P.push({ g: loop, color: '#ffd21f' });
+    const tail = new THREE.BoxGeometry(0.08, 0.03, 0.22);
+    tail.rotateY(0.5 * s);
+    tail.translate(0.06 * s, GIFT / 2 + 0.03, 0.14 * s);
+    P.push({ g: tail, color: '#ff8c1a' });
+  }
+  const knot = new THREE.SphereGeometry(0.075, 8, 6);
+  knot.translate(0, GIFT / 2 + 0.07, 0);
+  P.push({ g: knot, color: '#ff8c1a' });
   return mergeColored(P);
 }
 
@@ -313,13 +417,20 @@ void main() {
 }`;
 const P_FRAG = /* glsl */ `
 uniform float uSoft;
+uniform float uToon;
 varying vec4 vColor;
 void main() {
   vec2 c = gl_PointCoord * 2.0 - 1.0;
   float d = dot(c, c);
   if (d > 1.0) discard;
-  float a = pow(1.0 - d, uSoft);
-  gl_FragColor = vec4(vColor.rgb, vColor.a * a);
+  float soft = pow(1.0 - d, uSoft);
+  // toon puff: crisp edge + two flat bands (lit upper-left, shaded lower-right)
+  float crisp = 1.0 - smoothstep(0.82, 1.0, d);
+  float l = dot(c, vec2(-0.7071, -0.7071));
+  float band = l > 0.3 && d < 0.55 ? 1.12 : (l < -0.35 ? 0.82 : 1.0);
+  float a = mix(soft, crisp, uToon);
+  vec3 col = vColor.rgb * mix(1.0, band, uToon);
+  gl_FragColor = vec4(col, vColor.a * a);
 }`;
 
 function createParticles(max, additive) {
@@ -333,7 +444,7 @@ function createParticles(max, additive) {
   const mat = new THREE.ShaderMaterial({
     vertexShader: P_VERT,
     fragmentShader: P_FRAG,
-    uniforms: { uScale: { value: 400 }, uSoft: { value: additive ? 1.6 : 1.2 } },
+    uniforms: { uScale: { value: 400 }, uSoft: { value: additive ? 1.6 : 1.2 }, uToon: { value: additive ? 0 : 1 } },
     transparent: true,
     depthWrite: false,
     blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
@@ -482,11 +593,13 @@ varying float vAlpha;
 varying vec3 vN;
 varying vec3 vV;
 varying vec3 vW;
+varying vec3 vVN;
 void main() {
   mat4 m = modelMatrix * instanceMatrix;
   vec4 wp = m * vec4(position, 1.0);
   vW = wp.xyz;
   vN = normalize(mat3(m) * normal);
+  vVN = normalize(mat3(viewMatrix) * vN);
   vV = normalize(cameraPosition - wp.xyz);
   vAlpha = aAlpha;
   gl_Position = projectionMatrix * viewMatrix * wp;
@@ -494,17 +607,28 @@ void main() {
 const SH_FRAG = /* glsl */ `
 uniform float uTime;
 uniform vec3 uColor;
+uniform vec3 uInk;
 varying float vAlpha;
 varying vec3 vN;
 varying vec3 vV;
 varying vec3 vW;
+varying vec3 vVN;
 void main() {
   float f = 1.0 - abs(dot(normalize(vN), normalize(vV)));
-  f = pow(f, 2.2);
-  float bands = 0.5 + 0.5 * sin(vW.y * 9.0 - uTime * 5.0 + vW.x * 2.0);
-  float hex = 0.5 + 0.5 * sin(vW.x * 14.0 + uTime) * sin(vW.z * 14.0 - uTime);
-  float a = (f * 0.9 + bands * 0.12 + hex * 0.05) * vAlpha;
-  gl_FragColor = vec4(uColor * a, a);
+  // toon bubble: faint fill, one hard rim band, a thin ink edge at the silhouette
+  float rim = smoothstep(0.58, 0.64, f);
+  float edge = smoothstep(0.9, 0.95, f);
+  float ripple = step(0.93, fract(vW.y * 1.6 - uTime * 0.9)) * (1.0 - rim) * 0.18;
+  vec2 n = normalize(vVN).xy;
+  // shine: a big soft-cornered window highlight + a small dot (upper-left), cartoon style
+  float s1 = 1.0 - smoothstep(0.13, 0.16, length((n - vec2(-0.38, 0.46)) * vec2(1.0, 1.6)));
+  float s2 = 1.0 - smoothstep(0.05, 0.07, length(n - vec2(-0.14, 0.66)));
+  float shine = max(s1, s2);
+  vec3 col = mix(uColor, vec3(1.0), shine * 0.9 + rim * 0.25);
+  col = mix(col, uInk, edge * 0.6);
+  float a = (0.12 + rim * 0.5 + ripple + shine * 0.75 + edge * 0.3) * vAlpha;
+  gl_FragColor = vec4(col, clamp(a, 0.0, 1.0));
+  #include <colorspace_fragment>
 }`;
 
 // ---------------------------------------------------------------------------------------
@@ -517,6 +641,7 @@ export function createFx(scene, opts = {}) {
   const track = opts.track || null;
   let quality = opts.quality || 'medium';
   let autoEvents = opts.autoEvents !== false;
+  let playerId = opts.playerId ?? null;
 
   const group = new THREE.Group();
   group.name = 'fx';
@@ -528,7 +653,6 @@ export function createFx(scene, opts = {}) {
   const e4 = new THREE.Euler();
   const v4 = new THREE.Vector3();
   const s4 = new THREE.Vector3();
-  const hide = new THREE.Matrix4().makeScale(0, 0, 0);
   const setM = (mesh, i, x, y, z, rx, ry, rz, sx, sy = sx, sz = sx) => {
     e4.set(rx, ry, rz, 'YXZ'); // yaw last: rx = roll about the object's own x axis
     q4.setFromEuler(e4);
@@ -544,17 +668,20 @@ export function createFx(scene, opts = {}) {
     disposables.push(m);
     return m;
   };
+  const outlined = []; // meshes with toon outlines (hidden on 'low')
 
-  // --- item boxes: translucent cube + spinning "?" coin inside ---
-  const boxTex = keep(boxFaceTexture());
-  const boxes = instanced(
-    new THREE.BoxGeometry(1.2, 1.2, 1.2),
-    new THREE.MeshBasicMaterial({ map: boxTex, color: boxTex ? 0xffffff : 0x88ccff, transparent: true, opacity: boxTex ? 1 : 0.35, depthWrite: false, side: THREE.DoubleSide }),
-    MAX_BOXES,
-    'itemBoxes',
-  );
-  boxes.renderOrder = 2;
-  const coinGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.08, 20);
+  // --- comic layer (words, coins, confetti, puffs, stars, speed lines) ---
+  const comic = createComic(group, null, { quality });
+
+  // --- item boxes: wobbling gift boxes (tinted per box) + gold ribbon + floating "?" coin ---
+  const GIFT_COLORS = ['#ff4d6d', '#38b6ff', '#3ddc84', '#a66cff', '#ff8c1a', '#ff2fb4'].map((c) => new THREE.Color(c));
+  const giftGeo = new THREE.BoxGeometry(GIFT, GIFT, GIFT, 1, 1, 1);
+  bakeVertexAO(giftGeo, { strength: 0.3 });
+  const boxes = instanced(giftGeo, makeToonMaterial({ vertexColors: true, rim: 0.3 }), MAX_BOXES, 'itemBoxes');
+  boxes.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_BOXES * 3), 3);
+  outlined.push(...addOutline(boxes, { thickness: 0.035 }));
+  const ribbons = instanced(giftRibbonGeometry(), makeToonMaterial({ vertexColors: true, rim: 0.4 }), MAX_BOXES, 'itemRibbons');
+  const coinGeo = new THREE.CylinderGeometry(0.3, 0.3, 0.08, 20);
   {
     // side faces sample the solid-gold corner of the coin texture
     const uv = coinGeo.attributes.uv;
@@ -564,11 +691,17 @@ export function createFx(scene, opts = {}) {
     coinGeo.rotateX(Math.PI / 2);
   }
   const coinTex = keep(coinTexture());
-  const coins = instanced(coinGeo, new THREE.MeshLambertMaterial({ map: coinTex, color: coinTex ? 0xffffff : 0xffc83d, emissive: 0x3a2400 }), MAX_BOXES, 'itemCoins');
-  const boxAnim = new Map(); // id -> {active, scale, popT}
+  const coins = instanced(
+    coinGeo,
+    makeToonMaterial({ map: coinTex, color: coinTex ? 0xffffff : PALETTE.fx.coin, emissive: '#3a2400', emissiveIntensity: 0.5, rim: 0.45 }),
+    MAX_BOXES,
+    'itemCoins',
+  );
+  const boxAnim = new Map(); // id -> {active, scale, phase}
 
   // --- rockets + flames ---
-  const rockets = instanced(rocketGeometry(), new THREE.MeshLambertMaterial({ vertexColors: true }), MAX_ROCKETS, 'rockets');
+  const rockets = instanced(rocketGeometry(), makeToonMaterial({ vertexColors: true, rim: 0.4 }), MAX_ROCKETS, 'rockets');
+  outlined.push(...addOutline(rockets, { thickness: 0.025 }));
   const flames = instanced(
     flameGeometry(),
     new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
@@ -576,37 +709,37 @@ export function createFx(scene, opts = {}) {
     'flames',
   );
   flames.renderOrder = 3;
+  const rocketPuff = new Map(); // id -> puff accumulator
 
-  // --- oil slicks (ground decal) ---
+  // --- oil puddles (ground decal) + banana peels ---
   const oilTex = keep(oilTexture());
-  const oils = instanced(
-    new THREE.PlaneGeometry(OIL_RADIUS * 2.2, OIL_RADIUS * 2.2).rotateX(-Math.PI / 2),
-    new THREE.MeshLambertMaterial({ map: oilTex, color: oilTex ? 0xffffff : 0x101010, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
-    MAX_OIL,
-    'oilSlicks',
-  );
+  const oilMat = makeToonMaterial({ map: oilTex, color: oilTex ? 0xffffff : '#2a1f3d', transparent: true, rim: 0, shared: false });
+  Object.assign(oilMat, { depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+  const oils = instanced(new THREE.PlaneGeometry(OIL_RADIUS * 2.2, OIL_RADIUS * 2.2).rotateX(-Math.PI / 2), oilMat, MAX_OIL, 'oilSlicks');
   oils.renderOrder = 1;
+  const peels = instanced(peelGeometry(), makeToonMaterial({ vertexColors: true, rim: 0.35 }), MAX_OIL, 'bananaPeels');
+  outlined.push(...addOutline(peels, { thickness: 0.03 }));
   const oilBorn = new Map(); // id -> time first seen
 
   // --- bombs ---
-  const bombs = instanced(bombGeometry(), new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 80 }), MAX_BOMBS, 'bombs');
+  const bombs = instanced(bombGeometry(), makeToonMaterial({ vertexColors: true, rim: 0.55, rimColor: '#a66cff' }), MAX_BOMBS, 'bombs');
+  outlined.push(...addOutline(bombs, { thickness: 0.03 }));
 
-  // --- shields ---
-  const shieldGeo = new THREE.IcosahedronGeometry(1, 2);
+  // --- shields: toon bubble with shine ---
+  const shieldGeo = new THREE.IcosahedronGeometry(1, 3);
   const shieldAlpha = new THREE.InstancedBufferAttribute(new Float32Array(MAX_KARTS), 1);
   shieldGeo.setAttribute('aAlpha', shieldAlpha);
   const shieldMat = new THREE.ShaderMaterial({
     vertexShader: SH_VERT,
     fragmentShader: SH_FRAG,
-    uniforms: { uTime: { value: 0 }, uColor: { value: new THREE.Color(0.35, 0.85, 1.0) } },
+    uniforms: { uTime: { value: 0 }, uColor: { value: new THREE.Color('#61e8ff') }, uInk: { value: new THREE.Color(INK) } },
     transparent: true,
     depthWrite: false,
-    blending: THREE.AdditiveBlending,
   });
   const shields = instanced(shieldGeo, shieldMat, MAX_KARTS, 'shields');
   shields.renderOrder = 4;
 
-  // --- explosions: fireball (instanceColor fades to black = invisible, additive) + shockwave ---
+  // --- explosions: short additive flash + ground shockwave (the cartoon body is comic puffs) ---
   const blastMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
   const blasts = instanced(new THREE.IcosahedronGeometry(1, 2), blastMat, MAX_BLASTS, 'blasts');
   blasts.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_BLASTS * 3), 3);
@@ -631,18 +764,21 @@ export function createFx(scene, opts = {}) {
   group.add(skids.mesh);
   disposables.push(skids.geo, skids.mat);
   const wheelState = []; // per kart: [{x,y,z,on,a}, {..}]
-  const kartFx = []; // per kart: {smokeAcc, dustAcc, boostT}
+  const kartFx = []; // per kart: {smokeAcc, dustAcc, exAcc, air, placeT, bonkT, puffT}
 
   let prevSnap = null;
   let curSnap = null;
   let lastTick = -1;
   let lastNow = 0;
   let time = 0;
+  let goSeenAt = -1; // time of the GO (for overtake grace period)
   const kartPos = []; // interpolated kart poses this frame [{x,y,z,h,k}]
 
   function setQuality(level) {
     quality = level;
     smoke.budget = fire.budget = level === 'low' ? 0.45 : level === 'high' ? 1.2 : 1;
+    for (const o of outlined) o.visible = level !== 'low';
+    comic.setQuality(level);
   }
   setQuality(quality);
 
@@ -672,30 +808,35 @@ export function createFx(scene, opts = {}) {
     return { x: k.x + c * ox - s * oz, y: k.y + oy, z: k.z + s * ox + c * oz };
   }
   const n = (v) => Math.max(1, Math.round(v * smoke.budget));
-
-  function spawnBlast(x, y, z, radius, tint = [1, 0.55, 0.18]) {
-    const b = blastPool[blastCursor];
-    blastCursor = (blastCursor + 1) % MAX_BLASTS;
-    Object.assign(b, { t: 0, ttl: 0.55, x, y, z, r: radius, tint });
+  const isPlayer = (id) => id != null && id === (playerId ?? 0);
+  const player = () => kartPos[playerId ?? 0] || null;
+  function nearPlayer(x, z, r = 45) {
+    const p = player();
+    return !p || (p.x - x) ** 2 + (p.z - z) ** 2 < r * r;
+  }
+  function kfx(id) {
+    return kartFx[id] || (kartFx[id] = { smokeAcc: 0, dustAcc: 0, exAcc: 0, air: false, placeT: -9, bonkT: -9, puffT: -9 });
   }
 
+  function spawnBlast(x, y, z, radius, tint = [1, 0.55, 0.18], ttl = 0.35) {
+    const b = blastPool[blastCursor];
+    blastCursor = (blastCursor + 1) % MAX_BLASTS;
+    Object.assign(b, { t: 0, ttl, x, y, z, r: radius, tint });
+  }
+
+  // big cartoon explosion: flash, ring, fire puffs that pop + deflate, grey smoke puffs, sparks
+  const FIRE_PUFFS = ['#fff27a', '#ffd21f', '#ff8c1a', '#ff4d2e'];
+  const SMOKE_PUFFS = ['#8c88a3', '#a7a2bb', '#6f6a86'];
   function explosion(x, y, z, radius = BOMB_BLAST_RADIUS) {
-    spawnBlast(x, y + 0.6, z, radius * 0.45);
-    for (let i = 0; i < n(40); i++) {
-      const a = rnd() * Math.PI * 2;
-      const sp = 3 + rnd() * 7;
-      emit(fire, { x: x + rs(0.5), y: y + 0.5 + rnd() * 0.6, z: z + rs(0.5), vx: Math.cos(a) * sp, vy: 2 + rnd() * 5, vz: Math.sin(a) * sp, ttl: 0.4 + rnd() * 0.5, s0: 1.4, s1: 2.6, c0: [1, 0.9, 0.5], c1: [0.9, 0.2, 0.02], a: 1, drag: 3, grav: -1 });
-    }
-    for (let i = 0; i < n(26); i++) {
-      const a = rnd() * Math.PI * 2;
-      const sp = 1 + rnd() * 3;
-      emit(smoke, { x: x + rs(1), y: y + 0.8, z: z + rs(1), vx: Math.cos(a) * sp, vy: 1.5 + rnd() * 2.5, vz: Math.sin(a) * sp, ttl: 1.4 + rnd() * 1.2, s0: 1.6, s1: 4.2, c0: [0.18, 0.16, 0.15], c1: [0.42, 0.4, 0.38], a: 0.75, drag: 1.2, grav: -0.6 });
-    }
+    spawnBlast(x, y + 0.6, z, radius * 0.4);
+    comic.dust({ x, y: y + 0.3, z }, { count: 9, colors: FIRE_PUFFS, size: radius * 0.42, spread: radius * 0.3, rise: 2.2, speed: radius * 0.9, life: 0.55 });
+    comic.dust({ x, y: y + 0.5, z }, { count: 7, colors: SMOKE_PUFFS, size: radius * 0.32, spread: radius * 0.35, rise: 3.2, speed: radius * 0.5, life: 1.1 });
+    comic.dust({ x, y, z }, { count: 8, color: PALETTE.fx.dust, size: 0.5, spread: radius * 0.5, rise: 0.6, speed: radius * 1.6, life: 0.6 });
     for (let i = 0; i < n(30); i++) {
       // sparks / debris
       const a = rnd() * Math.PI * 2;
       const sp = 6 + rnd() * 10;
-      emit(fire, { x, y: y + 0.5, z, vx: Math.cos(a) * sp, vy: 4 + rnd() * 7, vz: Math.sin(a) * sp, ttl: 0.6 + rnd() * 0.6, s0: 0.22, s1: 0.1, c0: [1, 0.85, 0.4], c1: [1, 0.3, 0.05], a: 1, drag: 0.6, grav: 14 });
+      emit(fire, { x, y: y + 0.5, z, vx: Math.cos(a) * sp, vy: 4 + rnd() * 7, vz: Math.sin(a) * sp, ttl: 0.6 + rnd() * 0.6, s0: 0.26, s1: 0.1, c0: [1, 0.9, 0.4], c1: [1, 0.35, 0.1], a: 1, drag: 0.6, grav: 14 });
     }
   }
 
@@ -716,24 +857,44 @@ export function createFx(scene, opts = {}) {
       const sp = 4 + rnd() * 6;
       emit(fire, { x: p.x, y: p.y, z: p.z, vx: -c * sp + rs(1.5) + k.vx, vy: rs(1) + 0.5, vz: -s * sp + rs(1.5) + k.vz, ttl: 0.25 + rnd() * 0.3, s0: 0.7, s1: 1.4, c0: [1, 0.85, 0.5], c1: [0.8, 0.15, 0.02], a: 1, drag: 4 });
     }
-    if (big) spawnBlast(p.x, p.y, p.z, 0.9, [0.6, 0.45, 1]);
+    if (big) {
+      spawnBlast(p.x, p.y, p.z, 0.9, [0.6, 0.45, 1]);
+      comic.dust(p, { count: 5, colors: ['#ffffff', '#fff27a', '#bff6ff'], size: 0.45, spread: 0.3, rise: 0.8, speed: 2, life: 0.5, vx: -c * 3 + k.vx * 0.5, vz: -s * 3 + k.vz * 0.5 });
+    }
   }
+
+  const dustAt = (k, count = 4, size = 0.4, color = PALETTE.fx.dust) => {
+    const o = REAR_WHEEL_OFFSETS[rnd() < 0.5 ? 0 : 1];
+    const p = local(k, o.x - 0.1, 0.1, o.z);
+    comic.dust(p, { count, color, size, spread: 0.4, rise: 1, speed: 1.2, life: 0.55, vx: k.vx * 0.3, vz: k.vz * 0.3 });
+  };
 
   // ---------------- events ----------------
   function handleEvent(e) {
     if (!e) return;
     const k = e.kartId != null ? kartById(e.kartId) : null;
     switch (e.type) {
+      case 'countdown':
+        if (e.n === 0) {
+          goSeenAt = time;
+          const p = player();
+          if (p) comic.burst('GM', local(p, 6, 0.4, 0), null, { size: 1.2 });
+        }
+        break;
       case 'item_pickup': {
         const b = curSnap?.boxes?.find((bx) => bx.id === e.boxId);
         const at = b || k;
-        if (at) sparkle(at.x, (at.y ?? k?.y ?? 0) + 1.1, at.z, 22, [[1, 0.85, 0.2], [0.4, 0.9, 1], [1, 0.4, 0.7], [0.5, 1, 0.5]], 5, 0.35);
+        if (at) {
+          const y = (at.y ?? k?.y ?? 0) + 1.1;
+          sparkle(at.x, y, at.z, 22, [[1, 0.85, 0.2], [0.4, 0.9, 1], [1, 0.4, 0.7], [0.5, 1, 0.5]], 5, 0.35);
+          if (isPlayer(e.kartId) || nearPlayer(at.x, at.z, 25)) comic.confetti({ x: at.x, y: y - 1.5, z: at.z }, { count: 16, spread: 2.2, up: 4 });
+        }
         break;
       }
       case 'rocket_fire':
         if (k) {
           const p = local(k, 0.3, 0.7, 0);
-          for (let i = 0; i < n(14); i++) emit(smoke, { x: p.x + rs(0.4), y: p.y + rs(0.2), z: p.z + rs(0.4), vx: rs(2), vy: 1 + rnd(), vz: rs(2), ttl: 0.9 + rnd() * 0.5, s0: 0.8, s1: 2.2, c0: [0.85, 0.85, 0.85], c1: [0.6, 0.6, 0.6], a: 0.6, drag: 2 });
+          comic.dust(p, { count: 6, colors: ['#ffffff', '#f3e3c3'], size: 0.5, spread: 0.4, rise: 1.2, speed: 1.6, life: 0.7 });
         }
         break;
       case 'oil_drop':
@@ -741,11 +902,15 @@ export function createFx(scene, opts = {}) {
         const y = groundY(e.x, e.z, null, k?.y ?? 0);
         const dark = e.type === 'oil_drop';
         for (let i = 0; i < n(12); i++)
-          emit(smoke, { x: e.x + rs(0.5), y: y + 0.3, z: e.z + rs(0.5), vx: rs(3), vy: 1 + rnd() * 2, vz: rs(3), ttl: 0.5 + rnd() * 0.3, s0: dark ? 0.35 : 0.5, s1: 0.2, c0: dark ? [0.05, 0.05, 0.06] : [0.55, 0.5, 0.42], a: 0.9, grav: 9, drag: 1 });
+          emit(smoke, { x: e.x + rs(0.5), y: y + 0.3, z: e.z + rs(0.5), vx: rs(3), vy: 1 + rnd() * 2, vz: rs(3), ttl: 0.5 + rnd() * 0.3, s0: dark ? 0.35 : 0.5, s1: 0.2, c0: dark ? [0.17, 0.12, 0.24] : [0.95, 0.89, 0.76], a: 0.95, grav: 9, drag: 1 });
+        comic.dust({ x: e.x, y, z: e.z }, { count: 3, size: 0.35, spread: 0.5, rise: 0.6, life: 0.4 });
         break;
       }
       case 'turbo':
-        if (k) exhaustBurst(k, true);
+        if (k) {
+          exhaustBurst(k, true);
+          if (isPlayer(e.kartId) || nearPlayer(k.x, k.z, 30)) comic.burst('TO THE MOON', k, null, { lift: 2.0, size: isPlayer(e.kartId) ? 1.1 : 0.8 });
+        }
         break;
       case 'boost':
         if (k) exhaustBurst(k, false);
@@ -757,23 +922,34 @@ export function createFx(scene, opts = {}) {
         if (k) {
           spawnBlast(k.x, k.y + 0.8, k.z, 1.6, [0.3, 0.8, 1]);
           sparkle(k.x, k.y + 0.8, k.z, 30, [[0.5, 0.95, 1], [1, 1, 1]], 6, 0.3);
+          comic.burst('HODL!', k);
         }
         break;
       case 'hit':
         if (k) {
-          if (e.cause === 'rocket') explosion(k.x, k.y, k.z, 2.6);
-          else sparkle(k.x, k.y + 0.6, k.z, 16, [[1, 0.7, 0.2]], 5, 0.25);
+          if (e.cause === 'rocket') {
+            explosion(k.x, k.y, k.z, 2.6);
+            comic.burst('POW', k);
+          } else if (e.cause !== 'bomb') {
+            sparkle(k.x, k.y + 0.6, k.z, 16, [[1, 0.7, 0.2]], 5, 0.25);
+            comic.burst('BONK!', k, null, { size: 0.85 });
+          }
+          comic.dizzy(e.kartId, { x: k.x, y: k.y + 1.55, z: k.z }, 0.6);
         }
         break;
       case 'oil_spin':
         if (k) {
           for (let i = 0; i < n(16); i++)
-            emit(smoke, { x: k.x + rs(0.8), y: k.y + 0.2, z: k.z + rs(0.8), vx: rs(2.5), vy: 0.5 + rnd(), vz: rs(2.5), ttl: 0.8 + rnd() * 0.5, s0: 0.6, s1: 1.8, c0: [0.75, 0.75, 0.75], a: 0.5, drag: 2 });
+            emit(smoke, { x: k.x + rs(0.8), y: k.y + 0.2, z: k.z + rs(0.8), vx: rs(2.5), vy: 0.5 + rnd(), vz: rs(2.5), ttl: 0.8 + rnd() * 0.5, s0: 0.6, s1: 1.8, c0: [0.92, 0.92, 0.95], a: 0.6, drag: 2 });
+          comic.burst('REKT', k);
+          comic.dizzy(e.kartId, { x: k.x, y: k.y + 1.55, z: k.z }, 0.6);
         }
         break;
       case 'bomb_explode': {
         const it = (curSnap?.items || []).find((i) => i.type === 'bomb' && Math.abs(i.x - e.x) < 0.01 && Math.abs(i.z - e.z) < 0.01);
-        explosion(e.x, groundY(e.x, e.z, it?.trackIndex), e.z, BOMB_BLAST_RADIUS);
+        const y = groundY(e.x, e.z, it?.trackIndex);
+        explosion(e.x, y, e.z, BOMB_BLAST_RADIUS);
+        comic.burst('BOOM', { x: e.x, y: y + 0.6, z: e.z }, null, { size: 1.3 });
         break;
       }
       case 'collide': {
@@ -784,20 +960,41 @@ export function createFx(scene, opts = {}) {
         const x = b ? (a.x + b.x) / 2 : a.x;
         const z = b ? (a.z + b.z) / 2 : a.z;
         sparkle(x, a.y + 0.25, z, Math.min(24, 6 + e.impulse * 2), [[1, 0.85, 0.45], [1, 0.6, 0.2]], 5, 0.14);
+        if (e.impulse > 5) comic.dust({ x, y: a.y + 0.2, z }, { count: 4, size: 0.4, spread: 0.3, rise: 1, life: 0.45 });
+        const who = isPlayer(e.a) ? e.a : isPlayer(e.b) ? e.b : null;
+        if (who != null && e.impulse > 7) {
+          const f = kfx(who);
+          if (time - f.bonkT > 1.5) {
+            f.bonkT = time;
+            comic.burst('BONK!', { x, y: a.y, z }, null, { size: 0.8 });
+          }
+        }
         break;
       }
+      case 'overtake':
+        if (k && (isPlayer(e.kartId) || nearPlayer(k.x, k.z, 40))) {
+          comic.coinRain(k, { count: isPlayer(e.kartId) ? 24 : 12 });
+          if (isPlayer(e.kartId)) comic.burst(e.place === 1 ? 'WAGMI' : 'ZOOM', k, null, { size: 0.9 });
+        }
+        break;
       case 'finish':
         if (k) {
-          const cols = [[1, 0.25, 0.35], [1, 0.85, 0.2], [0.3, 0.8, 1], [0.4, 1, 0.5], [0.8, 0.4, 1], [1, 1, 1]];
-          for (let i = 0; i < n(50); i++) {
-            const c = cols[i % cols.length];
-            emit(smoke, { x: k.x + rs(1), y: k.y + 2, z: k.z + rs(1), vx: rs(4) + k.vx * 0.5, vy: 4 + rnd() * 5, vz: rs(4) + k.vz * 0.5, ttl: 1.6 + rnd(), s0: 0.22, s1: 0.18, c0: c, a: 1, drag: 1.5, grav: 5 });
+          const me = isPlayer(e.kartId);
+          const rank = e.rank ?? k.k?.place ?? 9;
+          if (me || rank <= 3) comic.confetti(k, { count: me ? 70 : 40 });
+          if (me) {
+            comic.burst(rank <= 3 ? 'WAGMI' : rank >= 7 ? 'NGMI' : 'GM', k, null, { size: 1.3, life: 1.6 });
+            if (rank <= 3) comic.coinRain(k, { count: 30 });
           }
         }
         break;
       case 'surface':
-        if (k && e.surface === 'grass') {
-          for (let i = 0; i < n(8); i++) emit(smoke, { x: k.x + rs(0.6), y: k.y + 0.2, z: k.z + rs(0.6), vx: rs(2), vy: 1 + rnd(), vz: rs(2), ttl: 0.8, s0: 0.6, s1: 1.6, c0: [0.55, 0.47, 0.33], a: 0.55, drag: 2 });
+        if (k && (e.surface === 'grass' || e.surface === 'kerb')) {
+          const f = kfx(e.kartId);
+          if (time - f.puffT > 0.3) {
+            f.puffT = time;
+            dustAt(k, e.surface === 'grass' ? 5 : 3, e.surface === 'grass' ? 0.45 : 0.32, e.surface === 'grass' ? '#d9c38f' : PALETTE.fx.dust);
+          }
         }
         break;
       default:
@@ -810,19 +1007,43 @@ export function createFx(scene, opts = {}) {
     handleEvent(e);
   }
 
+  // derived events from consecutive snapshots: overtakes (rank improved), landings
+  function deriveEvents(snap, prev) {
+    if (!prev || !prev.karts) return;
+    const racing = snap.phase == null || snap.phase === 'racing';
+    const graceOver = goSeenAt < 0 || time - goSeenAt > 2.5;
+    for (const k of snap.karts || []) {
+      const pk = prev.karts[k.id];
+      if (!pk) continue;
+      const f = kfx(k.id);
+      if (racing && graceOver && !k.finished && k.place != null && pk.place != null && k.place < pk.place && time - f.placeT > 1.2) {
+        f.placeT = time;
+        handleEvent({ type: 'overtake', kartId: k.id, place: k.place, synthetic: true });
+      }
+      if (k.onGround === true && pk.onGround === false && (pk.vy ?? 0) < -2) {
+        const kp = kartPos[k.id];
+        if (kp) comic.dust({ x: kp.x, y: kp.y + 0.05, z: kp.z }, { count: 6, size: 0.45, spread: 0.9, rise: 0.6, speed: 2.5, life: 0.5 });
+      }
+    }
+  }
+
   // ---------------- per-frame sync ----------------
   function sync(snap, alpha = 1, prev = null, dt = null) {
     if (!snap) return;
     if (snap.tick !== lastTick) {
+      const before = curSnap;
       if (snap !== curSnap) {
         prevSnap = curSnap;
         curSnap = snap;
       }
       lastTick = snap.tick;
-      if (autoEvents && snap.events) {
-        updateKartPoses(snap, prevSnap, 1);
-        for (const e of snap.events) handleEvent(e);
+      if (opts.playerId == null) {
+        const pl = (snap.karts || []).find((k) => k.isPlayer);
+        playerId = pl ? pl.id : playerId ?? 0;
       }
+      updateKartPoses(snap, prevSnap, 1);
+      if (autoEvents && snap.events) for (const e of snap.events) handleEvent(e);
+      deriveEvents(snap, before && before.tick < snap.tick ? before : null);
     }
     const p = prev || (prevSnap && prevSnap.tick < snap.tick ? prevSnap : snap);
     if (dt == null) {
@@ -841,6 +1062,7 @@ export function createFx(scene, opts = {}) {
     stepParticles(smoke, dt);
     stepParticles(fire, dt);
     shieldMat.uniforms.uTime.value = time;
+    comic.update(dt);
   }
 
   function updateKartPoses(snap, p, alpha) {
@@ -866,24 +1088,40 @@ export function createFx(scene, opts = {}) {
       if (i >= MAX_BOXES) break;
       let a = boxAnim.get(b.id);
       if (!a) {
-        a = { active: b.active, scale: b.active ? 1 : 0, phase: b.id * 0.77 };
+        a = { active: b.active, scale: b.active ? 1 : 0, phase: b.id * 0.77, pop: 0 };
         boxAnim.set(b.id, a);
       }
       if (a.active && !b.active) {
-        // picked up: burst of glass shards
-        sparkle(b.x, (b.y ?? 0) + 1.1, b.z, 14, [[0.6, 0.9, 1], [1, 1, 1]], 4, 0.25);
+        // picked up: paper bits + gift "pop"
+        sparkle(b.x, (b.y ?? 0) + 1.1, b.z, 14, [[1, 0.85, 0.3], [1, 1, 1]], 4, 0.25);
+        comic.dust({ x: b.x, y: (b.y ?? 0) + 0.8, z: b.z }, { count: 4, color: '#fffaf0', size: 0.4, spread: 0.5, rise: 1.2, life: 0.45 });
+        a.pop = 1;
       }
+      if (!a.active && b.active) a.pop = 0;
       a.active = b.active;
       const target = b.active ? 1 : 0;
       a.scale += (target - a.scale) * Math.min(1, dt * (b.active ? 6 : 14));
-      const s = a.scale < 0.02 ? 0 : a.scale * (1 + (b.active ? 0.08 * Math.sin(time * 3 + a.phase) : 0));
-      const y = (b.y ?? 0) + 1.05 + Math.sin(time * 2 + a.phase) * 0.1;
-      setM(boxes, i, b.x, y, b.z, 0.35, time * 1.1 + a.phase, 0.35, s);
-      setM(coins, i, b.x, y, b.z, 0, -time * 2.6 + a.phase, 0, s);
+      a.pop = Math.max(0, a.pop - dt * 5);
+      // squash & stretch wobble + bounce + rocking tilt
+      const w = time * 4.2 + a.phase;
+      const sq = Math.sin(w);
+      const base = a.scale < 0.02 ? 0 : a.scale * (1 + a.pop * 0.35);
+      const sy = base * (1 + 0.08 * sq);
+      const sxz = base * (1 - 0.045 * sq);
+      const bounce = Math.abs(Math.sin(w * 0.5)) * 0.16;
+      const y = (b.y ?? 0) + 0.55 + GIFT / 2 * sy + bounce;
+      const yaw = time * 0.8 + a.phase;
+      const tilt = Math.sin(w * 0.5) * 0.12;
+      setM(boxes, i, b.x, y, b.z, tilt, yaw, tilt * 0.6, sxz, sy, sxz);
+      setM(ribbons, i, b.x, y, b.z, tilt, yaw, tilt * 0.6, sxz, sy, sxz);
+      boxes.setColorAt(i, GIFT_COLORS[((b.id % GIFT_COLORS.length) + GIFT_COLORS.length) % GIFT_COLORS.length]);
+      const cs = a.scale < 0.02 ? 0 : a.scale;
+      setM(coins, i, b.x, y + (GIFT / 2) * sy + 0.55 + Math.sin(time * 3 + a.phase) * 0.08, b.z, 0, -time * 2.6 + a.phase, 0, cs * 1.2);
       i++;
     }
-    boxes.count = coins.count = i;
-    boxes.instanceMatrix.needsUpdate = coins.instanceMatrix.needsUpdate = true;
+    boxes.count = ribbons.count = coins.count = i;
+    boxes.instanceMatrix.needsUpdate = ribbons.instanceMatrix.needsUpdate = coins.instanceMatrix.needsUpdate = true;
+    if (boxes.instanceColor) boxes.instanceColor.needsUpdate = true;
   }
 
   function syncItems(snap, p, alpha, dt) {
@@ -894,55 +1132,74 @@ export function createFx(scene, opts = {}) {
     let nb = 0;
     let nf = 0;
     const seenOil = new Set();
+    const seenRocket = new Set();
     for (const it of snap.items || []) {
       const pi = prevById.get(it.id) || it;
       const x = lerp(pi.x, it.x, alpha);
       const z = lerp(pi.z, it.z, alpha);
       const gy = groundY(x, z, it.trackIndex);
       if (it.type === 'rocket' && nr < MAX_ROCKETS) {
+        seenRocket.add(it.id);
         const h = lerpAngle(pi.heading ?? 0, it.heading ?? 0, alpha);
-        const y = gy + 0.75 + Math.sin(time * 9 + it.id) * 0.05;
-        setM(rockets, nr++, x, y, z, time * 6, -h, 0, 1.1);
-        // exhaust flame + trail
+        const y = gy + 0.75 + Math.sin(time * 9 + it.id) * 0.06;
+        // cartoon wobble instead of a full barrel roll, so the face stays readable
+        setM(rockets, nr++, x, y, z, Math.sin(time * 7 + it.id) * 0.35, -h, Math.sin(time * 5 + it.id) * 0.08, 1.1);
+        // exhaust flame + puffy cartoon smoke trail
         const c = Math.cos(h);
         const s = Math.sin(h);
-        const tx = x - c * 0.45;
-        const tz = z - s * 0.45;
-        if (nf < flames.instanceMatrix.count) setM(flames, nf++, tx, y, tz, 0, -h, 0, 0.9 + rnd() * 0.5, 0.28, 0.28);
-        const rate = 90 * smoke.budget * dt;
-        for (let j = 0; j < Math.floor(rate + rnd()); j++) {
-          emit(smoke, { x: tx + rs(0.1), y: y + rs(0.1), z: tz + rs(0.1), vx: rs(0.6), vy: 0.3 + rnd() * 0.4, vz: rs(0.6), ttl: 0.9 + rnd() * 0.6, s0: 0.35, s1: 1.5, c0: [0.92, 0.9, 0.88], c1: [0.7, 0.7, 0.72], a: 0.55, drag: 1.5 });
-          emit(fire, { x: tx, y, z: tz, vx: -c * 6 + rs(1), vy: rs(1), vz: -s * 6 + rs(1), ttl: 0.12 + rnd() * 0.1, s0: 0.5, s1: 0.2, c0: [1, 0.9, 0.5], c1: [1, 0.3, 0.05], a: 1, drag: 3 });
+        const tx = x - c * 0.5;
+        const tz = z - s * 0.5;
+        if (nf < flames.instanceMatrix.count) setM(flames, nf++, tx, y, tz, 0, -h, 0, 0.8 + rnd() * 0.5, 0.3, 0.3);
+        let acc = (rocketPuff.get(it.id) || 0) + dt * 22 * smoke.budget;
+        while (acc >= 1) {
+          acc -= 1;
+          comic.dust({ x: tx + rs(0.1), y: y + rs(0.08), z: tz + rs(0.1) }, { count: 1, colors: ['#ffffff', '#fffaf0', '#f3e3c3'], size: 0.32, spread: 0.05, rise: 0.4, speed: 0.4, life: 0.7 });
         }
+        rocketPuff.set(it.id, acc);
+        for (let j = 0; j < Math.floor(30 * fire.budget * dt + rnd()); j++)
+          emit(fire, { x: tx, y, z: tz, vx: -c * 6 + rs(1), vy: rs(1), vz: -s * 6 + rs(1), ttl: 0.12 + rnd() * 0.1, s0: 0.5, s1: 0.2, c0: [1, 0.9, 0.5], c1: [1, 0.3, 0.05], a: 1, drag: 3 });
       } else if (it.type === 'oil' && no < MAX_OIL) {
         seenOil.add(it.id);
         if (!oilBorn.has(it.id)) oilBorn.set(it.id, time);
         const age = time - oilBorn.get(it.id);
         const grow = Math.min(1, age / 0.35);
-        const sc = 0.3 + 0.7 * (1 - (1 - grow) * (1 - grow));
+        const sc = 0.3 + 0.7 * easeOutBack(grow);
         const fade = it.ttl != null && it.ttl < 60 ? Math.max(0.05, it.ttl / 60) : 1;
-        setM(oils, no++, x, gy + 0.035, z, 0, (it.id * 2.399) % (Math.PI * 2), 0, sc * fade, 1, sc * fade);
+        const yaw = (it.id * 2.399) % (Math.PI * 2);
+        setM(oils, no, x, gy + 0.035, z, 0, yaw, 0, sc * fade, 1, sc * fade);
+        // banana peel lying in the puddle, with a little "boing" when it lands
+        const boing = grow < 1 ? 1 + Math.sin(grow * Math.PI * 3) * 0.25 * (1 - grow) : 1;
+        const pc = Math.cos(yaw);
+        const ps = Math.sin(yaw);
+        setM(peels, no, x + pc * 0.35, gy + 0.02, z - ps * 0.35, 0, yaw * 1.7, 0, 1.4 * sc * fade, 1.4 * sc * fade * boing, 1.4 * sc * fade);
+        no++;
       } else if (it.type === 'bomb' && nb < MAX_BOMBS) {
         const armed = (it.armTicks ?? 0) <= 0;
         const fuse = it.ttl != null ? it.ttl : 90;
-        const pulse = armed ? 1 + 0.08 * Math.max(0, Math.sin(time * (fuse < 40 ? 30 : 14))) : 1;
-        const bounce = Math.abs(Math.sin(time * 7 + it.id)) * (armed ? 0.04 : 0.12);
-        setM(bombs, nb++, x, gy + 0.36 + bounce, z, 0, -(it.heading ?? 0), 0, pulse);
-        // fuse spark (top of the fuse, rotated with the bomb)
-        const hh = -(it.heading ?? 0);
-        const fx = x + Math.cos(hh) * -0.09;
-        const fz = z - Math.sin(hh) * -0.09;
-        const fy = gy + 0.36 + bounce + 0.6 * pulse;
-        for (let j = 0; j < Math.floor(40 * fire.budget * dt + rnd()); j++)
-          emit(fire, { x: fx, y: fy, z: fz, vx: rs(2), vy: 1 + rnd() * 2, vz: rs(2), ttl: 0.2 + rnd() * 0.25, s0: 0.16, s1: 0.05, c0: [1, 0.95, 0.6], c1: [1, 0.4, 0.05], a: 1, drag: 1, grav: 6 });
-        if (rnd() < 0.5) emit(fire, { x: fx, y: fy, z: fz, ttl: 0.06, s0: 0.45, c0: [1, 0.8, 0.4], a: 0.9 });
+        const beat = Math.max(0, Math.sin(time * (fuse < 40 ? 30 : 14)));
+        const pulse = armed ? 1 + 0.1 * beat : 1;
+        const bounce = Math.abs(Math.sin(time * 7 + it.id)) * (armed ? 0.05 : 0.14);
+        const yaw = -(it.heading ?? 0);
+        const by = gy + BOMB_R + bounce;
+        // squash on the bounce, puff up on the heartbeat
+        setM(bombs, nb++, x, by, z, 0, yaw, 0, pulse * (1 + 0.05 * beat), pulse * (1 - 0.06 * (1 - bounce * 6)), pulse);
+        // lit fuse spark at the curl's tip (rotated with the bomb)
+        const cy = Math.cos(yaw);
+        const sy = Math.sin(yaw);
+        const fx = x + (FUSE_TIP.x * cy + FUSE_TIP.z * sy) * pulse;
+        const fz = z + (-FUSE_TIP.x * sy + FUSE_TIP.z * cy) * pulse;
+        const fy = by + FUSE_TIP.y * pulse;
+        for (let j = 0; j < Math.floor(45 * fire.budget * dt + rnd()); j++)
+          emit(fire, { x: fx, y: fy, z: fz, vx: rs(2.2), vy: 1 + rnd() * 2, vz: rs(2.2), ttl: 0.2 + rnd() * 0.25, s0: 0.18, s1: 0.05, c0: [1, 0.97, 0.6], c1: [1, 0.45, 0.05], a: 1, drag: 1, grav: 6 });
+        if (rnd() < 0.6) emit(fire, { x: fx, y: fy, z: fz, ttl: 0.06, s0: 0.55, c0: [1, 0.85, 0.35], a: 1 });
       }
     }
     for (const id of oilBorn.keys()) if (!seenOil.has(id)) oilBorn.delete(id);
+    for (const id of rocketPuff.keys()) if (!seenRocket.has(id)) rocketPuff.delete(id);
     rockets.count = nr;
-    oils.count = no;
+    oils.count = peels.count = no;
     bombs.count = nb;
-    rockets.instanceMatrix.needsUpdate = oils.instanceMatrix.needsUpdate = bombs.instanceMatrix.needsUpdate = true;
+    rockets.instanceMatrix.needsUpdate = oils.instanceMatrix.needsUpdate = peels.instanceMatrix.needsUpdate = bombs.instanceMatrix.needsUpdate = true;
     flameCursor = nf;
   }
   let flameCursor = 0;
@@ -950,30 +1207,36 @@ export function createFx(scene, opts = {}) {
   function syncKarts(snap, dt) {
     let ns = 0;
     let nf = flameCursor;
+    let playerBoost = 0;
     for (const k of snap.karts || []) {
       const kp = kartPos[k.id];
       if (!kp) continue;
-      let fx = kartFx[k.id];
-      if (!fx) fx = kartFx[k.id] = { smokeAcc: 0, dustAcc: 0, exAcc: 0 };
+      const fx = kfx(k.id);
       const speed = k.speed ?? Math.hypot(k.vx || 0, k.vz || 0);
       const c = Math.cos(kp.h);
       const s = Math.sin(kp.h);
       // shield bubble
       if (k.shieldTicks > 0 && ns < MAX_KARTS) {
         const blink = k.shieldTicks < 60 ? (Math.sin(time * 30) > 0 ? 1 : 0.25) : 1;
-        setM(shields, ns, kp.x + c * 0.05, kp.y + 0.55, kp.z + s * 0.05, 0, time, 0, 1.25, 0.95, 1.05);
-        shieldAlpha.array[ns] = 0.9 * blink;
+        const wob = Math.sin(time * 6 + k.id) * 0.04;
+        setM(shields, ns, kp.x + c * 0.05, kp.y + 0.6, kp.z + s * 0.05, 0, -kp.h, 0, 1.3 + wob, 1.05 - wob, 1.12 + wob);
+        shieldAlpha.array[ns] = blink;
         ns++;
       }
+      // dizzy stars while spinning out
+      if (k.spinTicks > 0) comic.dizzy(k.id, { x: kp.x, y: kp.y + 1.55, z: kp.z });
       // turbo flame from the exhaust
-      if (k.boostTicks > 0 && nf < flames.instanceMatrix.count) {
-        const p = local(kp, EXHAUST_OFFSET.x - 0.02, EXHAUST_OFFSET.y, EXHAUST_OFFSET.z);
-        const len = 0.9 + rnd() * 0.5;
-        setM(flames, nf++, p.x, p.y, p.z, rnd() * 6, -kp.h, 0, len, 0.22 + rnd() * 0.05, 0.22);
-        fx.exAcc += 70 * fire.budget * dt;
-        while (fx.exAcc >= 1) {
-          fx.exAcc -= 1;
-          emit(fire, { x: p.x, y: p.y, z: p.z, vx: -c * 5 + rs(0.8) + kp.vx * 0.8, vy: rs(0.6) + 0.3, vz: -s * 5 + rs(0.8) + kp.vz * 0.8, ttl: 0.18 + rnd() * 0.15, s0: 0.5, s1: 0.9, c0: [1, 0.8, 0.45], c1: [0.7, 0.1, 0.4], a: 1, drag: 3 });
+      if (k.boostTicks > 0) {
+        if (isPlayer(k.id)) playerBoost = 1;
+        if (nf < flames.instanceMatrix.count) {
+          const p = local(kp, EXHAUST_OFFSET.x - 0.02, EXHAUST_OFFSET.y, EXHAUST_OFFSET.z);
+          const len = 0.9 + rnd() * 0.5;
+          setM(flames, nf++, p.x, p.y, p.z, rnd() * 6, -kp.h, 0, len, 0.22 + rnd() * 0.05, 0.22);
+          fx.exAcc += 70 * fire.budget * dt;
+          while (fx.exAcc >= 1) {
+            fx.exAcc -= 1;
+            emit(fire, { x: p.x, y: p.y, z: p.z, vx: -c * 5 + rs(0.8) + kp.vx * 0.8, vy: rs(0.6) + 0.3, vz: -s * 5 + rs(0.8) + kp.vz * 0.8, ttl: 0.18 + rnd() * 0.15, s0: 0.5, s1: 0.9, c0: [1, 0.8, 0.45], c1: [0.7, 0.1, 0.4], a: 1, drag: 3 });
+          }
         }
       }
       // tyre smoke / dust / skid marks from the rear wheels
@@ -1009,7 +1272,7 @@ export function createFx(scene, opts = {}) {
           fx.smokeAcc -= 1;
           const o = REAR_WHEEL_OFFSETS[rnd() < 0.5 ? 0 : 1];
           const p = local(kp, o.x - 0.1, 0.12, o.z);
-          emit(smoke, { x: p.x, y: p.y, z: p.z, vx: kp.vx * 0.25 + rs(0.8), vy: 0.4 + rnd() * 0.6, vz: kp.vz * 0.25 + rs(0.8), ttl: 0.8 + rnd() * 0.6, s0: 0.4, s1: 1.7, c0: [0.9, 0.9, 0.9], c1: [0.78, 0.78, 0.8], a: 0.26, drag: 1.6, grav: -0.2 });
+          emit(smoke, { x: p.x, y: p.y, z: p.z, vx: kp.vx * 0.25 + rs(0.8), vy: 0.4 + rnd() * 0.6, vz: kp.vz * 0.25 + rs(0.8), ttl: 0.8 + rnd() * 0.6, s0: 0.4, s1: 1.7, c0: [0.98, 0.98, 1], c1: [0.88, 0.88, 0.94], a: 0.4, drag: 1.6, grav: -0.2 });
         }
       } else fx.smokeAcc = 0;
       if (dusty) {
@@ -1018,11 +1281,17 @@ export function createFx(scene, opts = {}) {
           fx.dustAcc -= 1;
           const o = REAR_WHEEL_OFFSETS[rnd() < 0.5 ? 0 : 1];
           const p = local(kp, o.x - 0.15, 0.1, o.z);
-          emit(smoke, { x: p.x, y: p.y, z: p.z, vx: kp.vx * 0.3 + rs(1), vy: 0.6 + rnd() * 0.8, vz: kp.vz * 0.3 + rs(1), ttl: 0.9 + rnd() * 0.6, s0: 0.5, s1: 2, c0: [0.58, 0.5, 0.36], c1: [0.66, 0.6, 0.48], a: 0.45, drag: 2, grav: 0.3 });
-          if (rnd() < 0.3) emit(smoke, { x: p.x, y: p.y, z: p.z, vx: rs(2), vy: 2 + rnd() * 2, vz: rs(2), ttl: 0.5, s0: 0.08, c0: [0.25, 0.42, 0.15], a: 1, grav: 9, drag: 0.5 }); // grass bits
+          emit(smoke, { x: p.x, y: p.y, z: p.z, vx: kp.vx * 0.3 + rs(1), vy: 0.6 + rnd() * 0.8, vz: kp.vz * 0.3 + rs(1), ttl: 0.9 + rnd() * 0.6, s0: 0.5, s1: 2, c0: [0.95, 0.89, 0.76], c1: [0.9, 0.84, 0.7], a: 0.6, drag: 2, grav: 0.3 });
+          if (rnd() < 0.3) emit(smoke, { x: p.x, y: p.y, z: p.z, vx: rs(2), vy: 2 + rnd() * 2, vz: rs(2), ttl: 0.5, s0: 0.1, c0: [0.37, 0.81, 0.23], a: 1, grav: 9, drag: 0.5 }); // grass bits
+        }
+        // an occasional big cartoon puff on top of the particle dust
+        if (speed > 8 && time - fx.puffT > 0.45 && nearPlayer(kp.x, kp.z, 35)) {
+          fx.puffT = time;
+          dustAt(kp, 2, 0.42, '#d9c38f');
         }
       } else fx.dustAcc = 0;
     }
+    comic.speedLines(playerBoost);
     shields.count = ns;
     shieldAlpha.needsUpdate = true;
     shields.instanceMatrix.needsUpdate = true;
@@ -1053,12 +1322,14 @@ export function createFx(scene, opts = {}) {
   }
 
   function dispose() {
+    comic.dispose();
     scene.remove(group);
-    for (const d of disposables) d?.dispose?.();
+    // shared toon materials (userData.shared) live in toon.js caches: never dispose them
+    for (const d of disposables) if (!d?.userData?.shared) d?.dispose?.();
     disposables.length = 0;
   }
 
-  /** Clears transient effects (particles, skids, blasts), e.g. on race restart. */
+  /** Clears transient effects (particles, skids, blasts, comic), e.g. on race restart. */
   function reset() {
     for (const S of [smoke, fire]) S.ttl.fill(0);
     skids.pa.array.fill(0);
@@ -1067,12 +1338,25 @@ export function createFx(scene, opts = {}) {
     for (const b of blastPool) b.t = 1;
     boxAnim.clear();
     oilBorn.clear();
+    rocketPuff.clear();
     wheelState.length = 0;
+    kartFx.length = 0;
+    goSeenAt = -1;
+    comic.clear();
     prevSnap = curSnap = null;
     lastTick = -1;
   }
 
-  return { sync, event, dispose, reset, setQuality, group, stats: () => ({ smoke: smoke.max, fire: fire.max, skids: skids.maxSeg }) };
+  return {
+    sync,
+    event,
+    dispose,
+    reset,
+    setQuality,
+    group,
+    comic,
+    stats: () => ({ smoke: smoke.max, fire: fire.max, skids: skids.maxSeg, comic: comic.stats() }),
+  };
 }
 
 /** Coin colour helper for UI/fx consumers that want a livery tint. */

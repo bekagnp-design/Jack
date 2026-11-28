@@ -1,90 +1,117 @@
-// Pine forest via InstancedMesh: 3 detailed variants near the camera + 1 cheap far LOD,
-// re-bucketed by distance and frustum every few frames. Rocks are a static InstancedMesh.
+// Cartoon forest via InstancedMesh: cone pines, lollipop trees and round puffy deciduous
+// trees (3 near variants with ink outlines + 1 cheap far LOD), colour-varied per instance
+// (greens, teal, autumn orange, blossom pink), gently swaying in the vertex shader.
+// Re-bucketed by distance and frustum every few frames. Rocks: one outlined InstancedMesh.
 import * as THREE from 'three';
 import { KERB_WIDTH, nearestSample } from '../../sim/track.js';
 import { prng, fbm } from './noise.js';
+import { makeToonMaterial, addOutline, themePalette } from '../toon.js';
+import { PartBuilder, PRIM, worldTime, makeAnimatedToon, addAnimatedOutline } from './toonfx.js';
 
-function coneInto(pos, col, y0, h, r, seg, cBottom, cTop, rot = 0) {
-  for (let k = 0; k < seg; k++) {
-    const a0 = (k / seg) * Math.PI * 2 + rot;
-    const a1 = ((k + 1) / seg) * Math.PI * 2 + rot;
-    const p0 = [Math.cos(a0) * r, y0, Math.sin(a0) * r];
-    const p1 = [Math.cos(a1) * r, y0, Math.sin(a1) * r];
-    const t = [0, y0 + h, 0];
-    pos.push(...p0, ...t, ...p1);
-    col.push(...cBottom, ...cTop, ...cBottom);
-    // underside (seen from below on slopes)
-    pos.push(...p0, ...p1, 0, y0 + h * 0.15, 0);
-    col.push(...cBottom.map((v) => v * 0.6), ...cBottom.map((v) => v * 0.6), ...cBottom.map((v) => v * 0.5));
+const PAL = themePalette('lake');
+
+// sway: tops move, trunks stay planted; phase from the instance position
+const SWAY_PARS = 'attribute float aFoliage;\nuniform float uWorldTime;\n';
+const SWAY_CHUNK = /* glsl */ `
+  {
+  #ifdef USE_INSTANCING
+    vec2 ip = vec2(instanceMatrix[3][0], instanceMatrix[3][2]);
+  #else
+    vec2 ip = vec2(0.0);
+  #endif
+    float hgt = max(0.0, position.y - 1.2);
+    float sw = hgt * 0.022 * (sin(uWorldTime * 1.6 + ip.x * 0.11 + ip.y * 0.07) + 0.35 * sin(uWorldTime * 3.3 + ip.y * 0.21));
+    transformed.x += sw;
+    transformed.z += sw * 0.6;
+    transformed.y += hgt * 0.006 * sin(uWorldTime * 2.1 + ip.x * 0.3); // squashy breathing
   }
-}
-function trunkInto(pos, col, h, r, c) {
-  const seg = 5;
-  for (let k = 0; k < seg; k++) {
-    const a0 = (k / seg) * Math.PI * 2;
-    const a1 = ((k + 1) / seg) * Math.PI * 2;
-    const p0 = [Math.cos(a0) * r, -0.3, Math.sin(a0) * r];
-    const p1 = [Math.cos(a1) * r, -0.3, Math.sin(a1) * r];
-    const q0 = [p0[0] * 0.7, h, p0[2] * 0.7];
-    const q1 = [p1[0] * 0.7, h, p1[2] * 0.7];
-    pos.push(...p0, ...q0, ...q1, ...p0, ...q1, ...p1);
-    for (let i = 0; i < 6; i++) col.push(...c);
-  }
-}
-function geo(pos, col) {
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  g.computeVertexNormals();
+`;
+// instance colour tints only the foliage (aFoliage = 1), trunks keep their brown
+const FOLIAGE_COLOR = /* glsl */ `
+  #if defined( USE_INSTANCING_COLOR ) && defined( USE_COLOR )
+    vColor.xyz = color.xyz * mix(vec3(1.0), instanceColor.xyz, aFoliage);
+  #endif
+`;
+
+function finish(pb) {
+  const g = pb.build();
+  // aAnim.x carries the foliage flag (PartBuilder anim[0])
+  const an = g.getAttribute('aAnim');
+  const fol = new Float32Array(an.count);
+  for (let i = 0; i < an.count; i++) fol[i] = an.getX(i);
+  g.deleteAttribute('aAnim');
+  g.setAttribute('aFoliage', new THREE.BufferAttribute(fol, 1));
+  g.computeBoundingBox();
   g.computeBoundingSphere();
   return g;
 }
 
-/** Tree variants, ~1 unit = 1 m at scale 1. */
+const TRUNK = new THREE.Color(PAL.trunk).getHex();
+const FOL = [1, 0, 0, 0];
+const BARK = [0, 0, 0, 0];
+// foliage: white-ish (tinted per instance) with a darker underside for fake AO
+const folShade = (cy, r) => (x, y) => 0.72 + 0.28 * Math.min(1, Math.max(0, (y - (cy - r)) / (1.4 * r)));
+
+/** Tree variants, ~1 unit = 1 m at scale 1. Returns {variants[3], far, heights[3]}. */
 export function treeGeometries() {
-  const bark = [0.32, 0.22, 0.14];
   const variants = [];
-  // 0: tall Caucasian spruce (narrow, many tiers)
+  // 0: cone pine: three fat stacked cones with a little tip ball
   {
-    const pos = [];
-    const col = [];
-    trunkInto(pos, col, 2.2, 0.28, bark);
-    const tiers = [[1.4, 4.2, 2.5], [3.4, 3.8, 2.0], [5.3, 3.4, 1.55], [7.1, 3.0, 1.1], [8.7, 2.6, 0.7]];
-    tiers.forEach(([y, h, r], i) => coneInto(pos, col, y, h, r, 7, [0.1, 0.22 + i * 0.01, 0.12], [0.2, 0.36, 0.2], i * 0.5));
-    variants.push(geo(pos, col));
+    const pb = new PartBuilder();
+    pb.add(PRIM.cylLo, { pos: [0, 0.6, 0], scale: [0.32, 1.6, 0.32], color: TRUNK, anim: BARK });
+    const tiers = [[1.3, 3.4, 2.5], [3.3, 3.0, 1.95], [5.0, 2.6, 1.35]];
+    for (const [y, h, r] of tiers) pb.add(PRIM.cone, { pos: [0, y + h / 2, 0], scale: [r, h, r], color: 0xffffff, anim: FOL, shade: folShade(y + h / 2, h / 2) });
+    pb.add(PRIM.sphereLo, { pos: [0, 7.7, 0], scale: 0.35, color: 0xffffff, anim: FOL });
+    variants.push(finish(pb));
   }
-  // 1: fir (wider, 3 tiers)
+  // 1: lollipop: slim trunk + one big ball (with a smaller side ball for a fun silhouette)
   {
-    const pos = [];
-    const col = [];
-    trunkInto(pos, col, 1.6, 0.3, bark);
-    const tiers = [[1.0, 4.0, 3.0], [3.0, 3.6, 2.3], [4.9, 3.2, 1.5]];
-    tiers.forEach(([y, h, r], i) => coneInto(pos, col, y, h, r, 8, [0.12, 0.26, 0.13], [0.24, 0.42, 0.22], i * 0.4));
-    variants.push(geo(pos, col));
+    const pb = new PartBuilder();
+    pb.add(PRIM.cylLo, { pos: [0, 1.4, 0], scale: [0.22, 3.0, 0.22], color: TRUNK, anim: BARK });
+    pb.add(PRIM.sphere, { pos: [0, 4.4, 0], scale: [1.9, 2.1, 1.9], color: 0xffffff, anim: FOL, shade: folShade(4.4, 2.1) });
+    pb.add(PRIM.sphereLo, { pos: [1.2, 3.6, 0.6], scale: 0.9, color: 0xffffff, anim: FOL, shade: folShade(3.6, 0.9) });
+    variants.push(finish(pb));
   }
-  // 2: young pine (light green, 2 tiers)
+  // 2: round deciduous: cluster of puffs on a short sturdy trunk
   {
-    const pos = [];
-    const col = [];
-    trunkInto(pos, col, 1.6, 0.18, bark);
-    const tiers = [[0.9, 3.2, 1.9], [2.6, 2.8, 1.3]];
-    tiers.forEach(([y, h, r], i) => coneInto(pos, col, y, h, r, 6, [0.2, 0.36, 0.16], [0.36, 0.52, 0.26], i * 0.7));
-    variants.push(geo(pos, col));
+    const pb = new PartBuilder();
+    pb.add(PRIM.cylLo, { pos: [0, 1.0, 0], scale: [0.35, 2.2, 0.35], color: TRUNK, anim: BARK });
+    const puffs = [[0, 3.6, 0, 2.0], [1.4, 3.0, 0.4, 1.4], [-1.2, 3.1, -0.5, 1.5], [0.2, 2.9, -1.3, 1.3], [-0.3, 4.9, 0.3, 1.3]];
+    for (const [x, y, z, r] of puffs) pb.add(PRIM.sphereLo, { pos: [x, y, z], scale: r, color: 0xffffff, anim: FOL, shade: folShade(y, r) });
+    variants.push(finish(pb));
   }
-  // far LOD: single cone
-  const pos = [];
-  const col = [];
-  coneInto(pos, col, 0.4, 9.6, 2.3, 5, [0.11, 0.22, 0.12], [0.2, 0.34, 0.19]);
-  const far = geo(pos, col);
-  const heights = [11.3, 8.1, 5.4];
-  return { variants, far, heights };
+  // far LOD: one teardrop blob on a stub
+  const pb = new PartBuilder();
+  pb.add(PRIM.cylLo, { pos: [0, 0.8, 0], scale: [0.4, 1.6, 0.4], color: TRUNK, anim: BARK });
+  pb.add(PRIM.cone, { pos: [0, 5.4, 0], scale: [2.3, 7.6, 2.3], color: 0xffffff, anim: FOL, shade: folShade(5.4, 3.8) });
+  const far = finish(pb);
+  const heights = variants.map((g) => g.boundingBox.max.y);
+  return { variants, far, heights, farHeight: far.boundingBox.max.y };
+}
+
+const COLORS = [
+  // per variant: [hex, weight]
+  [[PAL.treeA, 5], ['#23a05e', 3], ['#1f9a7a', 2], ['#3cbf5a', 2]],
+  [[PAL.treeB, 4], [PAL.treeC, 2], ['#ff7aa8', 1.5], ['#ffd21f', 1], ['#ff6b4a', 1], [PAL.grass, 2]],
+  [[PAL.treeA, 3], [PAL.treeB, 3], ['#a6e04a', 2], [PAL.treeC, 1.5], ['#ff9f3b', 0.8]],
+];
+function pickColor(v, r) {
+  const list = COLORS[v];
+  let total = 0;
+  for (const [, w] of list) total += w;
+  let x = r * total;
+  for (const [h, w] of list) {
+    x -= w;
+    if (x <= 0) return h;
+  }
+  return list[0][0];
 }
 
 /**
  * Scatter tree positions over scenery.trees zones, keeping the road + run-off, water,
  * paddock and stream clear. Returns arrays of {x, y, z, s (scale), rot, v (variant), tint}.
  */
-export function scatterTrees(track, heightAt, { extraFar = true } = {}) {
+export function scatterTrees(track, heightAt, { extraFar = true, exclude = [] } = {}) {
   const sc = track.scenery || {};
   const rand = prng(20240611);
   const out = [];
@@ -109,6 +136,7 @@ export function scatterTrees(track, heightAt, { extraFar = true } = {}) {
       }
     }
     if (pad && Math.abs(x - pad.x) < pad.w / 2 + 12 && Math.abs(z - pad.z) < pad.d / 2 + 22) return false;
+    for (const ex of exclude) if (Math.hypot(x - ex.x, z - ex.z) < ex.r + r) return false;
     return true;
   };
   for (const zone of sc.trees || []) {
@@ -123,7 +151,8 @@ export function scatterTrees(track, heightAt, { extraFar = true } = {}) {
       const clump = fbm(x / 35, z / 35, 2, 9) * 0.5 + 0.5;
       if (rand() > clump * 1.35 * (1.15 - (rr / zone.r) * 0.5)) continue;
       if (!clear(x, z, 2)) continue;
-      const v = rand() < 0.5 ? 0 : rand() < 0.6 ? 1 : 2;
+      const rv = rand();
+      const v = rv < 0.42 ? 0 : rv < 0.7 ? 1 : 2;
       const s = 0.75 + rand() * 0.6;
       out.push({ x, z, y: heightAt(x, z), s, sy: s * (0.9 + rand() * 0.25), rot: rand() * Math.PI * 2, v, tint: 0.82 + rand() * 0.3, far: false });
       placed++;
@@ -149,51 +178,72 @@ export function scatterTrees(track, heightAt, { extraFar = true } = {}) {
 }
 
 const QUALITY = {
-  low: { frac: 0.45, near: 70, max: 380 },
-  medium: { frac: 0.75, near: 120, max: 520 },
-  high: { frac: 1, near: 180, max: 700 },
+  low: { frac: 0.45, near: 70, max: 380, outline: 0 },
+  medium: { frac: 0.75, near: 110, max: 520, outline: 0.09 },
+  high: { frac: 1, near: 160, max: 700, outline: 0.09 },
 };
 
-export function createForest(track, heightAt, quality = 'medium') {
-  const { variants, far, heights } = treeGeometries();
-  const all = scatterTrees(track, heightAt);
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+export function createForest(track, heightAt, quality = 'medium', { exclude = [] } = {}) {
+  const { variants, far, heights, farHeight } = treeGeometries();
+  const all = scatterTrees(track, heightAt, { exclude });
+  const uniforms = { uWorldTime: worldTime };
+  const mat = makeAnimatedToon({
+    vertexColors: true, rim: 0.3, key: 'tree', pars: SWAY_PARS, chunk: SWAY_CHUNK, colorChunk: FOLIAGE_COLOR, uniforms, name: 'trees',
+  });
   const group = new THREE.Group();
   group.name = 'forest';
   const cap = all.length;
-  const nearMeshes = variants.map((g) => {
+  const nearMeshes = variants.map((g, v) => {
     const m = new THREE.InstancedMesh(g, mat, cap);
+    m.name = `trees-${v}`;
     m.frustumCulled = false;
     m.count = 0;
     m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     m.setColorAt(0, new THREE.Color(1, 1, 1));
+    m.instanceColor.setUsage(THREE.DynamicDrawUsage);
     group.add(m);
     return m;
   });
   const farMesh = new THREE.InstancedMesh(far, mat, cap);
+  farMesh.name = 'trees-far';
   farMesh.frustumCulled = false;
   farMesh.count = 0;
   farMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   farMesh.setColorAt(0, new THREE.Color(1, 1, 1));
   group.add(farMesh);
 
+  let q = QUALITY[quality] || QUALITY.medium;
+  let hulls = [];
+  const setOutlines = (thickness) => {
+    for (const h of hulls) h.parent?.remove(h);
+    hulls = [];
+    if (!(thickness > 0)) return;
+    for (const m of nearMeshes) {
+      const h = addAnimatedOutline(m, { thickness, pars: SWAY_PARS, chunk: SWAY_CHUNK, uniforms, key: 'tree' });
+      if (h) hulls.push(h);
+    }
+  };
+  setOutlines(q.outline);
+
   // precomputed per-tree matrices (column-major) and colours
   const mats = new Float32Array(cap * 16);
   const cols = new Float32Array(cap * 3);
   const rad = new Float32Array(cap);
   const keep = new Uint8Array(cap);
+  const rc = prng(5150);
+  const col = new THREE.Color();
   all.forEach((t, k) => {
     const c = Math.cos(t.rot) * t.s;
     const s = Math.sin(t.rot) * t.s;
     const o = k * 16;
     mats.set([c, 0, -s, 0, 0, t.sy, 0, 0, s, 0, c, 0, t.x, t.y, t.z, 1], o);
-    cols[k * 3] = t.tint * 0.95;
-    cols[k * 3 + 1] = t.tint;
-    cols[k * 3 + 2] = t.tint * 0.9;
+    col.set(pickColor(t.v, rc())).multiplyScalar(t.tint);
+    cols[k * 3] = col.r;
+    cols[k * 3 + 1] = col.g;
+    cols[k * 3 + 2] = col.b;
     rad[k] = heights[t.v] * t.sy;
   });
 
-  let q = QUALITY[quality] || QUALITY.medium;
   const applyQuality = () => {
     // deterministic thinning: keep a stable subset (by hash of index)
     for (let k = 0; k < cap; k++) {
@@ -251,13 +301,14 @@ export function createForest(track, heightAt, quality = 'medium') {
         const i = farCount++;
         fm.set(mats.subarray(k * 16, k * 16 + 16), i * 16);
         fc.set(cols.subarray(k * 3, k * 3 + 3), i * 3);
-        // far cone height is ~10 m: rescale to match the variant height
-        const f = heights[t.v] / 10;
+        // far blob: rescale to match the variant height
+        const f = heights[t.v] / farHeight;
+        const w = Math.sqrt(f) * (t.v === 0 ? 0.9 : 1.15);
         fm[i * 16 + 5] *= f;
-        fm[i * 16] *= Math.sqrt(f);
-        fm[i * 16 + 2] *= Math.sqrt(f);
-        fm[i * 16 + 8] *= Math.sqrt(f);
-        fm[i * 16 + 10] *= Math.sqrt(f);
+        fm[i * 16] *= w;
+        fm[i * 16 + 2] *= w;
+        fm[i * 16 + 8] *= w;
+        fm[i * 16 + 10] *= w;
       }
     }
     nearMeshes.forEach((m, v) => {
@@ -265,6 +316,7 @@ export function createForest(track, heightAt, quality = 'medium') {
       m.instanceMatrix.needsUpdate = true;
       m.instanceColor.needsUpdate = true;
     });
+    for (const h of hulls) h.count = h.parent.count;
     farMesh.count = farCount;
     farMesh.instanceMatrix.needsUpdate = true;
     farMesh.instanceColor.needsUpdate = true;
@@ -273,6 +325,7 @@ export function createForest(track, heightAt, quality = 'medium') {
   function setQuality(level) {
     q = QUALITY[level] || QUALITY.medium;
     applyQuality();
+    setOutlines(q.outline);
     last.set(1e9, 0, 0);
   }
 
@@ -286,17 +339,18 @@ export function createForest(track, heightAt, quality = 'medium') {
   };
 }
 
-/** Scattered boulders: lake shore, stream banks and forest floor. One InstancedMesh. */
-export function createRocks(track, heightAt, trees) {
+/** Chunky cartoon boulders: lake shore, stream banks and forest floor. One InstancedMesh. */
+export function createRocks(track, heightAt, trees, { outline = 0.06 } = {}) {
   const sc = track.scenery || {};
   const rand = prng(777);
   const base = new THREE.IcosahedronGeometry(1, 0);
   const p = base.attributes.position;
   for (let i = 0; i < p.count; i++) {
-    const f = 0.75 + ((Math.imul(i + 3, 2246822519) >>> 0) % 1000) / 2000;
-    p.setXYZ(i, p.getX(i) * f, p.getY(i) * f * 0.7, p.getZ(i) * f);
+    const f = 0.8 + ((Math.imul(i + 3, 2246822519) >>> 0) % 1000) / 3000;
+    p.setXYZ(i, p.getX(i) * f, Math.max(-0.35, p.getY(i)) * f * 0.75, p.getZ(i) * f);
   }
   const geo = base.index ? base.toNonIndexed() : base;
+  geo.deleteAttribute('uv');
   geo.computeVertexNormals();
   const spots = [];
   const ok = (x, z, r) => {
@@ -341,23 +395,25 @@ export function createRocks(track, heightAt, trees) {
     const s = 0.3 + rand() * 1.4;
     if (ok(x, z, s)) spots.push([x, z, s]);
   }
-  const mat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
+  const mat = makeToonMaterial({ color: 0xffffff, rim: 0.25, shared: false, name: 'rocks' });
+  mat.flatShading = true;
   const mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, spots.length));
   const m4 = new THREE.Matrix4();
   const qt = new THREE.Quaternion();
   const e = new THREE.Euler();
   const c = new THREE.Color();
+  const tones = ['#9a8f86', '#a99fc4', '#b7a58f', '#8f97b8', '#c2b6a6'];
   spots.forEach(([x, z, s], i) => {
-    e.set((rand() - 0.5) * 0.5, rand() * Math.PI * 2, (rand() - 0.5) * 0.5);
+    e.set((rand() - 0.5) * 0.4, rand() * Math.PI * 2, (rand() - 0.5) * 0.4);
     qt.setFromEuler(e);
-    m4.compose(new THREE.Vector3(x, heightAt(x, z) + s * 0.15, z), qt, new THREE.Vector3(s * (0.8 + rand() * 0.6), s, s * (0.8 + rand() * 0.6)));
+    m4.compose(new THREE.Vector3(x, heightAt(x, z) + s * 0.1, z), qt, new THREE.Vector3(s * (0.9 + rand() * 0.5), s * (0.8 + rand() * 0.4), s * (0.9 + rand() * 0.5)));
     mesh.setMatrixAt(i, m4);
-    const g = 0.42 + rand() * 0.2;
-    c.setRGB(g, g * 0.98, g * 0.95);
+    c.set(tones[Math.floor(rand() * tones.length)]).multiplyScalar(0.9 + rand() * 0.2);
     mesh.setColorAt(i, c);
   });
   mesh.count = spots.length;
   mesh.name = 'rocks';
   mesh.computeBoundingSphere?.();
+  if (outline > 0) addOutline(mesh, { thickness: outline });
   return mesh;
 }

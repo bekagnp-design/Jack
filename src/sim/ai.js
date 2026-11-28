@@ -23,7 +23,7 @@ import { sampleAt, wrapS } from './track.js';
 
 /** Driving tuning (read-only at runtime; tests/tools may inspect it). */
 export const AI_TUNE = {
-  aLat: 14.5, // m/s^2 cornering a skill-0 bot trusts the tyres with (feel pass: was 11)
+  aLat: 10, // m/s^2 cornering a skill-0 bot trusts the tyres with (audit: 14.5 -> 10 after the racing-line fix made bots faster)
   aLatSkill: 3, // + per unit of skill (was 2: wider pace spread across the field)
   decel: 1.25, // scale on the modelled lift-off deceleration (drag + rolling + scrub)
   decelSkill: 0.3,
@@ -33,6 +33,8 @@ export const AI_TUNE = {
   velSteer: 0, // 1 = steer the velocity vector instead of the nose (worse with kart.js)
   throttleRate: 0.05, // max pedal change per tick
   slideThrottle: 0.3, // keep some drive while sliding (stabilises the rear)
+  vMax: 1e3, // m/s cruise cap for a skill-0 bot (bots lift a little on long straights)
+  vMaxSkill: 0, // + per unit of skill
   rubber: 0.05, // max fraction of target speed a bot BEHIND the player gains (rubber band)
   rubberAhead: 0.09, // max fraction of target speed a bot AHEAD of the player gives up
   rubberRange: 200, // m of race distance for the full rubber-band effect
@@ -73,8 +75,11 @@ export function trackAI(track) {
     const here = clamp(cw[i] * 34, -1, 1);
     const next = clamp(cw[(i + ahead) % n] * 34, -1, 1);
     const a = Math.abs(here);
-    // inside at the apex (-sign), outside on the approach (+sign of the coming bend)
-    const u = -here * a + next * 0.7 * (1 - a);
+    // track.curv > 0 bends towards +lateral (the inside of the bend is on the curvature's
+    // side): inside at the apex (+sign), outside on the approach (-sign of the coming bend).
+    // (Audit fix: the signs were inverted, which put bots on the OUTSIDE at the apex of
+    // tight corners and into the outer wall.)
+    const u = here * a - next * 0.7 * (1 - a);
     const W = Math.max(0, track.pw[i] - 1.3);
     raw[i] = clamp(u, -1, 1) * W;
   }
@@ -248,6 +253,10 @@ export function botInput(state, kart) {
   const aLat = AI_TUNE.aLat + AI_TUNE.aLatSkill * skill;
   const decel = AI_TUNE.decel + AI_TUNE.decelSkill * skill;
   let vt = targetSpeed(track, kart.s, aLat, decel, absV * AI_TUNE.lead);
+  if (!kart.isPlayer) {
+    const cap = AI_TUNE.vMax + AI_TUNE.vMaxSkill * skill;
+    if (vt > cap) vt = cap;
+  }
   // sliding or far off the line: back off a bit
   const slip = Math.abs(kart.slip || 0);
   if (slip > 0.12) vt = Math.min(vt, absV * (1 - Math.min(0.15, (slip - 0.12) * 0.6)));
@@ -296,10 +305,14 @@ function wantsItem(state, kart, skill, absV) {
     }
     case 'oil':
     case 'bomb': {
+      // never drop while crawling (e.g. right after a spin): the bot would sit in its own
+      // blast radius / slide over its own slick (audit: bots blew themselves up)
+      if (absV < (kart.item === 'bomb' ? 14 : 8)) return false;
       for (const o of ks) {
         if (o.id === kart.id || o.finished) continue;
         const gap = kart.progress - o.progress;
-        if (gap > 3 && gap < (kart.item === 'bomb' ? 18 : 24)) return react;
+        // bomb: leave room so a follower touching it does not catch us in the 4 m blast
+        if (gap > (kart.item === 'bomb' ? 6 : 3) && gap < (kart.item === 'bomb' ? 20 : 24)) return react;
       }
       return idle;
     }

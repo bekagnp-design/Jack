@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { KERB_WIDTH } from '../../sim/track.js';
 import { grassTint } from './terrain.js';
+import { makeToonMaterial } from '../toon.js';
 
 const ASPHALT_REPEAT = 12; // m of road per asphalt texture tile
 const KERB_STRIPE = 3; // m per red+white pair
@@ -152,22 +153,25 @@ export function buildRoad(track, { asphaltMap, kerbMap, grassMap, curvS, limits 
   const roadGeo = stripGeometry(track, [(i) => [-track.pw[i], 0, 0], (i) => [0, 0.015, 0.5], (i) => [track.pw[i], 0, 1]], {
     vRepeat: ASPHALT_REPEAT,
   });
-  const road = new THREE.Mesh(roadGeo, new THREE.MeshLambertMaterial({ map: asphaltMap }));
+  const road = new THREE.Mesh(roadGeo, makeToonMaterial({ map: asphaltMap, rim: 0, shared: false, name: 'asphalt' }));
   road.receiveShadow = true;
   road.name = 'asphalt';
   group.add(road);
 
   // kerbs: two strips (left/right), only where flagged
-  const kerbMat = new THREE.MeshLambertMaterial({ map: kerbMap, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
+  const kerbMat = makeToonMaterial({ map: kerbMap, rim: 0, shared: false, name: 'kerbs' });
+  kerbMat.polygonOffset = true;
+  kerbMat.polygonOffsetFactor = -1;
+  kerbMat.polygonOffsetUnits = -2;
   const K = KERB_WIDTH;
   const kr = stripGeometry(
     track,
-    [(i) => [track.pw[i] - 0.05, 0.012, 0], (i) => [track.pw[i] + K * 0.55, 0.07, 0.55], (i) => [track.pw[i] + K, 0.02, 1]],
+    [(i) => [track.pw[i] - 0.05, 0.012, 0], (i) => [track.pw[i] + K * 0.55, 0.11, 0.55], (i) => [track.pw[i] + K, 0.02, 1]],
     { vRepeat: KERB_STRIPE, include: (a, b) => flags.R[a] && flags.R[b] },
   );
   const kl = stripGeometry(
     track,
-    [(i) => [-track.pw[i] - K, 0.02, 1], (i) => [-track.pw[i] - K * 0.55, 0.07, 0.55], (i) => [-track.pw[i] + 0.05, 0.012, 0]],
+    [(i) => [-track.pw[i] - K, 0.02, 1], (i) => [-track.pw[i] - K * 0.55, 0.11, 0.55], (i) => [-track.pw[i] + 0.05, 0.012, 0]],
     { vRepeat: KERB_STRIPE, include: (a, b) => flags.L[a] && flags.L[b] },
   );
   const kerbGeo = mergeGeos([kr, kl]);
@@ -177,7 +181,7 @@ export function buildRoad(track, { asphaltMap, kerbMap, grassMap, curvS, limits 
   group.add(kerbs);
 
   // verge: from the road edge to just past the wall line, then a skirt under the terrain
-  const vergeMat = new THREE.MeshLambertMaterial({ map: grassMap, vertexColors: true });
+  const vergeMat = makeToonMaterial({ map: grassMap, vertexColors: true, rim: 0, shared: false, name: 'verge' });
   const vr = stripGeometry(
     track,
     [
@@ -273,7 +277,7 @@ function buildMarkings(track) {
       const lat = -w + (k + 0.5) * size;
       const al = (r - 1) * size;
       const white = (k + r) % 2 === 0;
-      const c = white ? [0.95, 0.95, 0.93] : [0.06, 0.06, 0.07];
+      const c = white ? [0.98, 0.95, 0.87] : [0.012, 0.006, 0.03];
       quad(s0.x + s0.nx * lat + s0.tx * al, s0.z + s0.nz * lat + s0.tz * al, s0.y + 0.03, s0.tx, s0.tz, size, size, c);
     }
   }
@@ -293,7 +297,10 @@ function buildMarkings(track) {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   geo.computeVertexNormals();
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+  const mat = makeToonMaterial({ vertexColors: true, rim: 0, shared: false, name: 'markings' });
+  mat.polygonOffset = true;
+  mat.polygonOffsetFactor = -2;
+  mat.polygonOffsetUnits = -4;
   const m = new THREE.Mesh(geo, mat);
   m.name = 'markings';
   m.receiveShadow = true;

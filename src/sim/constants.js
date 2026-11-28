@@ -14,7 +14,7 @@ export const MAX_RACE_TICKS = 6 * 60 * TICK_RATE;
 export const ITEM_TYPES = /** @type {const} */ (['rocket', 'oil', 'turbo', 'shield', 'bomb']);
 
 /** Item box respawn delay after pickup. */
-export const BOX_RESPAWN_TICKS = 4 * TICK_RATE;
+export const BOX_RESPAWN_TICKS = Math.round(4.5 * TICK_RATE); // items.js BOX_RESPAWN is authoritative
 export const BOX_RADIUS = 1.6;
 export const KART_RADIUS = 1.0; // collision circle radius (kart ~1.9 m long, ~1.3 m wide)
 

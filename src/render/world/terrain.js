@@ -6,6 +6,21 @@ import * as THREE from 'three';
 import { KERB_WIDTH } from '../../sim/track.js';
 import { fbm, smooth01 } from './noise.js';
 import { backdropMountains } from './mountains.js';
+import { makeToonMaterial, themePalette } from '../toon.js';
+
+const PAL = themePalette('lake');
+const lin = (h) => {
+  const c = new THREE.Color(h);
+  return [c.r, c.g, c.b];
+};
+const C_GRASS = lin(PAL.grass);
+const C_GRASS_LIGHT = lin(PAL.treeB);
+const C_GRASS_DARK = lin(PAL.grassDark);
+const C_FOREST = lin('#2f8f3a');
+const C_ROCK = lin('#a99fc4');
+const C_ROCK_HI = lin('#c9c2dd');
+const C_SAND = lin('#f2d48f');
+const C_DIRT = lin(PAL.dirt);
 
 const _tint = [0, 0, 0];
 const ROAD_SINK = 0.14; // terrain sits this far under the road/verge surface
@@ -275,28 +290,34 @@ export function buildTerrainMesh(track, hf, { grassMap, forestZones = [] } = {})
       let r = _tint[0];
       let g = _tint[1];
       let bl = _tint[2];
-      // forest floor
+      // forest floor: deeper green under the trees
       let forest = 0;
       for (const f of forestZones) {
         const d = Math.hypot(x - f.x, z - f.z);
         forest = Math.max(forest, 1 - smooth01(f.r * 0.6, f.r * 1.05, d));
       }
       const near = 1 - smooth01(20, 45, hf.roadDist[k]);
-      forest *= 1 - near;
-      r += (0.3 - r) * forest * 0.7;
-      g += (0.4 - g) * forest * 0.7;
-      bl += (0.18 - bl) * forest * 0.7;
-      // rock on steep slopes and high up
-      const rock = Math.max(smooth01(0.45, 0.9, slope), smooth01(45, 80, y) * 0.8);
-      r += (0.55 - r) * rock;
-      g += (0.53 - g) * rock;
-      bl += (0.5 - bl) * rock;
-      // wet mud / pebbles at the lake shore and in channels
-      if (lake && y < lake.y + 0.9) {
-        const m = smooth01(lake.y + 0.9, lake.y + 0.1, y);
-        r += (0.5 - r) * m;
-        g += (0.46 - g) * m;
-        bl += (0.36 - bl) * m;
+      forest *= (1 - near) * 0.75;
+      r += (C_FOREST[0] - r) * forest;
+      g += (C_FOREST[1] - g) * forest;
+      bl += (C_FOREST[2] - bl) * forest;
+      // painted dirt patches out in the fields (hard-edged blobs, never next to the road)
+      const dirt = smooth01(0.42, 0.47, fbm(x / 23 + 40, z / 23, 2, 41)) * (1 - near) * (1 - forest);
+      r += (C_DIRT[0] - r) * dirt;
+      g += (C_DIRT[1] - g) * dirt;
+      bl += (C_DIRT[2] - bl) * dirt;
+      // lilac rock on steep slopes and high up, lighter on the very top
+      const rock = Math.max(smooth01(0.5, 0.75, slope), smooth01(45, 70, y) * 0.9);
+      const rc = y > 85 ? C_ROCK_HI : C_ROCK;
+      r += (rc[0] - r) * rock;
+      g += (rc[1] - g) * rock;
+      bl += (rc[2] - bl) * rock;
+      // sandy beach at the lake shore and in the stream channel
+      if (lake && y < lake.y + 1.2) {
+        const m = smooth01(lake.y + 1.2, lake.y + 0.7, y);
+        r += (C_SAND[0] - r) * m;
+        g += (C_SAND[1] - g) * m;
+        bl += (C_SAND[2] - bl) * m;
       }
       col[k * 3] = r;
       col[k * 3 + 1] = g;
@@ -327,18 +348,28 @@ export function buildTerrainMesh(track, hf, { grassMap, forestZones = [] } = {})
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
-  const mat = new THREE.MeshLambertMaterial({ map: grassMap, vertexColors: true });
+  const mat = makeToonMaterial({ map: grassMap, vertexColors: true, rim: 0, shared: false, name: 'terrain' });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'terrain';
+  mesh.userData.noOutline = true;
   mesh.receiveShadow = true;
   return mesh;
 }
 
-/** Grass tint shared by terrain and verge so they match at the seam. */
+/**
+ * Grass tint shared by terrain and verge so they match at the seam: saturated cartoon green
+ * with hard-edged painted patches (light lime blobs and darker clover patches). Linear RGB.
+ */
 export function grassTint(x, z, out = [0, 0, 0]) {
-  const v = fbm(x / 40, z / 40, 2, 3);
-  out[0] = 0.42 + v * 0.05;
-  out[1] = 0.6 + v * 0.06;
-  out[2] = 0.26;
+  const v = fbm(x / 38, z / 38, 2, 3);
+  const light = smooth01(0.16, 0.22, v);
+  const dark = smooth01(-0.2, -0.26, v);
+  const w = fbm(x / 9, z / 9, 1, 7) * 0.04;
+  for (let c = 0; c < 3; c++) {
+    let t = C_GRASS[c];
+    t += (C_GRASS_LIGHT[c] - t) * light * 0.85;
+    t += (C_GRASS_DARK[c] - t) * dark * 0.8;
+    out[c] = t * (1 + w);
+  }
   return out;
 }

@@ -3,179 +3,261 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-    <title>Burn &amp; Earn: kart + fx showroom (dev)</title>
+    <title>Burn &amp; Earn: kart bodies x heroes showroom (dev)</title>
     <style>
-      html, body { margin: 0; height: 100%; background: #10141c; overflow: hidden; font: 13px/1.3 system-ui, sans-serif; color: #eee; }
+      html, body { margin: 0; height: 100%; background: #3aa8ff; overflow: hidden; font: 13px/1.3 system-ui, sans-serif; color: #fff; }
       canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
-      #hud { position: fixed; left: 8px; top: 8px; background: rgba(0,0,0,.55); padding: 8px 10px; border-radius: 8px; max-width: 46vw; }
-      #hud b { color: #ffd23f; }
-      #btns { position: fixed; right: 8px; top: 8px; display: flex; flex-wrap: wrap; gap: 6px; max-width: 50vw; justify-content: flex-end; }
-      button { background: #2a3040; color: #fff; border: 1px solid #556; border-radius: 6px; padding: 6px 10px; font: inherit; }
-      button.on { background: #e8304a; }
+      #hud { position: fixed; left: 8px; top: 8px; background: rgba(27,16,48,.72); padding: 8px 10px; border-radius: 10px; max-width: 46vw; }
+      #hud b { color: #ffd21f; }
+      #stats { margin-top: 4px; font-size: 12px; }
+      #btns { position: fixed; right: 8px; top: 8px; display: flex; flex-wrap: wrap; gap: 6px; max-width: 52vw; justify-content: flex-end; }
+      button { background: #1b1030; color: #fff; border: 2px solid #fffaf0; border-radius: 10px; padding: 6px 10px; font: 700 12px system-ui, sans-serif; }
+      button.on { background: #ff4d6d; }
+      .lbl { position: fixed; transform: translate(-50%, -100%); pointer-events: none; background: rgba(27,16,48,.8); border-radius: 8px; padding: 2px 6px; font: 700 11px system-ui, sans-serif; white-space: nowrap; }
+      .lbl i { color: #ffd21f; font-style: normal; }
     </style>
   </head>
   <body>
     <canvas id="c"></canvas>
-    <div id="hud"><b>Kart + FX showroom</b> (drag to orbit, wheel/pinch to zoom)<div id="stats"></div></div>
+    <div id="hud"><b>Kart bodies x heroes</b> (drag to orbit, wheel to zoom)<div id="stats"></div></div>
     <div id="btns">
-      <button data-a="boom">Bomb explode</button>
-      <button data-a="rocket">Rocket hit</button>
+      <button data-a="next">Next heroes</button>
+      <button data-a="all">All 20 heroes</button>
+      <button data-a="hit">Hit (dizzy)</button>
+      <button data-a="jump">Jump + land</button>
+      <button data-a="oil">Oil (angry)</button>
       <button data-a="turbo">Turbo all</button>
       <button data-a="shield">Shield all</button>
+      <button data-a="boom">Bomb</button>
       <button data-a="finish">Confetti</button>
-      <button data-a="spin" class="on">Turntables</button>
+      <button data-a="detail" class="on" id="detailBtn">Hero: full</button>
+      <button data-a="outline" class="on">Outlines</button>
+      <button data-a="spin" class="on" id="spinBtn">Turntables</button>
       <button data-a="close">Close-up</button>
+      <button data-a="labels" class="on">Labels</button>
     </div>
+    <div id="labels"></div>
     <script type="module">
+      // Query params: ?hero=N (hero offset) ?all (20-hero grid) ?close=i (close-up of kart i)
+      //   ?yaw= ?pitch= ?dist= (camera) ?drift (chase the drifting kart) ?low (no outlines)
+      //   ?hit / ?boom (auto-trigger effects, for screenshots) ?still (turntables off)
+      //   ?lite (merged lite heroes, the in-race default, instead of the full characters.js heroes)
       import * as THREE from 'three';
-      import { makeKart, KART_LIVERIES, countTriangles } from '../src/render/kart-model.js';
+      import { makeKart, countTriangles } from '../src/render/kart-model.js';
+      import { KART_BODIES } from '../src/render/kart-bodies.js';
+      import { CHARACTERS } from '../src/render/characters.js';
+      import { makeToonLights, themePalette } from '../src/render/toon.js';
+      import { KART_COLORS } from '../src/sim/liveries.js';
       import { createFx } from '../src/render/fx.js';
-      import { coinById } from '../src/sim/liveries.js';
 
+      const qs = new URLSearchParams(location.search);
       const canvas = document.getElementById('c');
       const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-      renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.75));
+      renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
       renderer.outputColorSpace = THREE.SRGBColorSpace;
-      renderer.shadowMap.enabled = false;
       const scene = new THREE.Scene();
-      scene.background = new THREE.Color(0x9fc9e8);
-      scene.fog = new THREE.Fog(0x9fc9e8, 60, 160);
-      const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 400);
-      scene.add(new THREE.HemisphereLight(0xdfefff, 0x4a5a3a, 1.15));
-      const sun = new THREE.DirectionalLight(0xfff4e0, 1.6);
-      sun.position.set(30, 50, 20);
-      scene.add(sun);
+      const pal = themePalette('lake');
+      scene.background = new THREE.Color(pal.skyTop);
+      scene.fog = new THREE.Fog(pal.fog, 60, 160);
+      const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 400);
+      scene.add(makeToonLights('lake'));
 
-      // ground: asphalt pad + grass ring
-      const grass = new THREE.Mesh(new THREE.CircleGeometry(150, 40).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0x4f8a3a }));
+      // ground: candy grass + road pad + drift ring
+      const grass = new THREE.Mesh(new THREE.CircleGeometry(150, 40).rotateX(-Math.PI / 2), new THREE.MeshToonMaterial({ color: pal.grass }));
       grass.position.y = -0.01;
       scene.add(grass);
-      const pad = new THREE.Mesh(new THREE.PlaneGeometry(36, 20).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0x3b3d42 }));
-      pad.position.set(0, -0.006, -2);
+      const road = new THREE.MeshToonMaterial({ color: pal.road });
+      const pad = new THREE.Mesh(new THREE.PlaneGeometry(40, 24).rotateX(-Math.PI / 2), road);
+      pad.position.set(0, -0.006, -1);
       scene.add(pad);
-      const ring = new THREE.Mesh(new THREE.RingGeometry(6, 10, 48).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0x3b3d42 }));
-      ring.position.set(0, 0.002, 17);
+      const ring = new THREE.Mesh(new THREE.RingGeometry(6, 10, 48).rotateX(-Math.PI / 2), road);
+      ring.position.set(0, 0.002, 19);
       scene.add(ring);
+      const plinthMat = new THREE.MeshToonMaterial({ color: '#fffaf0' });
+      const plinthGeo = new THREE.CylinderGeometry(1.45, 1.5, 0.06, 32);
 
-      // 8 liveries on turntables (ids 0..7) + 1 drifting kart (id 8)
+      const LIVERY_COINS = ['DOGE', 'SHIB', 'PEPE', 'BONK', 'WIF', 'FLOKI', 'BRETT', 'POPCAT', 'MOG', 'MEW', 'TURBO', 'FWOG', 'NEIRO', 'PNUT', 'MOODENG', 'PENGU', 'GOAT', 'NOT', 'DOGS', 'FART'];
+      let heroOffset = +(qs.get('hero') || 0);
+      let allMode = qs.has('all');
+      let outlines = !qs.has('low');
+      let heroDetail = qs.has('lite') ? 'lite' : 'full';
       const karts = [];
-      const plinthMat = new THREE.MeshLambertMaterial({ color: 0xd8d8dc });
-      KART_LIVERIES.forEach((lv, i) => {
-        const m = makeKart(lv);
-        scene.add(m);
-        const x = (i % 4) * 4 - 6;
-        const z = Math.floor(i / 4) * 4.2 - 4;
-        const pl = new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.5, 0.06, 32), plinthMat);
-        pl.position.set(x, -0.028, z);
-        scene.add(pl);
-        karts.push({ mesh: m, x, z, heading: i * 0.8, id: i, lv });
-      });
-      const drifter = makeKart({ color: '#ff7a1a', coin: 'BURNZ', number: 99 });
-      scene.add(drifter);
+      const plinths = [];
+      const labelsEl = document.getElementById('labels');
+      let showLabels = true;
 
+      function clearKarts() {
+        for (const k of karts) {
+          scene.remove(k.mesh);
+          k.mesh.userData.dispose();
+          k.label.remove();
+        }
+        for (const p of plinths) scene.remove(p);
+        karts.length = 0;
+        plinths.length = 0;
+      }
+
+      function build() {
+        clearKarts();
+        const n = allMode ? 20 : 8;
+        const cols = allMode ? 5 : 4;
+        for (let i = 0; i < n; i++) {
+          const hero = CHARACTERS[(i + heroOffset) % 20];
+          const body = KART_BODIES[i % 8];
+          const lv = {
+            character: hero.id, body: body.id, color: KART_COLORS[(i * 3 + heroOffset) % KART_COLORS.length],
+            coin: hero.ticker, number: ((i + heroOffset) % 20) + 1,
+          };
+          const m = makeKart(lv, { quality: outlines ? 'high' : 'low', hero: heroDetail });
+          scene.add(m);
+          const x = (i % cols) * 4 - ((cols - 1) * 4) / 2;
+          const z = Math.floor(i / cols) * 4.2 - (allMode ? 8 : 4);
+          const pl = new THREE.Mesh(plinthGeo, plinthMat);
+          pl.position.set(x, -0.028, z);
+          scene.add(pl);
+          plinths.push(pl);
+          const label = document.createElement('div');
+          label.className = 'lbl';
+          label.innerHTML = `${body.name} &middot; <i>${hero.name}</i> ${hero.ticker}`;
+          labelsEl.appendChild(label);
+          karts.push({ mesh: m, x, z, heading: i * 0.8, id: i, lv, label, state: { spin: 0, slow: 0, air: 0, vy: 0 } });
+        }
+        const tris = countTriangles(karts[0].mesh);
+        let calls = 0;
+        karts[0].mesh.traverse((o) => o.isMesh && o.visible && calls++);
+        document.getElementById('stats').innerHTML =
+          `heroes ${heroOffset % 20 + 1}..${((heroOffset + n - 1) % 20) + 1} of 20 &nbsp; per kart: <b>${calls}</b> draw calls, <b>${tris}</b> tris` +
+          `<br>hero: <b>${karts[0].mesh.userData.realHero ? 'full (characters.js)' : 'lite (merged into the kart)'}</b>`;
+        const db = document.getElementById('detailBtn');
+        db.textContent = `Hero: ${heroDetail}`;
+        db.classList.toggle('on', heroDetail === 'full');
+      }
+      build();
+
+      const drifter = makeKart({ character: 'pengu', body: 'rocket', color: '#ff8c1a', coin: 'PENGU', number: 99 }, { hero: 'full' });
+      scene.add(drifter);
       const fx = createFx(scene, { quality: 'high' });
-      const hudStats = document.getElementById('stats');
-      hudStats.innerHTML =
-        `triangles per kart: <b>${countTriangles(karts[0].mesh)}</b><br>` +
-        KART_LIVERIES.map((l) => `<span style="color:${l.color}">&#9632;</span> #${l.number} ${coinById(l.coin).ticker}`).join(' &nbsp; ');
 
       // fake sim: 60 Hz snapshots
       let tick = 0;
-      let spin = true;
+      let spin = !qs.has('still');
+      document.getElementById('spinBtn').classList.toggle('on', spin);
       let shieldAll = 0;
       let turboAll = 0;
       let pending = [];
-      let bombTimer = 150;
       let prev = null;
       let cur = null;
-      const boxes = [];
-      for (let i = 0; i < 4; i++) boxes.push({ id: i, x: -4.5 + i * 3, y: 0, z: -10, active: true, respawn: 0 });
+      const DRIFT_ID = 99;
 
       function makeSnap() {
         const t = tick / 60;
-        const ks = karts.map((k) => ({
-          id: k.id, x: k.x, y: 0, z: k.z, heading: k.heading, vx: 0, vz: 0, speed: 9, yawRate: 0, steer: Math.sin(t * 1.3 + k.id) * 0.8, slip: 0, surface: 'road',
-          shieldTicks: k.id === 2 || shieldAll > 0 ? 200 : 0, boostTicks: k.id === 5 || turboAll > 0 ? 30 : 0, spinTicks: 0, livery: k.lv,
-        }));
-        // drifting kart: circle r=8 around (0, 17); grass on the outer half every other lap
+        const ks = karts.map((k) => {
+          const s = k.state;
+          return {
+            id: k.id, x: k.x, y: s.air > 0 ? 0.3 : 0, z: k.z, heading: k.heading, vx: 0, vz: 0, speed: 9, yawRate: Math.sin(t * 1.3 + k.id) * 0.6,
+            steer: Math.sin(t * 1.3 + k.id) * 0.8, slip: 0, surface: 'road', throttle: 1,
+            onGround: s.air <= 0, vy: s.air > 0 ? s.vy : 0, place: 0,
+            shieldTicks: shieldAll > 0 ? 200 : 0, boostTicks: turboAll > 0 ? 30 : 0, spinTicks: s.spin, slowTicks: s.slow, livery: k.lv,
+          };
+        });
         const w = 0.55;
         const a = t * w;
         const R = 8 + (Math.sin(t * 0.25) > 0.3 ? 3.2 : 0);
-        const dx = Math.cos(a) * R;
-        const dz = 17 + Math.sin(a) * R;
         const vel = R * w;
-        const vh = a + Math.PI / 2; // velocity direction
+        const vh = a + Math.PI / 2;
         const slip = 0.38;
-        const h = vh + slip; // nose pointing into the circle = drifting
         ks.push({
-          id: 8, x: dx, y: 0, z: dz, heading: h, vx: Math.cos(vh) * vel, vz: Math.sin(vh) * vel, speed: vel, yawRate: w, steer: -0.5, slip,
-          surface: R > 10 ? 'grass' : 'road', shieldTicks: 0, boostTicks: turboAll > 0 ? 30 : 0, spinTicks: 0, livery: drifter.userData.livery,
+          id: DRIFT_ID, x: Math.cos(a) * R, y: 0, z: 19 + Math.sin(a) * R, heading: vh + slip, vx: Math.cos(vh) * vel, vz: Math.sin(vh) * vel, speed: vel, yawRate: w,
+          steer: -0.5, slip, surface: R > 10 ? 'grass' : 'road', shieldTicks: 0, boostTicks: turboAll > 0 ? 30 : 0, spinTicks: 0, livery: drifter.userData.livery,
         });
-        // items: rocket circling the showroom, 2 oil slicks, 1 bomb
-        const ra = t * 0.9;
-        const items = [
-          { id: 100, type: 'rocket', x: Math.cos(ra) * 14, z: -2 + Math.sin(ra) * 8, heading: Math.atan2(Math.cos(ra) * 8, -Math.sin(ra) * 14), ttl: 200 },
-          { id: 101, type: 'oil', x: -13, z: 8, ttl: 1000 },
-          { id: 102, type: 'oil', x: -9, z: 10, ttl: 1000 },
-        ];
-        if (bombTimer > 0) items.push({ id: 200 + Math.floor(tick / 400), type: 'bomb', x: 12, z: 9, heading: 0.3, armTicks: bombTimer > 120 ? 1 : 0, ttl: bombTimer });
-        for (const b of boxes) if (!b.active && tick >= b.respawn) b.active = true;
-        return { tick, phase: 'racing', karts: ks, items, boxes: boxes.map((b) => ({ ...b })), events: pending.splice(0) };
+        return { tick, phase: 'racing', karts: ks, items: [], boxes: [], events: pending.splice(0) };
       }
 
       function simTick() {
         tick++;
         if (spin) for (const k of karts) k.heading += 0.008;
-        if (shieldAll > 0) shieldAll--;
-        if (turboAll > 0) turboAll--;
-        bombTimer--;
-        if (bombTimer === 0) pending.push({ type: 'bomb_explode', x: 12, z: 9, owner: 0 });
-        if (bombTimer < -120) bombTimer = 180;
-        if (tick % 150 === 0) {
-          const b = boxes[(tick / 150) % 4];
-          if (b.active) {
-            b.active = false;
-            b.respawn = tick + 120;
-            pending.push({ type: 'item_pickup', kartId: 0, item: 'rocket', boxId: b.id });
+        for (const k of karts) {
+          const s = k.state;
+          if (s.spin > 0) {
+            s.spin--;
+            k.heading += 0.12;
+          }
+          if (s.slow > 0) s.slow--;
+          if (s.air > 0) {
+            s.air--;
+            s.vy -= 0.25;
           }
         }
-        if (qs.has('boom') && tick % 40 === 20) pending.push({ type: 'bomb_explode', x: 0, z: 4, owner: 1 }, { type: 'hit', kartId: 8, by: 1, cause: 'rocket' }, { type: 'turbo', kartId: 0 });
+        if (shieldAll > 0) shieldAll--;
+        if (turboAll > 0) turboAll--;
+        if (qs.has('hit') && tick % 240 === 30) act('hit');
+        if (qs.has('boom') && tick % 120 === 20) act('boom');
         prev = cur;
         cur = makeSnap();
-        for (const e of cur.events) fx.event(e); // like main.js: forward every tick's events
+        const fxSnap = { ...cur, karts: cur.karts.filter((k) => k.id < 8 || k.id === DRIFT_ID) };
+        for (const e of cur.events) fx.event(e);
+        cur.fxSnap = fxSnap;
       }
 
-      document.getElementById('btns').addEventListener('click', (e) => {
-        const a = e.target.dataset?.a;
-        if (!a) return;
-        if (a === 'boom') pending.push({ type: 'bomb_explode', x: 0, z: 4, owner: 1 });
-        if (a === 'rocket') pending.push({ type: 'hit', kartId: 8, by: 1, cause: 'rocket' });
+      function act(a) {
+        if (a === 'hit') for (const k of karts) (k.state.spin = 70), pending.push({ type: 'hit', kartId: k.id, by: 0, cause: 'rocket' });
+        if (a === 'jump') for (const k of karts) (k.state.air = 24), (k.state.vy = 3);
+        if (a === 'oil') for (const k of karts) k.state.slow = 60;
+        if (a === 'boom') pending.push({ type: 'bomb_explode', x: 0, z: 6, owner: 1 });
         if (a === 'turbo') {
           turboAll = 90;
-          for (let i = 0; i <= 8; i++) pending.push({ type: 'turbo', kartId: i });
+          for (let i = 0; i < 8; i++) pending.push({ type: 'turbo', kartId: i });
         }
         if (a === 'shield') {
           shieldAll = 240;
           for (let i = 0; i < 8; i++) pending.push({ type: 'shield_on', kartId: i });
         }
-        if (a === 'finish') pending.push({ type: 'finish', kartId: 8, rank: 1, tick });
+        if (a === 'finish') pending.push({ type: 'finish', kartId: DRIFT_ID, rank: 1, tick });
+      }
+
+      document.getElementById('btns').addEventListener('click', (e) => {
+        const a = e.target.dataset?.a;
+        if (!a) return;
+        act(a);
+        if (a === 'next') {
+          heroOffset = (heroOffset + (allMode ? 0 : 8)) % 20;
+          build();
+        }
+        if (a === 'all') {
+          allMode = !allMode;
+          e.target.classList.toggle('on', allMode);
+          build();
+        }
+        if (a === 'detail') {
+          heroDetail = heroDetail === 'full' ? 'lite' : 'full';
+          build();
+        }
+        if (a === 'outline') {
+          outlines = !outlines;
+          e.target.classList.toggle('on', outlines);
+          for (const k of karts) k.mesh.userData.setOutlines(outlines);
+          drifter.userData.setOutlines(outlines);
+        }
         if (a === 'spin') {
           spin = !spin;
           e.target.classList.toggle('on', spin);
         }
         if (a === 'close') {
-          closeUp = !closeUp;
-          e.target.classList.toggle('on', closeUp);
+          closeUp = closeUp < 0 ? 0 : closeUp + 1 < karts.length ? closeUp + 1 : -1;
+          e.target.classList.toggle('on', closeUp >= 0);
+        }
+        if (a === 'labels') {
+          showLabels = !showLabels;
+          e.target.classList.toggle('on', showLabels);
         }
       });
 
       // orbit camera
-      const qs = new URLSearchParams(location.search);
-      let yaw = qs.has('yaw') ? +qs.get('yaw') : 0.6;
-      let pitch = qs.has('pitch') ? +qs.get('pitch') : 0.42;
-      let dist = qs.has('dist') ? +qs.get('dist') : 26;
-      const follow = qs.has('drift'); // chase the drifting kart
-      let closeUp = qs.has('close');
+      let yaw = qs.has('yaw') ? +qs.get('yaw') : 0.9;
+      let pitch = qs.has('pitch') ? +qs.get('pitch') : 0.5;
+      let dist = qs.has('dist') ? +qs.get('dist') : allMode ? 27 : 16;
+      const follow = qs.has('drift');
+      let closeUp = qs.has('close') ? +qs.get('close') || 0 : -1;
       let dragging = null;
       canvas.addEventListener('pointerdown', (e) => (dragging = { x: e.clientX, y: e.clientY }));
       addEventListener('pointerup', () => (dragging = null));
@@ -196,8 +278,10 @@
       resize();
 
       cur = makeSnap();
+      cur.fxSnap = cur;
       let acc = 0;
       let last = performance.now();
+      const _p = new THREE.Vector3();
       function frame(now) {
         const dtf = Math.min(0.1, (now - last) / 1000);
         last = now;
@@ -210,35 +294,46 @@
         if (n >= 5) acc = 0;
         const alpha = acc * 60;
         const p = prev || cur;
-        for (const k of cur.karts) {
-          const mesh = k.id === 8 ? drifter : karts[k.id].mesh;
-          const pk = p.karts[k.id] || k;
-          mesh.position.set(pk.x + (k.x - pk.x) * alpha, 0, pk.z + (k.z - pk.z) * alpha);
+        cur.karts.forEach((k, i) => {
+          const mesh = k.id === DRIFT_ID ? drifter : karts[i]?.mesh;
+          if (!mesh) return;
+          const pk = p.karts[i] || k;
+          mesh.position.set(pk.x + (k.x - pk.x) * alpha, pk.y + (k.y - pk.y) * alpha, pk.z + (k.z - pk.z) * alpha);
           mesh.rotation.y = -(pk.heading + (k.heading - pk.heading) * alpha);
           mesh.userData.update(k, dtf);
-        }
-        fx.sync(cur, alpha, p, dtf);
+        });
+        fx.sync(cur.fxSnap, alpha, p.fxSnap || p, dtf);
         if (follow) {
-          const k = cur.karts[8];
+          const k = cur.karts[cur.karts.length - 1];
           const hx = Math.cos(k.heading - k.slip);
           const hz = Math.sin(k.heading - k.slip);
           camera.position.set(drifter.position.x - hx * 6, 2.6, drifter.position.z - hz * 6);
           camera.lookAt(drifter.position.x + hx * 3, 0.6, drifter.position.z + hz * 3);
-        } else if (closeUp) {
-          const k = karts[0];
-          camera.position.set(k.x + Math.cos(yaw) * 3.2, 1.3 + pitch * 1.5, k.z + Math.sin(yaw) * 3.2);
-          camera.lookAt(k.x, 0.4, k.z);
+        } else if (closeUp >= 0 && karts[closeUp]) {
+          const k = karts[closeUp];
+          camera.position.set(k.x + Math.cos(yaw) * 3.4, 1.0 + pitch * 1.6, k.z + Math.sin(yaw) * 3.4);
+          camera.lookAt(k.x, 0.55, k.z);
         } else {
           if (!dragging && !qs.has('yaw')) yaw += dtf * 0.08;
-          camera.position.set(Math.cos(yaw) * dist * Math.cos(pitch), Math.sin(pitch) * dist + 1, 4 + Math.sin(yaw) * dist * Math.cos(pitch));
-          camera.lookAt(0, 0.5, 4);
+          const cz = allMode ? -1.7 : 0;
+          camera.position.set(Math.cos(yaw) * dist * Math.cos(pitch), Math.sin(pitch) * dist + 1, cz + Math.sin(yaw) * dist * Math.cos(pitch));
+          camera.lookAt(0, 0.5, cz);
         }
         renderer.render(scene, camera);
+        for (const k of karts) {
+          _p.set(k.x, 1.7, k.z).project(camera);
+          const vis = showLabels && _p.z < 1 && Math.abs(_p.x) < 1.1 && Math.abs(_p.y) < 1.1;
+          k.label.style.display = vis ? '' : 'none';
+          if (vis) {
+            k.label.style.left = `${(_p.x * 0.5 + 0.5) * innerWidth}px`;
+            k.label.style.top = `${(-_p.y * 0.5 + 0.5) * innerHeight}px`;
+          }
+        }
         if (tick % 60 === 0) document.title = `showroom ${renderer.info.render.calls} calls, ${renderer.info.render.triangles} tris`;
         requestAnimationFrame(frame);
       }
       requestAnimationFrame(frame);
-      window.__showroom = { renderer, scene, camera, fx };
+      window.__showroom = { renderer, scene, camera, fx, karts, act };
     </script>
   </body>
 </html>
