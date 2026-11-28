@@ -26,6 +26,7 @@
       <button data-a="hit">Hit (dizzy)</button>
       <button data-a="jump">Jump + land</button>
       <button data-a="reset">RESET drop</button>
+      <button data-a="skills">Skills!</button>
       <button data-a="oil">Oil (angry)</button>
       <button data-a="turbo">Turbo all</button>
       <button data-a="shield">Shield all</button>
@@ -50,6 +51,7 @@
       import { makeToonLights, themePalette } from '../src/render/toon.js';
       import { KART_COLORS } from '../src/sim/liveries.js';
       import { createFx } from '../src/render/fx.js';
+      import { createSkillFx } from '../src/render/skills-fx.js';
 
       const qs = new URLSearchParams(location.search);
       const canvas = document.getElementById('c');
@@ -138,6 +140,9 @@
       const drifter = makeKart({ character: 'pengu', body: 'rocket', color: '#ff8c1a', coin: 'PENGU', number: 99 }, { hero: 'full' });
       scene.add(drifter);
       const fx = createFx(scene, { quality: 'high' });
+      // hero skills layer: ?skills auto-fires every kart's skill (target = next kart), ?traps
+      // drops the three trap skins in the middle of the pad
+      const skillFx = createSkillFx(scene, { quality: 'high', getKartObject: (id) => (id === DRIFT_ID ? drifter : karts[id]?.mesh || null) });
 
       // fake sim: 60 Hz snapshots
       let tick = 0;
@@ -177,7 +182,12 @@
           id: DRIFT_ID, x: Math.cos(a) * R, y: 0, z: 19 + Math.sin(a) * R, heading: vh + slip, vx: Math.cos(vh) * vel, vz: Math.sin(vh) * vel, speed: vel, yawRate: w,
           steer: -0.5, slip, surface: R > 10 ? 'grass' : 'road', shieldTicks: 0, boostTicks: turboAll > 0 ? 30 : 0, spinTicks: 0, livery: drifter.userData.livery,
         });
-        return { tick, phase: 'racing', karts: ks, items: [], boxes: [], events: pending.splice(0) };
+        const items = qs.has('traps') ? [
+          { id: 901, type: 'trap', skin: 'ice', x: -3, z: 2.1, heading: 0.3, owner: 0, armTicks: 0 },
+          { id: 902, type: 'trap', skin: 'goo', x: 1, z: 2.1, heading: 0, owner: 1, armTicks: 0 },
+          { id: 903, type: 'trap', skin: 'hat', x: 5, z: 2.1, heading: 1, owner: 2, armTicks: 0 },
+        ] : [];
+        return { tick, phase: 'racing', karts: ks, items, boxes: [], events: pending.splice(0) };
       }
 
       function simTick() {
@@ -202,10 +212,11 @@
         if (turboAll > 0) turboAll--;
         if (qs.has('hit') && tick % 240 === 30) act('hit');
         if (qs.has('boom') && tick % 120 === 20) act('boom');
+        if (qs.has('skills') && tick % 150 === 20) act('skills');
         prev = cur;
         cur = makeSnap();
         const fxSnap = { ...cur, karts: cur.karts.filter((k) => k.id < 8 || k.id === DRIFT_ID) };
-        for (const e of cur.events) fx.event(e);
+        for (const e of cur.events) { fx.event(e); skillFx.event(e, cur); }
         cur.fxSnap = fxSnap;
       }
 
@@ -213,6 +224,7 @@
         if (a === 'hit') for (const k of karts) (k.state.spin = 70), pending.push({ type: 'hit', kartId: k.id, by: 0, cause: 'rocket' });
         if (a === 'jump') for (const k of karts) (k.state.air = 24), (k.state.vy = 3);
         if (a === 'reset') for (const k of karts) k.state.reset = 72;
+        if (a === 'skills') karts.forEach((k, i) => skillFx.trigger(k.lv.character, { id: k.id, x: k.x, y: 0, z: k.z, heading: k.heading }, { id: karts[(i + 1) % karts.length].id, x: karts[(i + 1) % karts.length].x, y: 0, z: karts[(i + 1) % karts.length].z }));
         if (a === 'oil') for (const k of karts) k.state.slow = 60;
         if (a === 'boom') pending.push({ type: 'bomb_explode', x: 0, z: 6, owner: 1 });
         if (a === 'turbo') {
@@ -314,6 +326,7 @@
           mesh.userData.update(k, dtf);
         });
         fx.sync(cur.fxSnap, alpha, p.fxSnap || p, dtf);
+        skillFx.sync(p, cur, alpha, dtf);
         if (follow) {
           const k = cur.karts[cur.karts.length - 1];
           const hx = Math.cos(k.heading - k.slip);
@@ -344,7 +357,7 @@
         requestAnimationFrame(frame);
       }
       requestAnimationFrame(frame);
-      window.__showroom = { renderer, scene, camera, fx, karts, act };
+      window.__showroom = { renderer, scene, camera, fx, skillFx, karts, act };
     </script>
   </body>
 </html>

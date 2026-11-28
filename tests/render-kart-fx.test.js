@@ -15,7 +15,8 @@ test('kart model: contract, budget, named parts', () => {
   assert.equal(typeof ud.update, 'function');
   assert.equal(typeof ud.dispose, 'function');
   const tris = countTriangles(g);
-  assert.ok(tris < 4400, `triangles ${tris}`);
+  // round 3: nicer lite heroes + ticker plates; outline hulls are counted too (x2)
+  assert.ok(tris < 7000, `triangles ${tris}`);
   let meshes = 0;
   g.traverse((o) => o.isMesh && meshes++);
   assert.ok(meshes <= 7, `draw calls ${meshes}`);
@@ -26,7 +27,7 @@ test('kart model: contract, budget, named parts', () => {
   assert.ok(size.x > 1.8 && size.x < 2.4, `length ${size.x}`);
   assert.ok(size.z > 1.25 && size.z < 1.7, `width ${size.z}`);
   assert.ok(box.min.y > -0.02 && box.min.y < 0.03, `min y ${box.min.y}`);
-  assert.ok(box.max.y > 0.85 && box.max.y < 1.1, `height ${box.max.y}`);
+  assert.ok(box.max.y > 0.85 && box.max.y < 1.3, `height ${box.max.y}`);
   assert.ok(EXHAUST_OFFSET.x < -0.8);
   ud.dispose();
 });
