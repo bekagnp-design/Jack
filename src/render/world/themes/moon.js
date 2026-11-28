@@ -23,7 +23,7 @@ import { buildGantry, buildPaddock } from '../gantry.js';
 import { worldTime, worldHype } from '../toonfx.js';
 import { createFireworks } from '../fireworks.js';
 import { buildMoonSky } from './moon/sky.js';
-import { moonCraters, buildMoonHeightfield, buildMoonTerrainMesh, regolithTexture, buildCraterDecals } from './moon/terrain.js';
+import { moonCraters, buildMoonHeightfield, buildMoonTerrainMesh, regolithTexture, buildCraterDecals, buildTyreTracks } from './moon/terrain.js';
 import { buildMoonRoad, buildMoonBarriers } from './moon/road.js';
 import { planMoonSite, buildMoonProps, buildMoonRocks, buildLaunches } from './moon/props.js';
 import { createLights, createPuffs, createDust } from './moon/fx.js';
@@ -33,7 +33,7 @@ export const THEME_ID = 'moon';
 const OUTLINE = { low: 0, medium: 0.06, high: 0.07 };
 const DUST = { low: 160, medium: 320, high: 520 };
 const PUFFS = { low: 220, medium: 420, high: 640 };
-const DECALS = { low: 90, medium: 170, high: 260 };
+const DECALS = { low: 110, medium: 220, high: 320 };
 const DUST_COLORS = ['#e4dff5', '#d6d0ea', '#f1ecff'];
 
 export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } = {}) {
@@ -57,6 +57,8 @@ export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } 
   root.add(terrain);
   const decalMesh = buildCraterDecals(decals, heightAt, { count: DECALS[quality] ?? DECALS.medium });
   root.add(decalMesh);
+  // rover tyre tracks wandering over the regolith next to the circuit
+  root.add(buildTyreTracks(track, heightAt, { count: quality === 'low' ? 14 : quality === 'medium' ? 26 : 36, flats: site.flats }));
 
   const curvS = smoothCurvature(track);
   const limits = outerLimits(track, curvS, (i) => track.pw[i] + KERB_WIDTH + track.pr[i] + 2.5);
@@ -135,14 +137,17 @@ export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } 
       const off = track.nearestSample(-1, k.x, k.z);
       const lat = Math.abs((k.x - track.px[off]) * track.nx[off] + (k.z - track.pz[off]) * track.nz[off]);
       const offRoad = lat > track.pw[off] + 0.3;
-      const n = offRoad ? 3 : Math.random() < 0.4 ? 1 : 0;
+      // on the road the regolith is swept: no puffs (they read as grey blobs right in front of
+      // the chase camera); off road a short floaty plume, smaller for the player's own kart
+      const n = offRoad ? 2 : 0;
+      const mine = !!k.isPlayer;
       for (let j = 0; j < n; j++) {
         for (const side of [-1, 1]) {
           const x = k.x - hx * 1.0 - hz * 0.6 * side;
           const z = k.z - hz * 1.0 + hx * 0.6 * side;
           const sp = (k.speed ?? 10) * 0.08;
           puffs.emit(x, (k.y ?? 0) + 0.15, z, -hx * sp + (Math.random() - 0.5) * 0.8, 0.8 + Math.random() * (offRoad ? 1.8 : 0.8), -hz * sp + (Math.random() - 0.5) * 0.8,
-            DUST_COLORS[Math.floor(Math.random() * 3)], offRoad ? 0.8 : 0.45, offRoad ? 2.6 : 1.5, { gravity: -0.9, growth: 1.8, alpha: offRoad ? 0.6 : 0.4 });
+            DUST_COLORS[Math.floor(Math.random() * 3)], mine ? 0.5 : 0.7, mine ? 1.4 : 2.2, { gravity: -0.9, growth: 1.8, alpha: mine ? 0.45 : 0.6 });
         }
       }
     }

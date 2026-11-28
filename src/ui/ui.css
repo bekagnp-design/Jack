@@ -237,7 +237,7 @@
   font-weight: 800;
   font-size: 15px;
   color: var(--paper);
-  min-width: 52px;
+  min-width: 56px;
   border-radius: 999px;
 }
 .be-langsw button.is-on {
@@ -684,8 +684,8 @@
   flex: none;
   display: flex;
   gap: 6px;
-  margin-top: 8px;
-  padding: 4px 4px 8px;
+  margin-top: 2px;
+  padding: 10px 6px 8px;
   overflow-x: auto;
   overflow-y: hidden;
   touch-action: pan-x;
@@ -1519,6 +1519,31 @@
   background: #4a4266 !important;
   box-shadow: 0 5px 0 var(--ink), inset 0 -5px 0 rgba(27, 16, 48, 0.25);
 }
+.be-skill-face {
+  position: absolute;
+  left: -16px;
+  top: -14px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--sc) 45%, #fffaf0);
+  border: 3px solid var(--ink);
+  box-shadow: 0 2px 0 var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+}
+.be-skill-face:empty {
+  display: none;
+}
+.be-skill-face svg {
+  width: 96%;
+  height: 96%;
+  margin-top: 3px;
+}
 .be-skill-icon {
   width: 56%;
   height: 56%;
@@ -1539,6 +1564,8 @@
   stroke: #ffd23f;
 }
 .be-skill-ready {
+  max-width: none;
+  overflow: visible;
   display: none;
   background: #ffd23f;
   color: var(--ink);
@@ -2304,7 +2331,7 @@
     padding: 6px 8px;
   }
   .be-strip {
-    margin-top: 6px;
+    margin-top: 0;
   }
   .be-trackcards {
     padding-bottom: 6px;

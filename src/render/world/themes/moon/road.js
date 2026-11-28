@@ -17,10 +17,13 @@ const P = themePalette('moon');
 export function moonAsphaltTextures(aniso) {
   const W = 256;
   const H = 256;
-  const c = makeCanvas(W, H);
+  // painted in 256-unit coordinates onto a 1024 x 512 canvas (crisp lines, same world look)
+  const c = makeCanvas(W * 4, H * 2);
   const ctx = c.getContext('2d');
-  const g = makeCanvas(W, H);
+  ctx.scale(4, 2);
+  const g = makeCanvas(W * 4, H * 2);
   const gx = g.getContext('2d');
+  gx.scale(4, 2);
   const rand = prng(4321);
   ctx.fillStyle = P.road;
   ctx.fillRect(0, 0, W, H);
@@ -36,10 +39,10 @@ export function moonAsphaltTextures(aniso) {
       ctx.fill();
     }
   }
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 60; i++) {
     ctx.beginPath();
-    ctx.arc(rand() * W, rand() * H, 0.8 + rand() * 1.5, 0, Math.PI * 2);
-    ctx.fillStyle = rand() < 0.6 ? 'rgba(140,145,200,0.5)' : 'rgba(20,20,45,0.5)';
+    ctx.arc(14 + rand() * (W - 28), rand() * H, 1 + rand() * 1.2, 0, Math.PI * 2);
+    ctx.fillStyle = rand() < 0.6 ? 'rgba(140,145,200,0.3)' : 'rgba(20,20,45,0.3)';
     ctx.fill();
   }
   // panel seams across the road (moon-base plating look)

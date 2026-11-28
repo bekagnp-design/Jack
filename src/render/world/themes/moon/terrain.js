@@ -113,9 +113,25 @@ export function moonCraters(track, flats = []) {
     const r = 70 + rand() * 90;
     list.push({ x: cx + Math.cos(a) * d * 1.1, z: cz + Math.sin(a) * d, r, depth: r * 0.22, rim: r * 0.12, rays: rand() < 0.4, big: true });
   }
-  // decal craters (painted only, no bump): small and plentiful
+  // decal craters (painted only, no bump): small and plentiful. Near-track ones come first
+  // (the quality budget trims the list from the end), so the chase view always sees some.
   const decals = [];
-  for (let k = 0; k < 900 && decals.length < 260; k++) {
+  const step = Math.max(1, Math.round(8 / (track.spacing || 1)));
+  for (let i = 0; i < track.n; i += step) {
+    for (const side of [-1, 1]) {
+      if (rand() > 0.42) continue;
+      const wall = track.pw[i] + KERB_WIDTH + track.pr[i];
+      const r = 1.1 + rand() * rand() * 3.2;
+      const off = (wall + r + 1.5 + rand() * 12) * side;
+      const x = track.px[i] + track.nx[i] * off + track.tx[i] * (rand() - 0.5) * 6;
+      const z = track.pz[i] + track.nz[i] * off + track.tz[i] * (rand() - 0.5) * 6;
+      if (clr(x, z) < r + 1.2) continue;
+      if (inFlat(x, z, r)) continue;
+      decals.push({ x, z, r, v: Math.floor(rand() * 4), rot: rand() * Math.PI * 2 });
+    }
+  }
+  const nearCount = decals.length;
+  for (let k = 0; k < 900 && decals.length < nearCount + 200; k++) {
     const x = b.minX - 80 + rand() * (b.maxX - b.minX + 160);
     const z = b.minZ - 80 + rand() * (b.maxZ - b.minZ + 160);
     const r = 1.6 + rand() * rand() * 6.5;
@@ -373,8 +389,9 @@ export function buildMoonTerrainMesh(track, hf, { map, sunDir }) {
 /** Near-white speckled regolith with little painted pock marks (multiplied by vertex colour). */
 export function regolithTexture(aniso) {
   const W = 256;
-  const c = makeCanvas(W, W);
+  const c = makeCanvas(W * 2, W * 2); // painted at 2x: smooth edges, no pixel grain
   const ctx = c.getContext('2d');
+  ctx.scale(2, 2);
   const rand = prng(808);
   ctx.fillStyle = '#f4f2fb';
   ctx.fillRect(0, 0, W, W);
@@ -414,13 +431,14 @@ export function regolithTexture(aniso) {
       ctx.stroke();
     });
   }
-  for (let i = 0; i < 900; i++) {
+  // a few soft grit dots (round, low contrast: the old 1-px speckle shimmered into noise)
+  for (let i = 0; i < 160; i++) {
     const x = rand() * W;
     const y = rand() * W;
-    const g = rand() < 0.5 ? 'rgba(255,255,255,0.5)' : 'rgba(130,120,170,0.35)';
-    ctx.fillStyle = g;
-    const s = 0.6 + rand() * 1.4;
-    ctx.fillRect(x, y, s, s);
+    ctx.fillStyle = rand() < 0.5 ? 'rgba(255,255,255,0.3)' : 'rgba(130,120,170,0.22)';
+    ctx.beginPath();
+    ctx.arc(x, y, 0.9 + rand() * 1.1, 0, Math.PI * 2);
+    ctx.fill();
   }
   return canvasTexture(c, { aniso });
 }
@@ -548,6 +566,102 @@ export function buildCraterDecals(decals, heightAt, { count = decals.length } = 
   mat.polygonOffsetUnits = -4;
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'crater-decals';
+  mesh.userData.noOutline = true;
+  mesh.renderOrder = 1;
+  return mesh;
+}
+
+/** Rover tyre-tread texture: two chevron treads across u (transparent elsewhere), v along. */
+function treadTexture() {
+  const W = 128;
+  const H = 128;
+  const c = makeCanvas(W, H);
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+  for (const x0 of [6, W - 6 - 34]) {
+    ctx.fillStyle = 'rgba(112,104,150,0.55)';
+    ctx.fillRect(x0, 0, 34, H);
+    ctx.fillStyle = 'rgba(84,76,124,0.7)';
+    for (let y = 0; y < H; y += 32) {
+      ctx.beginPath();
+      ctx.moveTo(x0 + 3, y + 4);
+      ctx.lineTo(x0 + 17, y + 14);
+      ctx.lineTo(x0 + 31, y + 4);
+      ctx.lineTo(x0 + 31, y + 14);
+      ctx.lineTo(x0 + 17, y + 24);
+      ctx.lineTo(x0 + 3, y + 14);
+      ctx.closePath();
+      ctx.fill();
+    }
+    // bright pushed-up regolith lips
+    ctx.fillStyle = 'rgba(244,240,255,0.6)';
+    ctx.fillRect(x0 - 4, 0, 4, H);
+    ctx.fillRect(x0 + 34, 0, 4, H);
+  }
+  return canvasTexture(c, { repeat: true, aniso: 4 });
+}
+
+/**
+ * Meandering rover / kart tyre tracks on the regolith beside the circuit (painted strips that
+ * follow the ground, one mesh). Each trail starts near the wall line, wanders off and back.
+ */
+export function buildTyreTracks(track, heightAt, { count = 26, flats = [] } = {}) {
+  const rand = prng(9191);
+  const clr = clearanceFn(track);
+  const pos = [];
+  const uv = [];
+  const idx = [];
+  let base = 0;
+  const HW = 0.85; // half width (two treads)
+  for (let t = 0; t < count; t++) {
+    const i0 = Math.floor(rand() * track.n);
+    const side = rand() < 0.5 ? -1 : 1;
+    const wall = track.pw[i0] + KERB_WIDTH + track.pr[i0];
+    let off = wall + 3 + rand() * 6;
+    let x = track.px[i0] + track.nx[i0] * off * side;
+    let z = track.pz[i0] + track.nz[i0] * off * side;
+    let h = Math.atan2(track.tz[i0], track.tx[i0]) + side * (0.25 + rand() * 0.5) * (rand() < 0.5 ? 1 : -1);
+    const len = 30 + rand() * 60;
+    const turn = (rand() - 0.5) * 0.06;
+    const pts = [];
+    for (let d = 0; d <= len; d += 2) {
+      if (clr(x, z) < 2.5 || flats.some((f) => Math.hypot(x - f.x, z - f.z) < f.r + 2)) break;
+      pts.push([x, z, h]);
+      h += turn + Math.sin(d * 0.08 + t) * 0.02;
+      x += Math.cos(h) * 2;
+      z += Math.sin(h) * 2;
+    }
+    if (pts.length < 6) continue;
+    pts.forEach(([px, pz, ph], k) => {
+      const nx = -Math.sin(ph);
+      const nz = Math.cos(ph);
+      for (const s of [-1, 1]) {
+        const vx = px + nx * HW * s;
+        const vz = pz + nz * HW * s;
+        pos.push(vx, heightAt(vx, vz) + 0.05, vz);
+        uv.push(s < 0 ? 0 : 1, k * 2 / 1.6);
+      }
+      if (k > 0) {
+        const a = base + (k - 1) * 2;
+        idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+      }
+    });
+    base += pts.length * 2;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  const mat = makeToonMaterial({ map: treadTexture(), transparent: true, rim: 0, shared: false, name: 'tyre-tracks' });
+  mat.depthWrite = false;
+  mat.side = THREE.DoubleSide;
+  mat.polygonOffset = true;
+  mat.polygonOffsetFactor = -2;
+  mat.polygonOffsetUnits = -4;
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'tyre-tracks';
   mesh.userData.noOutline = true;
   mesh.renderOrder = 1;
   return mesh;

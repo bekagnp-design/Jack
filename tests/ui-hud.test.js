@@ -300,3 +300,12 @@ test('ui.css: no readable text under 14 px', async () => {
   }
   assert.deepEqual(bad, []);
 });
+
+test('skill-ready toast "<skill name>: READY" stays one short line in both languages', () => {
+  for (const lang of ['en', 'ka']) {
+    for (const s of Object.values(UI_SKILLS)) {
+      const line = `${skillText(lang, s).name}: ${t(lang, 'ready')}`;
+      assert.ok(line.length <= 28, `${lang} ${s.id}: "${line}" is too long for the 280 px toast`);
+    }
+  }
+});

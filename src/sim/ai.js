@@ -45,6 +45,7 @@ export const AI_TUNE = {
   velSteer: 0, // 1 = steer the velocity vector instead of the nose (worse with kart.js)
   throttleRate: 0.05, // max pedal change per tick
   slideThrottle: 0.3, // keep some drive while sliding (stabilises the rear)
+  boostBrakeMax: 0.6, // brake cap while a boost pushes (thrust + full rear brake spins the kart)
   rubber: 0.05, // max fraction of target speed a bot BEHIND the player gains (rubber band)
   rubberAhead: 0.09, // max fraction of target speed a bot AHEAD of the player gives up
   rubberRange: 200, // m of race distance for the full rubber-band effect
@@ -284,6 +285,10 @@ export function botInput(state, kart) {
     throttle = clamp(1 - over * 0.35, 0, 1);
     if (over > 2) brake = clamp((over - 2) * 0.25, 0, 1);
   }
+  // the rear brake unsettles the kart: gentler while boosting (thrust + brake = spin) and
+  // almost none once it already slides
+  if (kart.boostTicks > 0 && brake > AI_TUNE.boostBrakeMax) brake = AI_TUNE.boostBrakeMax;
+  if (slip > 0.2) brake *= 0.3;
   // smooth pedal: sudden lifts mid-corner unload the rear (lift-off oversteer)
   const prevT = kart.throttle == null ? 1 : kart.throttle;
   const rateT = AI_TUNE.throttleRate;
@@ -354,7 +359,8 @@ function wantsSkill(state, kart, skill, absV) {
       return false;
     }
     case 'grapple':
-      return grappleTarget(state, kart) >= 0 && kart.surface !== 'grass';
+      // the pull + boost needs room: on a straight, like the burst
+      return kart.surface !== 'grass' && straightAhead(state.track, kart.s, 30) && grappleTarget(state, kart) >= 0;
     case 'trap':
       return absV > 8 && kartInGap(state, kart, -1, 3, 14) != null;
     case 'ram': {

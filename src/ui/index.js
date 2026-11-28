@@ -555,6 +555,7 @@ export function createUI(root, handlers = {}) {
     statusText: $('statusText'),
     skill: $('skill'),
     skillIcon: $('skillIcon'),
+    skillFace: $('skillFace'),
     skillRing: $('skillRing'),
     reset: $('reset'),
     resetRing: $('resetRing'),
@@ -750,6 +751,7 @@ export function createUI(root, handlers = {}) {
     R.status.className = 'be-hbox be-status' + (st ? ' is-on ' + (look ? 'look' : 'rev') : '');
     if (hs) setText(R.resetWhy, hs.resetWhy ? tr(hs.resetWhy) : '');
   }
+  let lastMe = null;
   function playerSkill(me) {
     return (me && skillById(me.skill)) || skillForHero((me && (me.hero || me.livery?.character)) || livery.character);
   }
@@ -844,6 +846,7 @@ export function createUI(root, handlers = {}) {
         if (e.kartId === pid) {
           haptic('success');
           restartAnim(R.skill, 'is-pop');
+          toast(`${skillText(lang, playerSkill(lastMe)).name}: ${tr('ready')}`, 'skill');
         }
         break;
       case 'skill_use':
@@ -896,6 +899,7 @@ export function createUI(root, handlers = {}) {
     if (!snap || !snap.karts) return;
     const me = snap.karts[playerId];
     if (!me) return;
+    lastMe = me;
     if (!hs || snap.tick < hs.lastTick) resetHudState();
     const laps = snap.laps;
     hs.frame++;
@@ -959,6 +963,9 @@ export function createUI(root, handlers = {}) {
       R.skillIcon.innerHTML = SKILL_ICONS[sk.icon] || '';
       R.skill.dataset.icon = sk.icon;
       R.skill.style.setProperty('--sc', heroInfo(lang, sk.hero).colors?.accent || '#ff9f1c');
+      const heroRec = HEROES.find((h) => h.id === sk.hero);
+      R.skillFace.innerHTML = heroRec ? heroFace(heroRec, 'be-face') : '';
+      R.skill.setAttribute('aria-label', skillText(lang, sk).name);
     }
     const skTicks = me.skillTicks | 0;
     const active = skTicks > 0;
@@ -1366,6 +1373,7 @@ const TEMPLATE = /* html */ `
   </button>
   <button class="be-hbox be-hbtn be-skill" data-h="skill" data-r="skill" aria-label="skill">
     <span class="be-skill-icon" data-r="skillIcon"></span>
+    <span class="be-skill-face" data-r="skillFace" aria-hidden="true"></span>
     <svg class="be-ring " viewBox="0 0 100 100" aria-hidden="true"><circle class="be-ring-bg" cx="50" cy="50" r="44"/><circle class="be-ring-fg" cx="50" cy="50" r="44" pathLength="100" data-r="skillRing" stroke-dasharray="0 100"/></svg>
     <span class="be-pill be-skill-ready" data-t="ready"></span>
   </button>

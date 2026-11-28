@@ -76,6 +76,8 @@ export const GRAPPLE_TICKS = 84;
 export const GRAPPLE_SLOW = 48;
 export const GRAPPLE_RELEASE = 3; // m: tether ends when this close
 export const GRAPPLE_MISS_TICKS = 54;
+export const GRAPPLE_PULL_TOP = 36; // m/s: the line stops adding speed here (the driver brakes: no pull)
+export const GRAPPLE_PULL_STOP = 8; // m: no extra pull this close (the boost still carries it)
 export const GRAPPLE_PULL = 0.08; // m/s per tick towards the target (4.8 m/s^2)
 export const TRAP_RADIUS = 2.0;
 export const TRAP_ARM_TICKS = 20;
@@ -470,10 +472,14 @@ export function stepSkills(state) {
       const d2 = t ? dist2(t, k) : 0;
       if (!t || t.finished || t.resetTicks > 0 || k.spinTicks > 0 || d2 < GRAPPLE_RELEASE * GRAPPLE_RELEASE) {
         k.tetherTo = -1;
+        // reeled in: the tether boost ends with the line (no ramming the target at full
+        // boost; it keeps its slow)
+        if (k.boostTicks > 0 && d2 < GRAPPLE_RELEASE * GRAPPLE_RELEASE) k.boostTicks = 0;
         endSoon(k);
-      } else if (k.onGround) {
-        const d = Math.sqrt(d2);
-        addVel(k, ((t.x - k.x) / d) * GRAPPLE_PULL, ((t.z - k.z) / d) * GRAPPLE_PULL);
+      } else if (k.onGround && d2 > GRAPPLE_PULL_STOP * GRAPPLE_PULL_STOP && k.brake < 0.1 && k.speed < GRAPPLE_PULL_TOP) {
+        // the line reels the kart in along its own nose (pulling straight at the target
+        // would drag it across the infield on every corner)
+        addVel(k, cos(k.heading) * GRAPPLE_PULL, sin(k.heading) * GRAPPLE_PULL);
       }
     }
 

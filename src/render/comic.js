@@ -2,7 +2,8 @@
 // stars and turbo speed lines. See ART.md section 9 "Comic FX".
 //
 // CONTRACT (ART.md section 10; the stub API is kept, everything below is additive)
-//   COMIC_WORDS = ['BOOM','POW','REKT','TO THE MOON','HODL!','GM','WAGMI','ZOOM','BONK!','NGMI']
+//   COMIC_WORDS = ['BOOM','POW','REKT','TO THE MOON','HODL!','GM','WAGMI','ZOOM','BONK!','NGMI','POP!','BOING']
+//   (round 3: max 2 words on screen, >= 1.05 s life, >= 9% screen height, centre band only)
 //   WORD_STYLE[word] = {text, burst}            baked colours per word (hex)
 //   createComic(parent, camera?, opts?) -> {
 //     burst(text, position {x,y,z}, color?, o?) pop-in squash/stretch + overshoot, wobble,
@@ -33,7 +34,7 @@
 import * as THREE from 'three';
 import { PALETTE, INK, makeToonMaterial, addOutline, setOutlineVisible } from './toon.js';
 
-export const COMIC_WORDS = ['BOOM', 'POW', 'REKT', 'TO THE MOON', 'HODL!', 'GM', 'WAGMI', 'ZOOM', 'BONK!', 'NGMI'];
+export const COMIC_WORDS = ['BOOM', 'POW', 'REKT', 'TO THE MOON', 'HODL!', 'GM', 'WAGMI', 'ZOOM', 'BONK!', 'NGMI', 'POP!', 'BOING'];
 
 const FX = PALETTE.fx;
 export const WORD_STYLE = {
@@ -47,8 +48,17 @@ export const WORD_STYLE = {
   ZOOM: { text: '#38b6ff', burst: '#fffaf0' },
   'BONK!': { text: '#ff8c1a', burst: '#a66cff' },
   NGMI: { text: '#a66cff', burst: '#ffd6e0' },
+  // round 3 (ROUND3.md 7.3): ball / bat, pops, magnet, traps, bounces, reset
+  'POP!': { text: '#ff2fb4', burst: '#fff27a' },
+  BOING: { text: '#3ddc84', burst: '#fffaf0' },
+  'YOINK!': { text: '#38b6ff', burst: '#fff27a' },
+  SPLAT: { text: '#a66cff', burst: '#d8ff7a' },
+  RESET: { text: '#ffd21f', burst: '#3a3cff' },
 };
-const WORD_LIFE = { 'TO THE MOON': 1.15, BOOM: 1.0 };
+const WORD_LIFE = { 'TO THE MOON': 1.3, BOOM: 1.15 };
+const MIN_WORD_LIFE = 1.05; // fully readable for >= 0.7 s (fade starts at 72% of the life)
+const MAX_ON_SCREEN = 2; // never more than 2 words at once (the oldest yields)
+const MIN_WORD_SIZE = 0.9; // with the shader's distance growth: >= 9% of the screen height
 
 const MAX_WORDS = 16;
 const MAX_COINS = 96;
@@ -58,13 +68,13 @@ const MAX_DIZZY = 8;
 const STARS_PER_RING = 5;
 const MAX_EFFECTS = 64;
 
-// atlas layout: 2 x 6 cells of 512 x 160 (10 fixed words + 2 dynamic cells)
+// atlas layout: 2 x 8 cells of 512 x 128 (12 fixed words + 4 dynamic cells)
 const ATLAS = 1024;
 const CW = 512;
-const CH = 160;
+const CH = 128;
 const COLS = 2;
-const CELLS = 12;
-const DYNAMIC_CELLS = [10, 11];
+const CELLS = 16;
+const DYNAMIC_CELLS = [12, 13, 14, 15];
 const CELL_ASPECT = CW / CH;
 
 const rnd = Math.random;
@@ -136,8 +146,8 @@ function createAtlas() {
     const rand = seeded(hashStr(text));
     const cx = x + CW / 2 - 4;
     const cy = y + CH / 2 - 5;
-    const rx = CW / 2 - 18;
-    const ry = CH / 2 - 16;
+    const rx = CW / 2 - 16;
+    const ry = CH / 2 - 10;
     const [cBurst, cFill, cInk, cShadow] = ctx;
     for (const c of ctx) {
       c.save();
@@ -152,10 +162,10 @@ function createAtlas() {
     }
     // text metrics: fit inside the inner part of the starburst, slightly skewed for energy
     const font = (px) => `900 ${px}px "Arial Black", "Arial Bold", Impact, Arial, sans-serif`;
-    let px = 92;
+    let px = 78;
     cFill.font = font(px);
     const w = cFill.measureText(text).width || px * text.length * 0.7;
-    px = Math.max(30, Math.min(px, Math.floor((px * rx * 2 * 0.66) / w)));
+    px = Math.max(34, Math.min(px, Math.floor((px * rx * 2 * 0.7) / w)));
     const skew = -0.14;
     const tilt = (rand() - 0.5) * 0.08;
     const drawText = (c, dx, dy, mode, lw) => {
@@ -250,13 +260,18 @@ varying vec3 vBurst;
 varying float vAlpha;
 void main() {
   vec4 mv = modelViewMatrix * vec4(aCenter, 1.0);
-  // far bursts keep a readable on-screen size
-  float grow = clamp(-mv.z / 16.0, 1.0, 3.0);
+  // far bursts keep a readable on-screen size (>= ~9% of the screen height at size 0.9)
+  float grow = clamp(-mv.z / 10.0, 1.0, 6.0);
   vec2 c = position.xy * aSize * aAnim.xy * grow;
   float cr = cos(aAnim.z);
   float sr = sin(aAnim.z);
-  mv.xy += vec2(c.x * cr - c.y * sr, c.x * sr + c.y * cr);
-  gl_Position = projectionMatrix * mv;
+  vec2 off = vec2(c.x * cr - c.y * sr, c.x * sr + c.y * cr);
+  // the word centre stays inside the middle band of the screen: never over the HUD boxes
+  // (position/lap top-left, map top-right, item slot + pedals at the bottom corners)
+  vec4 cc = projectionMatrix * mv;
+  float w = max(cc.w, 0.001);
+  vec2 ndc = clamp(cc.xy / w, vec2(-0.52, -0.25), vec2(0.52, 0.42));
+  gl_Position = vec4(ndc * w, cc.z, cc.w) + projectionMatrix * vec4(off, 0.0, 0.0);
   vUv = aRect.xy + vec2(position.x + 0.5, 0.5 - position.y) * aRect.zw;
   vText = aTextCol;
   vBurst = aBurstCol;
@@ -554,14 +569,17 @@ export function createComic(parent, camera = null, opts = {}) {
     const word = String(text ?? 'POW').toUpperCase().slice(0, 14);
     const style = WORD_STYLE[word] || { text: '#ffd21f', burst: '#ff4d6d' };
     const cell = atlas.cellFor(word);
-    if (wordList.length >= MAX_WORDS) wordList.shift();
+    // at most MAX_ON_SCREEN words: the same word again just restarts; otherwise the oldest yields
+    for (let i = wordList.length - 1; i >= 0; i--) if (wordList[i].word === word) wordList.splice(i, 1);
+    while (wordList.length >= Math.min(MAX_WORDS, MAX_ON_SCREEN)) wordList.shift();
     const p = P(position);
-    const life = o.life ?? WORD_LIFE[word] ?? 0.9;
-    const size = o.size ?? 1;
+    const life = Math.max(MIN_WORD_LIFE, o.life ?? WORD_LIFE[word] ?? 1.1);
+    const size = Math.max(MIN_WORD_SIZE, o.size ?? 1);
     wordList.push({
       x: p.x + rs(0.25),
       y: p.y + (o.lift ?? 1.6),
       z: p.z + rs(0.25),
+      word,
       age: 0,
       life,
       h: 1.25 * size * (word.length > 8 ? 1.15 : 1),

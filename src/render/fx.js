@@ -47,6 +47,9 @@ const MAX_OIL = 16;
 const MAX_BOMBS = 12;
 const MAX_KARTS = 8;
 const MAX_BLASTS = 6;
+const MAX_BALLS = 6;
+const MAX_RINGS = 6;
+const BALL_R = 0.6;
 const OIL_RADIUS = 1.7;
 const BOMB_BLAST_RADIUS = 4;
 
@@ -174,6 +177,80 @@ function oilTexture() {
     c.arc(x, y, r, 0, Math.PI * 2);
     c.fill();
   }
+  return canvasTex(cv);
+}
+
+function ballTexture() {
+  // bouncy ball (ROUND3.md 5.2/7.2): orange with a cream zigzag band, ink seams, a toon
+  // highlight. Equirect: u = longitude (6 zigzag teeth), v = latitude.
+  const cv = makeCanvas(256, 128);
+  if (!cv) return null;
+  const c = cv.getContext('2d');
+  c.fillStyle = '#ff8a1c';
+  c.fillRect(0, 0, 256, 128);
+  // darker orange lower hemisphere band (toon two-tone)
+  c.fillStyle = '#f06a12';
+  c.fillRect(0, 92, 256, 36);
+  const zig = (dy) => {
+    c.beginPath();
+    for (let k = 0; k <= 12; k++) c.lineTo((k / 12) * 256, 64 + dy + (k % 2 ? -14 : 14));
+  };
+  // cream band between two zigzags, ink rims
+  c.beginPath();
+  for (let k = 0; k <= 12; k++) c.lineTo((k / 12) * 256, 64 - 13 + (k % 2 ? -14 : 14));
+  for (let k = 12; k >= 0; k--) c.lineTo((k / 12) * 256, 64 + 13 + (k % 2 ? -14 : 14));
+  c.closePath();
+  c.fillStyle = '#fff3d6';
+  c.fill();
+  c.strokeStyle = '#1b1030';
+  c.lineWidth = 5;
+  c.lineJoin = 'round';
+  zig(-13);
+  c.stroke();
+  zig(13);
+  c.stroke();
+  // pole caps
+  c.fillStyle = '#ffd23f';
+  c.fillRect(0, 0, 256, 10);
+  c.fillStyle = '#1b1030';
+  c.fillRect(0, 10, 256, 3);
+  const t = canvasTex(cv);
+  t.wrapS = THREE.RepeatWrapping;
+  return t;
+}
+
+function blobTexture() {
+  const cv = makeCanvas(64, 64);
+  if (!cv) return null;
+  const c = cv.getContext('2d');
+  const g = c.createRadialGradient(32, 32, 2, 32, 32, 31);
+  g.addColorStop(0, 'rgba(27,16,48,0.55)');
+  g.addColorStop(0.6, 'rgba(27,16,48,0.3)');
+  g.addColorStop(1, 'rgba(27,16,48,0)');
+  c.fillStyle = g;
+  c.fillRect(0, 0, 64, 64);
+  return canvasTex(cv);
+}
+
+function dustRingTexture() {
+  // cartoon dust ring: lumpy cream torus with an ink-ish inner edge (normal blending)
+  const cv = makeCanvas(128, 128);
+  if (!cv) return null;
+  const c = cv.getContext('2d');
+  c.clearRect(0, 0, 128, 128);
+  for (let k = 0; k < 18; k++) {
+    const a = (k / 18) * Math.PI * 2;
+    const r = 46 + (k % 3) * 3;
+    c.beginPath();
+    c.arc(64 + Math.cos(a) * r, 64 + Math.sin(a) * r, 12 + (k % 2) * 4, 0, Math.PI * 2);
+    c.fillStyle = 'rgba(255,250,240,0.95)';
+    c.fill();
+  }
+  c.globalCompositeOperation = 'destination-out';
+  c.beginPath();
+  c.arc(64, 64, 38, 0, Math.PI * 2);
+  c.fill();
+  c.globalCompositeOperation = 'source-over';
   return canvasTex(cv);
 }
 
@@ -735,6 +812,56 @@ export function createFx(scene, opts = {}) {
   const bombs = instanced(bombGeometry(), makeToonMaterial({ vertexColors: true, rim: 0.55, rimColor: '#a66cff' }), MAX_BOMBS, 'bombs');
   outlined.push(...addOutline(bombs, { thickness: 0.03 }));
 
+  // --- balls: bouncy orange/cream zigzag ball, rolling + hopping, squash on bounces ---
+  const ballTex = keep(ballTexture());
+  const balls = instanced(
+    new THREE.SphereGeometry(BALL_R, 20, 14),
+    makeToonMaterial({ map: ballTex, color: ballTex ? 0xffffff : '#ff8a1c', rim: 0.45, rimColor: '#fff3d6', shared: false }),
+    MAX_BALLS,
+    'balls',
+  );
+  outlined.push(...addOutline(balls, { thickness: 0.035 }));
+  const blobTex = keep(blobTexture());
+  const ballShadows = instanced(
+    new THREE.PlaneGeometry(1.5, 1.5).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ map: blobTex, color: blobTex ? 0xffffff : 0x1b1030, transparent: true, opacity: blobTex ? 1 : 0.35, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
+    MAX_BALLS,
+    'ballShadows',
+  );
+  ballShadows.renderOrder = 1;
+  const ballState = new Map(); // id -> {q, dist, x, z, squash, nx, nz, seen, puffT}
+  const _bq = new THREE.Quaternion();
+  const _bAxis = new THREE.Vector3();
+  const _bS = new THREE.Matrix4();
+  const _bR = new THREE.Matrix4();
+
+  // --- dust rings on reset landings (and RAM / bounce landings when nobody else draws one) ---
+  const dustRingTex = keep(dustRingTexture());
+  const ringGeo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
+  const ringAlpha = new THREE.InstancedBufferAttribute(new Float32Array(MAX_RINGS), 1);
+  ringGeo.setAttribute('aAlpha', ringAlpha);
+  const dustRingMat = new THREE.ShaderMaterial({
+    uniforms: { uMap: { value: dustRingTex }, uColor: { value: new THREE.Color() } },
+    vertexShader: `attribute float aAlpha; varying vec2 vUv; varying float vA;
+      void main() { vUv = uv; vA = aAlpha; gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `uniform sampler2D uMap; uniform vec3 uColor; varying vec2 vUv; varying float vA;
+      void main() { float a = ${dustRingTex ? 'texture2D(uMap, vUv).a' : 'smoothstep(0.55, 0.75, length(vUv - 0.5) * 2.0) * (1.0 - smoothstep(0.85, 1.0, length(vUv - 0.5) * 2.0))'} * vA;
+        if (a < 0.02) discard; gl_FragColor = vec4(uColor, a);
+        #include <colorspace_fragment>
+      }`,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+  });
+  const dustRings = instanced(ringGeo, dustRingMat, MAX_RINGS, 'dustRings');
+  dustRings.renderOrder = 2;
+  const ringPool = Array.from({ length: MAX_RINGS }, () => ({ t: 1, ttl: 0.5, x: 0, y: 0, z: 0, r: 2 }));
+  let ringCursor = 0;
+  const dustRGB = new THREE.Color().setRGB(dustC0[0], dustC0[1], dustC0[2]);
+  dustRingMat.uniforms.uColor.value.copy(dustRGB).lerp(new THREE.Color('#fffaf0'), 0.4);
+
   // --- shields: toon bubble with shine ---
   const shieldGeo = new THREE.IcosahedronGeometry(1, 3);
   const shieldAlpha = new THREE.InstancedBufferAttribute(new Float32Array(MAX_KARTS), 1);
@@ -782,6 +909,8 @@ export function createFx(scene, opts = {}) {
   let lastNow = 0;
   let time = 0;
   let goSeenAt = -1; // time of the GO (for overtake grace period)
+  let boingT = -9; // last BOING word (rate limit)
+  const resetSeen = new Set(); // reset_start + reset_lift arrive together: one puff
   const kartPos = []; // interpolated kart poses this frame [{x,y,z,h,k}]
 
   function setQuality(level) {
@@ -833,6 +962,19 @@ export function createFx(scene, opts = {}) {
     blastCursor = (blastCursor + 1) % MAX_BLASTS;
     Object.assign(b, { t: 0, ttl, x, y, z, r: radius, tint });
   }
+
+  /** Landing dust: expanding ground ring + a circle of puffs rolling outwards. */
+  function dustRing(x, y, z, radius = 2.4) {
+    const r = ringPool[ringCursor];
+    ringCursor = (ringCursor + 1) % MAX_RINGS;
+    Object.assign(r, { t: 0, ttl: 0.55, x, y, z, r: radius });
+    const nP = Math.max(6, n(10));
+    for (let i = 0; i < nP; i++) {
+      const a = (i / nP) * Math.PI * 2 + rs(0.2);
+      comic.dust({ x: x + Math.cos(a) * 0.9, y: y + 0.12, z: z + Math.sin(a) * 0.9 }, { count: 1, colors: [dustTint, '#fffaf0'], size: 0.42, spread: 0.1, rise: 0.35, speed: 0.4, life: 0.55, vx: Math.cos(a) * 4.5, vz: Math.sin(a) * 4.5 });
+    }
+  }
+  const dustTint = '#' + dustRGB.getHexString();
 
   // big cartoon explosion: flash, ring, fire puffs that pop + deflate, grey smoke puffs, sparks
   const FIRE_PUFFS = ['#fff27a', '#ffd21f', '#ff8c1a', '#ff4d2e'];
@@ -943,6 +1085,11 @@ export function createFx(scene, opts = {}) {
           if (e.cause === 'rocket') {
             explosion(k.x, k.y, k.z, 2.6);
             comic.burst('POW', k);
+          } else if (e.cause === 'ball' || e.cause === 'skill') {
+            // ball_hit / skills-fx draw their own burst
+          } else if (e.cause === 'trap') {
+            comic.dust({ x: k.x, y: k.y + 0.3, z: k.z }, { count: 6, colors: ['#d8ff7a', '#a66cff'], size: 0.4, spread: 0.6, rise: 1, life: 0.5 });
+            if (isPlayer(e.kartId) || nearPlayer(k.x, k.z, 30)) comic.burst('SPLAT', k, null, { size: 0.95 });
           } else if (e.cause !== 'bomb') {
             sparkle(k.x, k.y + 0.6, k.z, 16, [[1, 0.7, 0.2]], 5, 0.25);
             comic.burst('BONK!', k, null, { size: 0.85 });
@@ -1014,6 +1161,96 @@ export function createFx(scene, opts = {}) {
           const fin = e.lap >= laps;
           comic.burst(fin ? 'FINAL LAP!' : `LAP ${e.lap}`, local(k, 5, 0.6, 0), null, { burstColor: fin ? '#ff3d6e' : '#3dd6ff', size: fin ? 1.15 : 0.95, life: 1.3 });
           if (fin) comic.confetti(k, { count: 24, spread: 2.5, up: 4 });
+        }
+        break;
+      // ---- round 3 (ROUND3.md 3, 4.5, 5.1) ----
+      case 'ball_throw':
+        if (k) {
+          const dir = e.backward ? -1 : 1;
+          const p = local(k, 1.6 * dir, 0.6, 0);
+          comic.dust(p, { count: 4, colors: ['#ffffff', '#fff3d6'], size: 0.38, spread: 0.3, rise: 0.6, speed: 1.4, life: 0.4, vx: k.vx * 0.6, vz: k.vz * 0.6 });
+          sparkle(p.x, p.y, p.z, 8, [[1, 0.6, 0.15], [1, 0.95, 0.8]], 3, 0.2);
+        }
+        break;
+      case 'ball_bounce': {
+        const b = ballState.get(e.item);
+        if (b) {
+          b.squash = 1;
+          b.wall = true;
+        }
+        const y = groundY(e.x, e.z, null, 0) + 0.6;
+        sparkle(e.x, y, e.z, 6, [[1, 0.95, 0.75], [1, 0.6, 0.15]], 3.5, 0.18);
+        comic.dust({ x: e.x, y, z: e.z }, { count: 2, colors: ['#fff3d6'], size: 0.32, spread: 0.2, rise: 0.4, life: 0.35 });
+        if (nearPlayer(e.x, e.z, 22) && time - boingT > 1.2) {
+          boingT = time;
+          comic.burst('BOING', { x: e.x, y: y - 0.6, z: e.z }, null, { size: 0.9, lift: 1.4 });
+        }
+        break;
+      }
+      case 'ball_hit': {
+        const at = k || { x: e.x, y: groundY(e.x, e.z, null, 0), z: e.z };
+        sparkle(at.x, at.y + 0.7, at.z, 22, [[1, 0.6, 0.15], [1, 0.95, 0.8], [1, 0.3, 0.4]], 6, 0.26);
+        comic.dust({ x: at.x, y: at.y + 0.5, z: at.z }, { count: 5, colors: ['#ff8a1c', '#fff3d6'], size: 0.42, spread: 0.5, rise: 1.2, speed: 2.5, life: 0.5 });
+        if (e.kartId == null || isPlayer(e.kartId) || isPlayer(e.by) || nearPlayer(at.x, at.z, 35)) comic.burst('BONK!', at, null, { size: 1.05 });
+        if (k) comic.dizzy(e.kartId, { x: k.x, y: k.y + 1.55, z: k.z }, 0.6);
+        ballState.delete(e.item);
+        break;
+      }
+      case 'item_pop': {
+        const y = groundY(e.x, e.z, null, 0);
+        comic.dust({ x: e.x, y: y + 0.4, z: e.z }, { count: 6, colors: ['#fffaf0', '#ffd23f'], size: 0.45, spread: 0.5, rise: 1.2, life: 0.45 });
+        sparkle(e.x, y + 0.5, e.z, 12, [[1, 0.9, 0.3], [1, 1, 1]], 4, 0.22);
+        if (nearPlayer(e.x, e.z, 25)) comic.burst('POP!', { x: e.x, y, z: e.z }, null, { size: 0.9, lift: 1.2 });
+        ballState.delete(e.item);
+        break;
+      }
+      case 'reset_start':
+      case 'reset_lift': {
+        // the kart is plucked off the track: a pop of dust + sparkles at the old spot
+        if (e.type === 'reset_start' && resetSeen.has(`${e.kartId}:${curSnap?.tick}`)) break;
+        resetSeen.add(`${e.kartId}:${curSnap?.tick}`);
+        if (resetSeen.size > 32) resetSeen.clear();
+        const fx0 = e.fromX ?? e.x;
+        const fz0 = e.fromZ ?? e.z;
+        const fy0 = e.fromY ?? e.y ?? groundY(fx0, fz0, null, 0);
+        if (fx0 != null && fz0 != null) {
+          comic.dust({ x: fx0, y: fy0 + 0.4, z: fz0 }, { count: 7, colors: ['#fffaf0', dustTint], size: 0.5, spread: 0.7, rise: 1.6, speed: 1.6, life: 0.6 });
+          sparkle(fx0, fy0 + 0.8, fz0, 14, [[1, 1, 1], [1, 0.9, 0.4]], 4, 0.25);
+        }
+        wheelState[e.kartId] = null;
+        break;
+      }
+      case 'reset_drop':
+        if (e.x != null) sparkle(e.x, (e.y ?? 0) + 0.6, e.z, 10, [[0.6, 0.95, 1], [1, 1, 1]], 2.5, 0.22);
+        break;
+      case 'reset_land': {
+        const y = k ? k.y : groundY(e.x, e.z, null, 0);
+        dustRing(e.x ?? k?.x, y, e.z ?? k?.z, 2.6);
+        break;
+      }
+      case 'brake_skid':
+        if (k) kfx(e.kartId).skidT = time;
+        break;
+      case 'hop':
+        if (k) dustAt(k, 2, 0.3, PALETTE.fx.dust);
+        break;
+      case 'skill_land':
+        if (k || e.x != null) dustRing(e.x ?? k.x, k ? k.y : groundY(e.x, e.z, null, 0), e.z ?? k.z, 3.2);
+        break;
+      case 'skill_steal':
+        if ((isPlayer(e.kartId) || isPlayer(e.from)) && k) comic.burst('YOINK!', k, null, { size: 1 });
+        break;
+      case 'skill_use':
+        // generic flash when no skills-fx module draws the hero's flavour visual
+        if (k && !opts.skillFx) {
+          sparkle(k.x, k.y + 0.9, k.z, 18, [[1, 0.85, 0.2], [0.5, 0.95, 1], [1, 0.4, 0.8]], 4.5, 0.3);
+          comic.dust({ x: k.x, y: k.y + 0.4, z: k.z }, { count: 4, colors: ['#fffaf0', '#ffd23f'], size: 0.4, spread: 0.6, rise: 1, life: 0.4 });
+        }
+        break;
+      case 'skill_hit':
+        if (k && !opts.skillFx) {
+          sparkle(k.x, k.y + 0.6, k.z, 14, [[1, 0.7, 0.2]], 5, 0.24);
+          if (isPlayer(e.kartId) || isPlayer(e.by)) comic.burst('POW', k, null, { size: 0.95 });
         }
         break;
       case 'surface':
@@ -1161,6 +1398,8 @@ export function createFx(scene, opts = {}) {
     let nf = 0;
     const seenOil = new Set();
     const seenRocket = new Set();
+    const seenBall = new Set();
+    let nballs = 0;
     for (const it of snap.items || []) {
       const pi = prevById.get(it.id) || it;
       const x = lerp(pi.x, it.x, alpha);
@@ -1201,6 +1440,66 @@ export function createFx(scene, opts = {}) {
         const ps = Math.sin(yaw);
         setM(peels, no, x + pc * 0.35, gy + 0.02, z - ps * 0.35, 0, yaw * 1.7, 0, 1.4 * sc * fade, 1.4 * sc * fade * boing, 1.4 * sc * fade);
         no++;
+      } else if (it.type === 'ball' && nballs < MAX_BALLS) {
+        seenBall.add(it.id);
+        let b = ballState.get(it.id);
+        if (!b) {
+          b = { q: new THREE.Quaternion(), dist: 0, x, z, squash: 0, wall: false, nx: 0, nz: 0 };
+          ballState.set(it.id, b);
+        }
+        const dx = x - b.x;
+        const dz = z - b.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 0.0001 && d < 6) {
+          // roll: axis = up x direction of travel, angle = distance / radius
+          _bAxis.set(dz / d, 0, -dx / d);
+          _bq.setFromAxisAngle(_bAxis, d / BALL_R);
+          b.q.premultiply(_bq);
+          b.dist += d;
+          if (b.wall) {
+            // squash axis = the direction the ball came from (wall normal-ish)
+            b.nx = dx / d;
+            b.nz = dz / d;
+            b.wall = false;
+          }
+        }
+        b.x = x;
+        b.z = z;
+        const gyB = it.y != null ? lerp(pi.y ?? it.y, it.y, alpha) : gy;
+        // hop arc: |sin| shaped, 0.5 m high per 6 m travelled; a little squash at each touchdown
+        const ph = (b.dist / 6) % 1;
+        const hop = Math.abs(Math.sin(Math.PI * ph)) * 0.5;
+        const touch = Math.max(0, 1 - hop / 0.1);
+        if (touch > 0.9 && (b.lastTouch ?? 0) <= 0.9 && nearPlayer(x, z, 30) && rnd() < 0.5)
+          comic.dust({ x, y: gyB + 0.05, z }, { count: 1, colors: ['#fff3d6'], size: 0.25, spread: 0.2, rise: 0.2, life: 0.3 });
+        b.lastTouch = touch;
+        b.squash = Math.max(0, b.squash - dt * 5);
+        const sq = Math.max(b.squash, touch * 0.35);
+        const wallSq = b.squash > 0 && (b.nx || b.nz);
+        // world-space squash: along the contact normal shrink, across it grow
+        const along = 1 - 0.32 * sq;
+        const across = 1 + 0.2 * sq;
+        let ax = 0, ay = 1, az = 0;
+        if (wallSq && b.squash > touch * 0.35) {
+          ax = b.nx;
+          ay = 0;
+          az = b.nz;
+        }
+        const k1 = along - across;
+        _bS.set(
+          across + k1 * ax * ax, k1 * ax * ay, k1 * ax * az, 0,
+          k1 * ay * ax, across + k1 * ay * ay, k1 * ay * az, 0,
+          k1 * az * ax, k1 * az * ay, across + k1 * az * az, 0,
+          0, 0, 0, 1,
+        );
+        _bR.makeRotationFromQuaternion(b.q);
+        m4.multiplyMatrices(_bS, _bR);
+        const cy = gyB + BALL_R * (ay ? along : 1) + hop;
+        m4.setPosition(x, cy, z);
+        balls.setMatrixAt(nballs, m4);
+        const sh = 1 - hop * 0.6;
+        setM(ballShadows, nballs, x, gyB + 0.04, z, 0, 0, 0, sh, 1, sh);
+        nballs++;
       } else if (it.type === 'bomb' && nb < MAX_BOMBS) {
         const armed = (it.armTicks ?? 0) <= 0;
         const fuse = it.ttl != null ? it.ttl : 90;
@@ -1224,6 +1523,10 @@ export function createFx(scene, opts = {}) {
     }
     for (const id of oilBorn.keys()) if (!seenOil.has(id)) oilBorn.delete(id);
     for (const id of rocketPuff.keys()) if (!seenRocket.has(id)) rocketPuff.delete(id);
+    for (const id of ballState.keys()) if (!seenBall.has(id)) ballState.delete(id);
+    balls.count = ballShadows.count = nballs;
+    balls.visible = ballShadows.visible = nballs > 0;
+    balls.instanceMatrix.needsUpdate = ballShadows.instanceMatrix.needsUpdate = true;
     rockets.count = nr;
     oils.count = peels.count = no;
     bombs.count = nb;
@@ -1272,14 +1575,21 @@ export function createFx(scene, opts = {}) {
           }
         }
       }
-      // tyre smoke / dust / skid marks from the rear wheels
+      // tyre smoke / dust / skid marks from the rear wheels (none while hanging under the
+      // reset parachute or before touchdown)
       const slip = Math.abs(k.slip || 0);
+      const resetting = (k.resetTicks ?? 0) > 0;
+      const airborne = k.onGround === false;
       const onRoad = k.surface === 'road' || k.surface === 'kerb' || k.surface == null;
-      const sliding = onRoad && speed > 4 && (slip > 0.12 || k.spinTicks > 0);
-      const dusty = !onRoad && k.surface !== 'wall' && speed > 3;
+      // hard pedal braking at speed (or a brake_skid event in the last 0.35 s) and drifts
+      // leave rubber too
+      const braking = ((k.brake ?? 0) >= 0.5 && speed > 8 && !k.reverse) || time - (fx.skidT ?? -9) < 0.35;
+      const drifting = (k.drift ?? 0) !== 0 && speed > 6;
+      const sliding = !resetting && !airborne && onRoad && speed > 4 && (slip > 0.12 || k.spinTicks > 0 || braking || drifting);
+      const dusty = !resetting && !airborne && !onRoad && k.surface !== 'wall' && speed > 3;
       let ws = wheelState[k.id];
       if (!ws) ws = wheelState[k.id] = [{ on: false, x: 0, y: 0, z: 0, a: 0 }, { on: false, x: 0, y: 0, z: 0, a: 0 }];
-      const intensity = Math.min(1, (slip - 0.08) * 3 + (k.spinTicks > 0 ? 0.6 : 0));
+      const intensity = Math.min(1, Math.max((slip - 0.08) * 3 + (k.spinTicks > 0 ? 0.6 : 0), braking ? 0.55 : 0, drifting ? 0.45 : 0));
       for (let w = 0; w < 2; w++) {
         const o = REAR_WHEEL_OFFSETS[w];
         const p = local(kp, o.x, 0, o.z);
@@ -1349,6 +1659,20 @@ export function createFx(scene, opts = {}) {
       nb++;
     }
     blasts.count = rings.count = nb;
+    let nr = 0;
+    for (const r of ringPool) {
+      if (r.t >= 1) continue;
+      r.t += dt / r.ttl;
+      if (r.t >= 1) continue;
+      const e = 1 - (1 - r.t) ** 3;
+      setM(dustRings, nr, r.x, r.y + 0.06, r.z, 0, r.t, 0, r.r * (0.35 + 0.75 * e));
+      ringAlpha.array[nr] = 1 - r.t * r.t;
+      nr++;
+    }
+    dustRings.count = nr;
+    dustRings.visible = nr > 0;
+    ringAlpha.needsUpdate = true;
+    dustRings.instanceMatrix.needsUpdate = true;
     blasts.instanceMatrix.needsUpdate = rings.instanceMatrix.needsUpdate = true;
     if (blasts.instanceColor) blasts.instanceColor.needsUpdate = true;
     if (rings.instanceColor) rings.instanceColor.needsUpdate = true;
@@ -1372,6 +1696,9 @@ export function createFx(scene, opts = {}) {
     boxAnim.clear();
     oilBorn.clear();
     rocketPuff.clear();
+    ballState.clear();
+    for (const r of ringPool) r.t = 1;
+    resetSeen.clear();
     wheelState.length = 0;
     kartFx.length = 0;
     goSeenAt = -1;

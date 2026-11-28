@@ -15,8 +15,10 @@ const FONT = '"Arial Black", "Impact", "Helvetica Neue", Arial, sans-serif';
 export function wetAsphaltTexture(aniso = 4) {
   const W = 256;
   const H = 512;
-  const c = makeCanvas(W, H);
+  // painted in 256 x 512 units onto 1024 x 1024 (crisp markings across the road)
+  const c = makeCanvas(W * 4, H * 2);
   const ctx = c.getContext('2d');
+  ctx.scale(4, 2);
   const r = prng(4242);
   ctx.fillStyle = P.road;
   ctx.fillRect(0, 0, W, H);
@@ -38,10 +40,12 @@ export function wetAsphaltTexture(aniso = 4) {
     }
   }
   // speckle
-  for (let i = 0; i < 1600; i++) {
-    const v = r() < 0.5 ? 'rgba(10,6,24,0.35)' : 'rgba(120,110,180,0.18)';
-    ctx.fillStyle = v;
-    ctx.fillRect(r() * W, r() * H, 1 + r() * 2, 1 + r() * 2);
+  // a little soft grit (the old dense 1-px speckle shimmered into noise at chase distance)
+  for (let i = 0; i < 220; i++) {
+    ctx.fillStyle = r() < 0.5 ? 'rgba(10,6,24,0.22)' : 'rgba(120,110,180,0.14)';
+    ctx.beginPath();
+    ctx.ellipse(r() * W, r() * H, 0.8 + r() * 1.2, 1.2 + r() * 1.6, 0, 0, Math.PI * 2);
+    ctx.fill();
   }
   // edge lines (cream), dashed yellow centre line
   ctx.fillStyle = '#e9e2ff';
@@ -98,14 +102,14 @@ export const SIGN_TEXTS = [
   { id: 'HODL', text: 'HODL!', color: P.neonPink },
   { id: 'GM', text: 'GM', color: P.neonGold },
   { id: 'WAGMI', text: 'WAGMI', color: P.neonCyan },
-  { id: 'MOON', text: 'TO THE MOON', color: '#b48cff' },
-  { id: 'LAMBO', text: 'WEN LAMBO?', color: P.neonLime },
-  { id: 'BURN', text: 'BURN & EARN', color: '#ff6a2b' },
+  { id: 'MOON', text: 'MOON!', color: '#b48cff' },
+  { id: 'LAMBO', text: 'LAMBO', color: P.neonLime },
+  { id: 'BURN', text: 'BURN!', color: '#ff6a2b' },
   { id: 'PEPU', text: 'PEPU', color: '#5cff6a' },
   { id: 'DOGO', text: 'DOGO', color: P.neonGold },
-  { id: 'MOONCAT', text: 'MOONCAT', color: P.neonPink },
-  { id: 'PUMP', text: 'PUMP IT', color: P.neonCyan },
-  { id: 'HODLR', text: 'DIAMOND PAWS', color: '#8cf4ff' },
+  { id: 'MOONCAT', text: 'MCAT', color: P.neonPink },
+  { id: 'PUMP', text: 'PUMP!', color: P.neonCyan },
+  { id: 'HODLR', text: 'PAWS', color: '#8cf4ff' },
   { id: 'FROGZ', text: 'FROGZ', color: P.neonLime },
 ];
 export const SIGN_ICONS = ['rocket', 'moon', 'diamond', 'flame', 'frog', 'dog', 'cat', 'coin', 'arrow', 'heart', 'bolt', 'star', 'chart', 'lambo', 'paw', 'smile'];
@@ -137,36 +141,35 @@ function neonStroke(ctx, color, draw, width = 7) {
   ctx.restore();
 }
 
+// Readable neon lettering (ROUND3.md 7.3): solid letters in the tube colour with a white-hot
+// core line and an ink stroke, over a soft glow. Letters fill ~70% of the cell height and
+// are condensed (never shrunk) to fit.
 function neonText(ctx, text, cx, cy, maxW, size, color) {
   ctx.save();
-  ctx.font = `900 ${size}px ${FONT}`;
-  let w = ctx.measureText(text).width;
-  let s = size;
-  while (w > maxW && s > 20) {
-    s -= 4;
-    ctx.font = `900 ${s}px ${FONT}`;
-    w = ctx.measureText(text).width;
-  }
+  const s = Math.round(size * 1.18);
+  ctx.font = `900 ${s}px ${FONT}`;
+  const w = ctx.measureText(text).width + 20;
+  const sx = Math.min(1, maxW / w);
+  ctx.translate(cx, cy + s * 0.36);
+  ctx.scale(sx, 1);
   ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
+  ctx.textBaseline = 'alphabetic';
   ctx.lineJoin = 'round';
   ctx.shadowColor = color;
-  for (const [lw, a, blur] of [[16, 0.22, 28], [9, 0.45, 14]]) {
-    ctx.globalAlpha = a;
-    ctx.shadowBlur = blur;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = lw;
-    ctx.strokeText(text, cx, cy);
-  }
+  ctx.shadowBlur = 26;
+  ctx.globalAlpha = 0.55;
+  ctx.fillStyle = color;
+  ctx.fillText(text, 0, 0);
   ctx.globalAlpha = 1;
-  ctx.shadowBlur = 8;
-  ctx.lineWidth = 5;
-  ctx.strokeStyle = color;
-  ctx.strokeText(text, cx, cy);
   ctx.shadowBlur = 0;
-  ctx.lineWidth = 1.6;
-  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-  ctx.strokeText(text, cx, cy);
+  ctx.lineWidth = 12;
+  ctx.strokeStyle = '#1b1030';
+  ctx.strokeText(text, 0, 0);
+  ctx.fillStyle = color;
+  ctx.fillText(text, 0, 0);
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+  ctx.strokeText(text, 0, -1);
   ctx.restore();
 }
 

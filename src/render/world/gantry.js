@@ -32,8 +32,8 @@ export function buildGantry(track, structure, boards) {
   // boards on both faces: approaching karts read BURN & EARN, the back shows a coin
   const fx = -c.tx;
   const fz = -c.tz;
-  boards.add(c.x + fx * 0.4, beamY, c.z + fz * 0.4, fx, fz, Math.min(2 * span - 1, 12), 1.4, 'BURNEARN', { double: false });
-  boards.add(c.x - fx * 0.4, beamY, c.z - fz * 0.4, -fx, -fz, Math.min(2 * span - 1, 12), 1.4, 'MOONCAT', { double: false });
+  boards.add(c.x + fx * 0.4, beamY, c.z + fz * 0.4, fx, fz, Math.min(2 * span - 1, 8), 2.0, 'START', { double: false });
+  boards.add(c.x - fx * 0.4, beamY, c.z - fz * 0.4, -fx, -fz, Math.min(2 * span - 1, 8), 2.0, 'FINISH', { double: false });
   // light housing under the beam
   structure.box(c.x + fx * 0.25, beamY - 1.05, c.z + fz * 0.25, heading + Math.PI / 2, 2.2, 0.3, 0.12, dark);
 

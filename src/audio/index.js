@@ -1,16 +1,25 @@
 // Audio (Web Audio API, all sounds synthesized procedurally, no files). Not sim code.
 //
-// CONTRACT (ARCHITECTURE.md):
+// CONTRACT (ARCHITECTURE.md, ROUND3.md 7.4):
 //   createAudio() -> {
 //     unlock(),                    // from a user gesture; also auto-called on first touch/key (iOS-safe)
-//     update(snapshot, playerId),  // once per rendered frame: engine, tyres, rumble, bot engines
-//     event(e),                    // one sim event (constants.js EVENT_TYPES)
+//     update(snapshot, playerId),  // once per rendered frame: engine (gas/brake/reverse), tyres,
+//                                  // brake squeal, drift sizzle, parachute flutter, bot engines
+//     event(e),                    // one sim event (constants.js EVENT_TYPES); unknown types ignored
 //     setMusic(on), setSfx(on),    // persisted toggles
 //     dispose()
 //   }
-// Extras: setVolume('master'|'sfx'|'engine'|'music', 0..1), getSettings(), play(name, opts)
-//         (dev: beep|pickup|rocket|explosion|thump|splat|spin|drop|shield|block|turbo|lap|finish),
-//         isUnlocked(), get context.
+// Extras:
+//   setVolume('master'|'sfx'|'engine'|'music', 0..1)  persisted ('be.audio'); getSettings()
+//   setTrack(themeOrTrackId)     'lake' | 'moon' | 'city' (falls back to localStorage 'be.track')
+//   setScene('menu'|'race'|'results'|'pause')  explicit music control; without it the music
+//                                follows update()/events (race loop at GO, jingle at the finish,
+//                                menu theme after 4 s without update()).
+//   ui(name)                     'click' | 'select' | 'back' | 'toggle' | 'error' | 'coin'
+//   play(name, opts)             any SFX name (dev page), e.g. play('voice', {hero:'pepe'})
+//   playSong(name)               dev: 'lake' | 'moon' | 'city' | 'menu' | null
+//   jingle('win'|'lose')         dev
+//   isUnlocked(), context
 // Silent no-op when Web Audio is unavailable (Node, old browsers). Never throws.
 //
 // Graph: engine bus -> sfx bus ┐
@@ -18,16 +27,44 @@
 //        music -> duck gain ---┘
 
 import { loadSettings, saveSettings, clamp01 } from './settings.js';
-import { makeNoiseBuffer, makePulseWave, gainNode, filterNode, oscNode, pannerNode, glide } from './synth.js';
-import { createPlayerEngine, createBotEngine, rpmFromSpeed } from './engine.js';
-import { SFX } from './sfx.js';
+import { makeNoiseBuffer, gainNode, filterNode, oscNode, pannerNode, glide } from './synth.js';
+import { createPlayerEngine, createBotEngine, rpmFromSpeed, engineLevel, IDLE_RPM, MAX_RPM } from './engine.js';
+import { SFX, SFX_DUR } from './sfx.js';
 import { createMusic } from './music.js';
+import { SKILLS, HERO_SKILL } from '../sim/skills.js';
 
-const BOT_VOICES = 3;
-const BOT_RANGE = 55; // m
+const BOT_VOICES = 2;
+const BOT_RANGE = 28; // m: bots are only heard close by
 const HEAR_RANGE = 80; // m, events farther than this are skipped
 const SOUND_SPEED = 343;
-const WATCHDOG = 0.3; // s without update() -> fade the engine/tyres (menu, results)
+const WATCHDOG = 0.3; // s without update() -> fade the engine/tyres (menu, results, pause)
+const MENU_AFTER = 4; // s without update() -> menu music (when setScene is not used)
+const MAX_SHOTS = 14; // concurrent one-shot sounds (phone CPU)
+const THEMES = { lake: 'lake', moon: 'moon', city: 'city' };
+const UI_SOUNDS = ['click', 'select', 'back', 'toggle', 'error', 'coin'];
+
+/** e.archetype/variant (or hero) -> one of the 8 skill behaviours */
+export function skillKind(e) {
+  let arch = e.archetype;
+  let variant = e.variant;
+  if (!arch) {
+    const sk = SKILLS[e.skill] || SKILLS[HERO_SKILL[e.hero]];
+    if (sk) return { kind: sk.icon, variant: sk.variant };
+    return { kind: 'burst', variant: null };
+  }
+  if (arch === 'smash' && variant === 'push') return { kind: 'pop', variant };
+  if (arch === 'ram' && variant === 'bounce') return { kind: 'bounce', variant };
+  return { kind: arch, variant };
+}
+
+function themeFromStorage() {
+  try {
+    const id = JSON.parse(localStorage.getItem('be.track'));
+    return THEMES[id] || 'lake';
+  } catch {
+    return 'lake';
+  }
+}
 
 export function createAudio() {
   const settings = loadSettings();
@@ -35,24 +72,51 @@ export function createAudio() {
   const AC = hasWindow ? window.AudioContext || window.webkitAudioContext : null;
 
   let ctx = null;
-  let master, comp, sfxBus, engineBus, musicDuck, noiseBuf, noiseSrc, pulseWave;
+  let master, comp, sfxBus, engineBus, musicDuck, noiseBuf, noiseSrc;
   let engine = null;
   let bots = [];
-  let tyres = null;
+  let loops = null;
   let music = null;
   let timer = 0;
   let lastUpdate = -1;
   let last = null; // last snapshot seen by update()
   let lastPid = 0;
-  const lastCollide = new Map();
-  const lastTurbo = new Map();
+  const rate = new Map(); // dedupe / rate limits: key -> last time
+  const shotEnds = [];
   const listeners = [];
+
+  // music state
+  let theme = null; // explicit via setTrack
+  let raceTheme = 'lake';
+  let scene = 'menu';
+  let manualScene = false;
+  let raceGo = false;
+  let finished = false;
+  let devSong; // playSong() override (undefined = none)
+
+  // engine state
+  let prevThr = 0;
+  let wasRev = false;
+  let nextBeep = 0;
+  let smoothRpm = IDLE_RPM;
 
   function levelSfx() {
     return settings.sfxOn ? settings.sfx : 0;
   }
   function levelMusic() {
     return settings.musicOn ? settings.music * 0.85 : 0;
+  }
+  function wantedSong() {
+    if (devSong !== undefined) return devSong;
+    if (!settings.musicOn) return null;
+    if (scene === 'race') return raceGo && !finished ? raceTheme : null;
+    if (scene === 'pause') return music?.song ?? null;
+    return 'menu';
+  }
+  function syncMusic() {
+    if (!music || ctx.state !== 'running') return;
+    const w = wantedSong();
+    if (music.song !== w) music.setSong(w);
   }
   function applyLevels() {
     if (!ctx) return;
@@ -62,46 +126,57 @@ export function createAudio() {
     glide(engineBus.gain, settings.engine, t, 0.03);
     musicDuck.gain.cancelScheduledValues(t); // drop a pending duck release
     glide(musicDuck.gain, levelMusic(), t, 0.05);
-    if (music) {
-      if (settings.musicOn && ctx.state === 'running') music.start();
-      else if (!settings.musicOn) music.stop();
-    }
+    syncMusic();
   }
 
-  function buildTyres() {
-    // tyre squeal: two resonant bands of noise; grass/kerb rumble; wind; turbo roar; shield hum
-    const squeal = gainNode(ctx, 0);
-    const sq1 = filterNode(ctx, 'bandpass', 2100, 9);
-    const sq2 = filterNode(ctx, 'bandpass', 3300, 12);
-    noiseSrc.connect(sq1).connect(squeal);
-    noiseSrc.connect(sq2).connect(squeal);
-    squeal.connect(sfxBus);
+  function buildLoops() {
+    // continuous layers, built once and only re-levelled per frame
+    const mk = (type, f, Q) => {
+      const g = gainNode(ctx, 0);
+      noiseSrc.connect(filterNode(ctx, type, f, Q)).connect(g).connect(sfxBus);
+      return g;
+    };
+    const squeal = gainNode(ctx, 0); // cornering tyre squeal
+    const sq1 = filterNode(ctx, 'bandpass', 1900, 9);
+    noiseSrc.connect(sq1).connect(squeal).connect(sfxBus);
 
-    const rumble = gainNode(ctx, 0);
+    const rumble = gainNode(ctx, 0); // grass / kerb
     const rlp = filterNode(ctx, 'lowpass', 200, 1.5);
-    const kerbOsc = oscNode(ctx, 'square', 30);
+    const kerbOsc = oscNode(ctx, 'sine', 30);
     const kerbAmt = gainNode(ctx, 0);
     kerbOsc.connect(kerbAmt).connect(rumble.gain);
     noiseSrc.connect(rlp).connect(rumble).connect(sfxBus);
 
-    const wind = gainNode(ctx, 0);
-    noiseSrc.connect(filterNode(ctx, 'bandpass', 900, 0.4)).connect(wind).connect(sfxBus);
-
-    const roar = gainNode(ctx, 0);
+    const wind = mk('bandpass', 800, 0.4);
+    const roar = gainNode(ctx, 0); // turbo
     const roarBp = filterNode(ctx, 'bandpass', 700, 0.8);
     noiseSrc.connect(roarBp).connect(roar).connect(sfxBus);
 
-    const hum = gainNode(ctx, 0);
-    const h1 = oscNode(ctx, 'sine', 110);
-    const h2 = oscNode(ctx, 'triangle', 165.5);
+    const brakeSq = gainNode(ctx, 0); // brake squeal
+    const bsq = filterNode(ctx, 'bandpass', 2300, 14);
+    noiseSrc.connect(bsq).connect(brakeSq).connect(sfxBus);
+
+    const sizzle = gainNode(ctx, 0); // drift sizzle
+    const szf = filterNode(ctx, 'bandpass', 3200, 1.2);
+    noiseSrc.connect(szf).connect(sizzle).connect(sfxBus);
+
+    const flutter = gainNode(ctx, 0); // parachute flutter
+    const flAm = gainNode(ctx, 0.5);
+    const flLfo = oscNode(ctx, 'sine', 17);
+    const flAmt = gainNode(ctx, 0.5);
+    flLfo.connect(flAmt).connect(flAm.gain);
+    noiseSrc.connect(filterNode(ctx, 'bandpass', 380, 1)).connect(flAm).connect(flutter).connect(sfxBus);
+
+    const hum = gainNode(ctx, 0); // shield
+    const h1 = oscNode(ctx, 'sine', 220);
     const trem = oscNode(ctx, 'sine', 7);
     const tremAmt = gainNode(ctx, 0);
     trem.connect(tremAmt).connect(hum.gain);
-    h1.connect(hum);
-    h2.connect(gainNode(ctx, 0.4)).connect(hum);
-    hum.connect(sfxBus);
-    for (const o of [kerbOsc, h1, h2, trem]) o.start();
-    return { squeal, sq1, sq2, rumble, rlp, kerbOsc, kerbAmt, wind, roar, roarBp, hum, tremAmt, oscs: [kerbOsc, h1, h2, trem] };
+    h1.connect(hum).connect(sfxBus);
+
+    const oscs = [kerbOsc, flLfo, h1, trem];
+    for (const o of oscs) o.start();
+    return { squeal, sq1, rumble, rlp, kerbOsc, kerbAmt, wind, roar, roarBp, brakeSq, bsq, sizzle, szf, flutter, hum, tremAmt, oscs };
   }
 
   function init() {
@@ -126,25 +201,26 @@ export function createAudio() {
     noiseSrc.buffer = noiseBuf;
     noiseSrc.loop = true;
     noiseSrc.start();
-    pulseWave = makePulseWave(ctx, 0.18);
 
-    engine = createPlayerEngine(ctx, engineBus, noiseSrc, pulseWave);
+    engine = createPlayerEngine(ctx, engineBus, noiseSrc);
     const botBus = gainNode(ctx, 1);
     botBus.connect(engineBus);
-    for (let i = 0; i < BOT_VOICES; i++) bots.push(createBotEngine(ctx, botBus, pulseWave));
-    tyres = buildTyres();
+    for (let i = 0; i < BOT_VOICES; i++) bots.push(createBotEngine(ctx, botBus));
+    loops = buildLoops();
     music = createMusic(ctx, musicDuck, noiseBuf);
     timer = setInterval(tick, 40);
   }
 
   function tick() {
     if (!ctx || ctx.state !== 'running') return;
-    if (settings.musicOn && !music.playing) music.start();
-    music.tick();
-    if (lastUpdate >= 0 && ctx.currentTime - lastUpdate > WATCHDOG) {
+    const now = ctx.currentTime;
+    if (lastUpdate >= 0 && now - lastUpdate > WATCHDOG && !loops._quiet) silenceLoops();
+    if (!manualScene && scene === 'race' && lastUpdate >= 0 && now - lastUpdate > MENU_AFTER) {
+      scene = 'menu';
       lastUpdate = -1;
-      silenceLoops();
     }
+    syncMusic();
+    music.tick();
   }
 
   function silenceLoops() {
@@ -155,8 +231,9 @@ export function createAudio() {
       b.silence(t);
       b.kartId = -1;
     }
-    for (const g of [tyres.squeal, tyres.rumble, tyres.wind, tyres.roar, tyres.hum, tyres.kerbAmt, tyres.tremAmt])
-      glide(g.gain, 0, t, 0.1);
+    for (const k of ['squeal', 'rumble', 'wind', 'roar', 'brakeSq', 'sizzle', 'flutter', 'hum', 'kerbAmt', 'tremAmt'])
+      glide(loops[k].gain, 0, t, 0.1);
+    loops._quiet = true;
   }
 
   function unlock() {
@@ -183,7 +260,7 @@ export function createAudio() {
 
   if (hasWindow && AC) {
     const onGesture = () => {
-      if (!ctx || ctx.state !== 'running') unlock();
+      if (!ctx || ctx.state !== 'running') unlock(); // also recovers iOS 'interrupted'
     };
     const onVis = () => {
       if (!ctx) return;
@@ -221,12 +298,27 @@ export function createAudio() {
     const k = last?.karts?.[id];
     return k ? spatial(k.x, k.z) : { vol: 0.5, pan: 0 };
   }
+  /** true at most once per `gap` seconds for a key (dedupe of twin events, rate limits) */
+  function once(key, gap) {
+    const now = ctx.currentTime;
+    if (now - (rate.get(key) ?? -9) < gap) return false;
+    rate.set(key, now);
+    if (rate.size > 256) rate.clear();
+    return true;
+  }
 
   function play(name, opts = {}, sp = { vol: 1, pan: 0 }) {
     if (!ctx || ctx.state !== 'running' || !settings.sfxOn || !sp || !SFX[name]) return;
     const vol = (opts.vol ?? 1) * sp.vol;
     if (vol < 0.02) return;
     try {
+      const now = ctx.currentTime;
+      while (shotEnds.length && shotEnds[0] <= now) shotEnds.shift();
+      // voice limit: drop quiet / far sounds first when busy
+      if (shotEnds.length >= MAX_SHOTS && !(opts.prio || vol > 0.6)) return;
+      const end = now + (opts.delay || 0) + (SFX_DUR[name] ?? 0.4);
+      shotEnds.push(end);
+      shotEnds.sort((a, b) => a - b);
       let out = sfxBus;
       if (sp.pan) {
         out = pannerNode(ctx);
@@ -234,7 +326,7 @@ export function createAudio() {
         out.connect(sfxBus);
       }
       SFX[name](ctx, out, noiseBuf, { ...opts, vol });
-      if (opts.duck !== false && vol > 0.3) duck(opts.duckAmt ?? 0.45);
+      if (opts.duck !== false && vol > 0.3 && opts.duckAmt) duck(opts.duckAmt);
     } catch {}
   }
 
@@ -248,6 +340,13 @@ export function createAudio() {
   }
 
   // --- per-frame update ---------------------------------------------------
+  function enterRace(snap) {
+    scene = 'race';
+    finished = false;
+    raceTheme = theme || themeFromStorage();
+    raceGo = snap.phase === 'racing';
+  }
+
   function update(snap, playerId = 0) {
     if (!ctx || !snap?.karts) return;
     last = snap;
@@ -256,10 +355,23 @@ export function createAudio() {
     if (!me || ctx.state !== 'running') return;
     const t = ctx.currentTime;
     lastUpdate = t;
+    loops._quiet = false;
     try {
+      if (!manualScene && scene !== 'race' && snap.phase !== 'finished' && !me.finished) enterRace(snap);
+      if (scene === 'race' && snap.phase === 'racing' && !raceGo) raceGo = true;
+
       const speed = Math.abs(me.speed ?? Math.sqrt((me.vx || 0) ** 2 + (me.vz || 0) ** 2));
-      const throttle = clamp01(me.throttle ?? (snap.phase === 'racing' ? 1 : 0));
-      const rpm = Number.isFinite(me.rpm) && me.rpm > 0 ? me.rpm : rpmFromSpeed(speed, throttle);
+      const resetting = (me.resetTicks || 0) > 0;
+      const gas = me.gas ?? (me.throttle ?? 0) > 0.5;
+      const throttle = clamp01(me.throttle ?? (gas ? 1 : 0));
+      const brake = clamp01(me.brake ?? 0);
+      const rev = !!me.reverse;
+      let rpm = Number.isFinite(me.rpm) && me.rpm > 0 ? me.rpm : rpmFromSpeed(speed, throttle);
+      if (rev) rpm = IDLE_RPM + speed * 900 + throttle * 1500;
+      if (resetting) rpm = IDLE_RPM + 1500; // wheels spin free in the air
+      smoothRpm += (rpm - smoothRpm) * 0.35;
+      const k = Math.max(0, Math.min(1, (smoothRpm - IDLE_RPM) / (MAX_RPM - IDLE_RPM)));
+      const level = engineLevel({ speed, throttle, rpm: smoothRpm, boost: (me.boostTicks || 0) > 0 ? 1 : 0, resetting });
       const slip = Math.abs(me.slip || 0);
       const spinning = (me.spinTicks || 0) > 0;
       const surf = me.surface || 'road';
@@ -268,27 +380,51 @@ export function createAudio() {
       const slide = Math.min(1, Math.max(0, (slip - 0.08) / 0.25)) * sv;
       const boost = (me.boostTicks || 0) > 0 ? 1 : 0;
       const load = Math.min(1, slide * 0.8 + offroad * 0.5 * sv + (spinning ? 0.6 : 0));
-      engine.set(rpm, throttle, load, boost, 1, t);
+      engine.set(smoothRpm, throttle, load, boost, level, t, rev);
+
+      // lift-off crackle (decel pops) at high revs
+      if (prevThr > 0.6 && throttle < 0.3 && smoothRpm > 6500 && !rev && once('crackle', 0.5)) engine.crackle(t, 3 + Math.floor(k * 4));
+      else if (throttle < 0.2 && smoothRpm > 8000 && Math.random() < 0.015) engine.crackle(t, 1);
+      prevThr = throttle;
+      // reverse: whirr on engage, soft beep-beep while reversing
+      if (rev && !wasRev) {
+        play('reverse_on', { vol: 0.8 });
+        nextBeep = t + 0.12;
+      }
+      if (rev && t >= nextBeep) {
+        engine.beep(t);
+        nextBeep = t + 0.55;
+      }
+      wasRev = rev;
 
       // tyres: squeal on tarmac/kerb only
-      const sq = (surf === 'grass' ? 0.15 : 1) * Math.max(slide, spinning ? 0.8 * sv : 0);
-      glide(tyres.squeal.gain, sq * 0.22, t, 0.05);
-      glide(tyres.sq1.frequency, 1900 + slide * 600 + speed * 8, t, 0.08);
-      glide(tyres.sq2.frequency, 3000 + slide * 700, t, 0.08);
+      const sq = (surf === 'grass' ? 0.15 : 1) * Math.max(slide, spinning ? 0.7 * sv : 0);
+      glide(loops.squeal.gain, sq * 0.12, t, 0.05);
+      glide(loops.sq1.frequency, 1700 + slide * 500 + speed * 6, t, 0.08);
+      // brake squeal: hard pedal at speed
+      const bs = !rev && brake > 0.6 && speed > 8 && me.onGround !== false ? Math.min(1, (speed - 8) / 10) : 0;
+      glide(loops.brakeSq.gain, bs * 0.06, t, bs ? 0.04 : 0.08);
+      glide(loops.bsq.frequency, 2100 + speed * 12, t, 0.1);
+      // drift sizzle (brighter with the mini-turbo tier)
+      const drift = me.drift ? 1 : 0;
+      const tier = (me.driftTicks || 0) >= 132 ? 2 : (me.driftTicks || 0) >= 66 ? 1 : 0;
+      glide(loops.sizzle.gain, drift * (0.03 + tier * 0.015), t, 0.05);
+      glide(loops.szf.frequency, 2600 + tier * 700, t, 0.1);
+      // parachute flutter while falling after a reset
+      glide(loops.flutter.gain, (me.resetTicks || 0) > 26 ? 0.14 : 0, t, 0.06);
       // rumble: grass = low noise; kerb = chattering pulses at speed
       const kerb = surf === 'kerb' ? 1 : 0;
-      const rumbleBase = offroad * Math.min(1, speed / 12) * 0.5 + kerb * sv * 0.18;
-      glide(tyres.rumble.gain, rumbleBase, t, 0.06);
-      glide(tyres.kerbAmt.gain, kerb * sv * 0.18, t, 0.06);
-      glide(tyres.kerbOsc.frequency, 8 + speed * 2.2, t, 0.05);
-      glide(tyres.rlp.frequency, 140 + speed * 6 + kerb * 250, t, 0.1);
+      glide(loops.rumble.gain, offroad * Math.min(1, speed / 12) * 0.4 + kerb * sv * 0.15, t, 0.06);
+      glide(loops.kerbAmt.gain, kerb * sv * 0.15, t, 0.06);
+      glide(loops.kerbOsc.frequency, 8 + speed * 2.2, t, 0.05);
+      glide(loops.rlp.frequency, 140 + speed * 6 + kerb * 220, t, 0.1);
       const w = Math.min(1, speed / 32);
-      glide(tyres.wind.gain, w * w * 0.12, t, 0.1);
-      glide(tyres.roar.gain, boost * 0.3, t, boost ? 0.04 : 0.25);
-      glide(tyres.roarBp.frequency, 600 + speed * 40, t, 0.1);
+      glide(loops.wind.gain, w * w * 0.08, t, 0.1);
+      glide(loops.roar.gain, boost * 0.2, t, boost ? 0.04 : 0.25);
+      glide(loops.roarBp.frequency, 500 + speed * 30, t, 0.1);
       const sh = (me.shieldTicks || 0) > 0 ? 1 : 0;
-      glide(tyres.hum.gain, sh * 0.05, t, 0.1);
-      glide(tyres.tremAmt.gain, sh * 0.04, t, 0.1);
+      glide(loops.hum.gain, sh * 0.03, t, 0.1);
+      glide(loops.tremAmt.gain, sh * 0.02, t, 0.1);
 
       updateBots(snap, playerId, me, t);
     } catch {
@@ -309,7 +445,6 @@ export function createAudio() {
     }
     cand.sort((a, b) => a.d - b.d || a.k.id - b.k.id);
     const chosen = cand.slice(0, BOT_VOICES);
-    // keep voices attached to the same kart where possible (no pitch jumps)
     const free = bots.filter((v) => !chosen.some((c) => c.k.id === v.kartId));
     for (const c of chosen) {
       let v = bots.find((b) => b.kartId === c.k.id);
@@ -318,15 +453,14 @@ export function createAudio() {
         v.kartId = c.k.id;
       }
       const d = Math.max(c.d, 0.5);
-      // Doppler from the closing speed along the line of sight
       const rvx = (c.k.vx || 0) - (me.vx || 0);
       const rvz = (c.k.vz || 0) - (me.vz || 0);
       const closing = -(rvx * c.dx + rvz * c.dz) / d;
-      const doppler = Math.max(0.85, Math.min(1.15, SOUND_SPEED / (SOUND_SPEED - closing)));
+      const doppler = Math.max(0.9, Math.min(1.1, SOUND_SPEED / (SOUND_SPEED - closing)));
       const fade = 1 - c.d / BOT_RANGE;
-      const vol = (0.28 * fade * fade) / (1 + (c.d * c.d) / 120);
+      const thr = clamp01(c.k.throttle ?? (c.k.gas ? 1 : 0.6));
+      const vol = (0.09 * fade * fade * (0.4 + 0.6 * thr)) / (1 + (c.d * c.d) / 25);
       const pan = Math.max(-0.9, Math.min(0.9, ((c.dx * rx + c.dz * rz) / d) * 0.9));
-      const thr = clamp01(c.k.throttle ?? 1);
       const rpm = Number.isFinite(c.k.rpm) && c.k.rpm > 0 ? c.k.rpm : rpmFromSpeed(c.k.speed || 0, thr);
       v.set(rpm, thr, vol, pan, doppler, t);
     }
@@ -337,16 +471,26 @@ export function createAudio() {
   }
 
   // --- events ---------------------------------------------------------------
+  function heroOfKart(id) {
+    return last?.karts?.[id]?.hero;
+  }
+
   function event(e) {
     if (!ctx || !e || ctx.state !== 'running') return;
     try {
       const pid = lastPid;
+      const me = e.kartId === pid;
       switch (e.type) {
         case 'countdown':
-          play('beep', { n: e.n, duck: false });
+          play('beep', { n: e.n, prio: true });
+          if (e.n === 0) {
+            if (!manualScene && scene !== 'race') enterRace(last || {});
+            raceGo = true;
+            syncMusic();
+          }
           break;
         case 'item_pickup':
-          if (e.kartId === pid) play('pickup');
+          if (me) play('pickup');
           break;
         case 'rocket_fire':
           play('rocket', {}, kartSpatial(e.kartId));
@@ -359,11 +503,13 @@ export function createAudio() {
           break;
         case 'turbo':
         case 'boost': {
-          // items emit turbo + boost together: one roar per kart per 0.3 s
-          const now = ctx.currentTime;
-          if (now - (lastTurbo.get(e.kartId) ?? -1) < 0.3) break;
-          lastTurbo.set(e.kartId, now);
-          play('turbo', {}, kartSpatial(e.kartId));
+          // items emit turbo + boost together: one sound per kart per 0.3 s
+          if (!once(`boost:${e.kartId}`, 0.3)) break;
+          const sp = kartSpatial(e.kartId);
+          if (e.cause === 'start') play('start_boost', { prio: me }, sp);
+          else if (e.cause === 'drift') play('mini_turbo', {}, sp);
+          else if (e.cause === 'skill') break; // the skill stinger covers it
+          else play('turbo', {}, sp);
           break;
         }
         case 'shield_on':
@@ -372,13 +518,20 @@ export function createAudio() {
         case 'shield_block':
           play('block', {}, kartSpatial(e.kartId));
           break;
-        case 'hit':
-          // bombs also emit bomb_explode at the same tick; avoid a double boom
-          if (e.cause !== 'bomb') play('explosion', { vol: 0.9, duckAmt: 0.3 }, kartSpatial(e.kartId));
-          if (e.kartId === pid) play('spin', { vol: 0.7, duck: false });
+        case 'hit': {
+          const sp = kartSpatial(e.kartId);
+          // bombs emit bomb_explode, balls ball_hit, skills skill_hit on the same tick
+          if (e.cause === 'rocket' || e.cause == null) play('explosion', { vol: 0.9, duckAmt: 0.35, prio: true }, sp);
+          else if (e.cause === 'trap') play('splat', {}, sp);
+          if (me) {
+            play('spin', { vol: 0.7, delay: 0.05 });
+            const h = heroOfKart(pid);
+            if (h && once('ouch', 1)) play('voice', { hero: h, pitch: 0.85, vol: 0.6, delay: 0.25 });
+          }
           break;
+        }
         case 'bomb_explode':
-          play('explosion', { duckAmt: 0.25 }, spatial(e.x, e.z));
+          play('explosion', { duckAmt: 0.3, prio: true }, spatial(e.x, e.z));
           break;
         case 'oil_spin':
           play('spin', {}, kartSpatial(e.kartId));
@@ -388,19 +541,104 @@ export function createAudio() {
             const sp = kartSpatial(e.a);
             if (!sp || sp.vol < 0.15) break;
           }
-          const key = e.a * 16 + e.b;
-          const now = ctx.currentTime;
-          if (now - (lastCollide.get(key) ?? -1) < 0.15) break;
-          lastCollide.set(key, now);
+          if (!once(`col:${e.a * 16 + e.b}`, 0.15)) break;
           const v = Math.min(1, (e.impulse || 1) / 6);
-          play('thump', { vol: 0.25 + 0.75 * v, duck: v > 0.5 }, kartSpatial(e.a === pid ? pid : e.a));
+          play('thump', { vol: 0.25 + 0.75 * v }, kartSpatial(e.a === pid ? pid : e.a));
           break;
         }
         case 'lap':
-          if (e.kartId === pid && e.lap > 1) play('lap', { final: e.lap === (last?.laps ?? 3) });
+          if (me && e.lap > 1) play('lap', { final: e.lap === (last?.laps ?? 3), prio: true });
           break;
         case 'finish':
-          if (e.kartId === pid) play('finish', { rank: e.rank, duckAmt: 0.2 });
+          if (me) {
+            const win = (e.rank ?? 9) <= 3;
+            finished = true;
+            if (!manualScene) scene = 'results';
+            if (music && settings.musicOn && devSong === undefined) music.jingle(win ? 'win' : 'lose', 'menu');
+            else play('finish', { rank: e.rank });
+            play('cheer', { vol: win ? 1 : 0.6, prio: true });
+            const h = heroOfKart(pid);
+            if (h) play('voice', { hero: h, vol: 0.8, delay: 0.5, pitch: win ? 1.1 : 0.9 });
+          } else {
+            const sp = kartSpatial(e.kartId);
+            if (sp && sp.vol > 0.2) play('cheer', { vol: 0.3 }, sp);
+          }
+          break;
+
+        // ---- round 3: reset
+        case 'reset_start':
+        case 'reset_lift': {
+          if (!once(`lift:${e.kartId}`, 0.2)) break;
+          const sp = e.type === 'reset_lift' && e.x != null ? spatial(e.x, e.z) : spatial(e.fromX ?? e.x, e.fromZ ?? e.z);
+          play('reset_lift', { prio: me }, me ? undefined : sp);
+          if (e.type === 'reset_start' && once(`drop:${e.kartId}`, 0.2)) play('reset_drop', { delay: 0.12 }, me ? undefined : spatial(e.x, e.z));
+          break;
+        }
+        case 'reset_drop':
+          if (once(`drop:${e.kartId}`, 0.2)) play('reset_drop', { delay: 0.12 }, me ? undefined : spatial(e.x, e.z));
+          break;
+        case 'reset_land':
+          play('reset_land', { prio: me, duckAmt: me ? 0.6 : 0 }, me ? undefined : spatial(e.x, e.z));
+          break;
+
+        // ---- round 3: skills
+        case 'skill_ready':
+          if (me) play('skill_ready', { prio: true });
+          break;
+        case 'skill_use': {
+          const { kind, variant } = skillKind(e);
+          const sp = kartSpatial(e.kartId);
+          play('skill', { kind, variant, prio: me, duckAmt: me ? 0.5 : 0 }, sp);
+          const hero = e.hero || heroOfKart(e.kartId);
+          if (hero) play('voice', { hero, delay: 0.06, vol: me ? 0.9 : 0.7 }, sp);
+          break;
+        }
+        case 'skill_hit':
+          play('bonk', { vol: 0.8 }, kartSpatial(e.kartId));
+          if (me) play('spin', { vol: 0.6, delay: 0.05 });
+          break;
+        case 'skill_end':
+          if (me) play('skill_end');
+          break;
+        case 'skill_land':
+          play('skill_land', {}, spatial(e.x, e.z));
+          break;
+        case 'skill_steal':
+          if (me || e.from === pid) play('kaching', { prio: true });
+          else play('kaching', { vol: 0.5 }, kartSpatial(e.kartId));
+          break;
+        case 'item_pop':
+          play('item_pop', {}, spatial(e.x, e.z));
+          break;
+        case 'trap_drop':
+          play('trap_drop', { skin: e.skin }, spatial(e.x, e.z));
+          break;
+
+        // ---- round 3: pedals, drift, ball
+        case 'hop':
+          if (me) play('hop');
+          break;
+        case 'drift_end':
+          break; // mini-turbo arrives as boost {cause:'drift'}
+        case 'brake_skid':
+          if (me) {
+            if (once('skid', 0.25)) play('skid', { vol: Math.min(1, 0.5 + (e.speed || 10) / 30) });
+          } else {
+            const sp = kartSpatial(e.kartId);
+            if (sp && sp.vol > 0.3 && once(`skid:${e.kartId}`, 0.4)) play('skid', { vol: 0.5 }, sp);
+          }
+          break;
+        case 'reverse':
+          break; // handled continuously in update() (whirr + beeps)
+        case 'ball_throw':
+          play('ball_throw', {}, kartSpatial(e.kartId));
+          break;
+        case 'ball_bounce':
+          if (once('ball_bounce', 0.08)) play('ball_bounce', {}, spatial(e.x, e.z));
+          break;
+        case 'ball_hit':
+          play('ball_hit', { prio: true, duckAmt: me ? 0.5 : 0 }, e.x != null ? spatial(e.x, e.z) : kartSpatial(e.kartId));
+          if (me) play('spin', { vol: 0.6, delay: 0.1 });
           break;
         default:
           break;
@@ -413,6 +651,34 @@ export function createAudio() {
     update,
     event,
     play: (name, opts) => play(name, opts),
+    ui(name = 'click', opts = {}) {
+      if (UI_SOUNDS.includes(name)) play(name, { ...opts, prio: true });
+    },
+    setTrack(x) {
+      const th = THEMES[x] || THEMES[x?.theme] || THEMES[x?.id];
+      if (!th) return;
+      theme = th;
+      raceTheme = th;
+      if (ctx) syncMusic();
+    },
+    setScene(name) {
+      if (!['menu', 'race', 'results', 'pause'].includes(name)) return;
+      manualScene = true;
+      if (name === 'race' && scene !== 'race' && scene !== 'pause') {
+        finished = false;
+        raceGo = !!last && last.phase === 'racing';
+        raceTheme = theme || themeFromStorage();
+      }
+      scene = name;
+      if (ctx) syncMusic();
+    },
+    playSong(name) {
+      devSong = name === undefined ? undefined : name;
+      if (ctx) syncMusic();
+    },
+    jingle(kind = 'win') {
+      if (music && ctx.state === 'running') music.jingle(kind, wantedSong());
+    },
     setMusic(on) {
       settings.musicOn = !!on;
       saveSettings(settings);
@@ -431,6 +697,12 @@ export function createAudio() {
     },
     getSettings: () => ({ ...settings }),
     isUnlocked: () => !!ctx && ctx.state === 'running',
+    get scene() {
+      return scene;
+    },
+    get song() {
+      return music?.song ?? null;
+    },
     get context() {
       return ctx;
     },
@@ -441,6 +713,7 @@ export function createAudio() {
       try {
         engine?.stop();
         for (const b of bots) b.stop();
+        for (const o of loops?.oscs || []) o.stop();
         ctx?.close();
       } catch {}
       ctx = null;

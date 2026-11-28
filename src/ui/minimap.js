@@ -53,10 +53,13 @@ export function createMinimap(canvas) {
     const g = c.getContext('2d');
     g.scale(dpr, dpr);
     const lake = track.scenery?.lake;
-    if (lake) {
+    // only a lake that sits inside the panel (a sliver cut by the border looks like a glitch)
+    const lx = lake && fit.ox + lake.cx * scale;
+    const lz = lake && fit.oz + lake.cz * scale;
+    if (lake && lx - lake.rx * scale > -4 && lx + lake.rx * scale < cssW + 4 && lz - lake.rz * scale > -4 && lz + lake.rz * scale < cssH + 4) {
       g.fillStyle = '#2f6fb8';
       g.beginPath();
-      g.ellipse(fit.ox + lake.cx * scale, fit.oz + lake.cz * scale, lake.rx * scale, lake.rz * scale, 0, 0, Math.PI * 2);
+      g.ellipse(lx, lz, lake.rx * scale, lake.rz * scale, 0, 0, Math.PI * 2);
       g.fill();
     }
     const path = new Path2D();

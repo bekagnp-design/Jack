@@ -39,14 +39,14 @@ export function createBoardBuilder() {
     add(cx, cy, cz, fx, fz, w, h, coin, { double = true } = {}) {
       const r = atlas.uv(coin);
       // front: viewer at +f looks along -f; their right is (-rx) ... choose u so text reads correctly
-      quad(cx + fx * 0.03, cy, cz + fz * 0.03, fx, fz, w, h, 1, 0, r.v0, r.v1);
-      if (double) quad(cx - fx * 0.03, cy, cz - fz * 0.03, -fx, -fz, w, h, 1, 0, r.v0, r.v1);
+      quad(cx + fx * 0.03, cy, cz + fz * 0.03, fx, fz, w, h, r.u1, r.u0, r.v0, r.v1);
+      if (double) quad(cx - fx * 0.03, cy, cz - fz * 0.03, -fx, -fz, w, h, r.u1, r.u0, r.v0, r.v1);
     },
     addTwoSided(cx, cy, cz, fx, fz, w, h, coinFront, coinBack) {
       const a = atlas.uv(coinFront);
       const b = atlas.uv(coinBack);
-      quad(cx + fx * 0.03, cy, cz + fz * 0.03, fx, fz, w, h, 1, 0, a.v0, a.v1);
-      quad(cx - fx * 0.03, cy, cz - fz * 0.03, -fx, -fz, w, h, 1, 0, b.v0, b.v1);
+      quad(cx + fx * 0.03, cy, cz + fz * 0.03, fx, fz, w, h, a.u1, a.u0, a.v0, a.v1);
+      quad(cx - fx * 0.03, cy, cz - fz * 0.03, -fx, -fz, w, h, b.u1, b.u0, b.v0, b.v1);
     },
     build() {
       const g = new THREE.BufferGeometry();

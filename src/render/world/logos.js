@@ -6,17 +6,6 @@ import { makeCanvas, canvasTexture } from './textures.js';
 
 export const BRAND = { id: 'BURNEARN', ticker: 'BURN & EARN', name: 'Burn & Earn', color: '#14161f', accent: '#ff5a1f', glyph: 'brand' };
 
-const TAGLINES = {
-  PEPU: 'HOP HOP HOORAY',
-  DOGO: 'GOOD BOY GAINS',
-  MOONCAT: 'NINE LIVES TO THE MOON',
-  BURNZ: 'FEEL THE BURN',
-  HODLR: 'DIAMOND PAWS ONLY',
-  GMOON: 'GM GM GM',
-  FROGZ: 'LONG LIVE THE KING',
-  LAMBRO: 'WEN LAMBO? NOW.',
-  BURNEARN: 'RACE  ·  BURN  ·  EARN',
-};
 
 function circle(ctx, x, y, r, fill) {
   ctx.beginPath();
@@ -242,85 +231,140 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function fitText(ctx, text, maxW, size, weight = 900) {
-  let s = size;
-  do {
-    ctx.font = `${weight} ${s}px system-ui, 'Segoe UI', Roboto, sans-serif`;
-    if (ctx.measureText(text).width <= maxW) break;
-    s -= 2;
-  } while (s > 8);
-  return s;
+// Round 3 readability (ROUND3.md 7.3): one short word per board (<= 6 characters), letters
+// >= 55% of the board height, an ink stroke >= 6% of the letter height and one approved
+// contrast pair per board (ROUND3.md 6.4). No taglines, no small print.
+const INK = '#1b1030';
+const PAPER = '#fffaf0';
+const BOARD_STYLE = {
+  PEPU: { bg: '#2fd35a', fg: INK },
+  DOGO: { bg: '#ffd23f', fg: INK },
+  MOONCAT: { bg: '#3a3cff', fg: '#ffffff' },
+  BURNZ: { bg: '#ff9f1c', fg: INK },
+  HODLR: { bg: '#61f3ff', fg: INK },
+  GMOON: { bg: INK, fg: PAPER },
+  FROGZ: { bg: '#ffd23f', fg: INK },
+  LAMBRO: { bg: '#c81e3a', fg: '#ffffff' },
+  BURNEARN: { bg: INK, fg: '#ffd23f', word: 'BURN!' },
+  START: { bg: INK, fg: PAPER, word: 'START', checker: true },
+  FINISH: { bg: INK, fg: PAPER, word: 'FINISH', checker: true },
+  GO: { bg: '#2fd35a', fg: INK, word: 'GO!' },
+};
+
+/** Board word for a coin: its ticker if it fits in 6 characters, else the ticker without "$". */
+export function boardWord(coin) {
+  const st = BOARD_STYLE[coin.id];
+  if (st?.word) return st.word;
+  const t = coin.ticker || coin.id;
+  return t.length <= 6 ? t : t.replace('$', '').slice(0, 6);
 }
 
-/** Paint one 4:1 banner into ctx at (0, y0) with size W x H. */
-export function paintBanner(ctx, coin, y0, W, H) {
-  const brand = coin.id === BRAND.id;
-  const bg = ctx.createLinearGradient(0, y0, 0, y0 + H);
-  if (brand) {
-    bg.addColorStop(0, '#1d2030');
-    bg.addColorStop(1, '#0b0d14');
-  } else {
-    bg.addColorStop(0, coin.color);
-    bg.addColorStop(1, coin.accent);
-  }
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, y0, W, H);
-  // diagonal speed stripes
+/**
+ * Big bold word: letters `cap` px tall (cap height), horizontally condensed to fit maxW,
+ * ink stroke under the fill (visible stroke = strokeFrac of the letter height).
+ */
+export function boldWord(ctx, text, cx, cy, maxW, cap, fg, { ink = INK, strokeFrac = 0.08, shadow = true } = {}) {
+  const size = Math.round(cap / 0.72);
   ctx.save();
-  ctx.beginPath();
-  ctx.rect(0, y0, W, H);
-  ctx.clip();
-  ctx.fillStyle = 'rgba(255,255,255,0.08)';
-  for (let x = -H; x < W; x += 46) {
-    ctx.beginPath();
-    ctx.moveTo(x, y0 + H);
-    ctx.lineTo(x + 18, y0 + H);
-    ctx.lineTo(x + 18 + H, y0);
-    ctx.lineTo(x + H, y0);
-    ctx.fill();
-  }
-  ctx.restore();
-  // white rounded panel for the text
-  const px = H * 1.02;
-  roundRect(ctx, px, y0 + H * 0.12, W - px - H * 0.12, H * 0.76, H * 0.12);
-  ctx.fillStyle = brand ? '#ff5a1f' : 'rgba(255,255,255,0.94)';
-  ctx.fill();
-  drawCoinLogo(ctx, coin, H * 0.52, y0 + H * 0.5, H * 0.42);
-  const text = brand ? 'BURN & EARN' : coin.ticker;
-  ctx.fillStyle = brand ? '#fff' : coin.accent === '#f5e663' ? '#3a2a6a' : coin.accent;
-  if (coin.id === 'GMOON') ctx.fillStyle = '#2a2a3a';
-  const tw = W - px - H * 0.4;
-  const size = fitText(ctx, text, tw, Math.round(H * 0.44));
+  ctx.font = `900 ${size}px 'Arial Black', 'Segoe UI Black', system-ui, 'Segoe UI', Roboto, sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'alphabetic';
-  const tx = px + (W - px - H * 0.12) / 2;
-  ctx.fillText(text, tx, y0 + H * 0.12 + H * 0.76 * 0.56 + size * 0.1);
-  const tag = TAGLINES[coin.id] || coin.name.toUpperCase();
-  fitText(ctx, tag, tw, Math.round(H * 0.15), 700);
-  ctx.fillStyle = brand ? '#14161f' : '#333';
-  ctx.fillText(tag, tx, y0 + H * 0.8);
+  const w = ctx.measureText(text).width + cap * strokeFrac * 2;
+  const sx = Math.min(1, maxW / Math.max(1, w));
+  ctx.translate(cx, cy + cap / 2);
+  ctx.scale(sx, 1);
+  ctx.lineJoin = 'round';
+  ctx.miterLimit = 2;
+  if (shadow) {
+    ctx.fillStyle = ink;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = cap * strokeFrac * 2;
+    ctx.strokeText(text, 0, cap * 0.07);
+    ctx.fillText(text, 0, cap * 0.07);
+  }
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = cap * strokeFrac * 2;
+  ctx.strokeText(text, 0, 0);
+  ctx.fillStyle = fg;
+  ctx.fillText(text, 0, 0);
+  ctx.restore();
+}
+
+function checkerStrip(ctx, x0, y0, w, h, n) {
+  const s = h / n;
+  for (let r = 0; r < n; r++)
+    for (let x = 0, k = 0; x < w; x += s, k++) {
+      ctx.fillStyle = (k + r) % 2 ? INK : PAPER;
+      ctx.fillRect(x0 + x, y0 + r * s, Math.min(s, w - x), s);
+    }
+}
+
+/** Paint one 4:1 board into ctx at (x0, y0) with size W x H. */
+export function paintBanner(ctx, coin, y0, W, H, x0 = 0) {
+  const st = BOARD_STYLE[coin.id] || { bg: INK, fg: PAPER };
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x0, y0, W, H);
+  ctx.clip();
+  ctx.fillStyle = st.bg;
+  ctx.fillRect(x0, y0, W, H);
+  const bw = Math.round(H * 0.06); // ink frame
+  let tx0 = x0 + bw * 2;
+  let tx1 = x0 + W - bw * 2;
+  if (st.checker) {
+    checkerStrip(ctx, x0, y0, H * 0.5, H, 4);
+    checkerStrip(ctx, x0 + W - H * 0.5, y0, H * 0.5, H, 4);
+    tx0 = x0 + H * 0.55;
+    tx1 = x0 + W - H * 0.55;
+  } else if (coin.glyph) {
+    // coin badge on the left with an ink ring
+    const r = H * 0.4;
+    const cx = x0 + bw + H * 0.5;
+    const cy = y0 + H / 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + H * 0.045, 0, Math.PI * 2);
+    ctx.fillStyle = INK;
+    ctx.fill();
+    drawCoinLogo(ctx, coin, cx, cy, r);
+    tx0 = x0 + bw + H * 0.98;
+  }
+  // subtle top sheen + bottom shade (flat cartoon, no gradients on the letters)
+  ctx.fillStyle = 'rgba(255,255,255,0.10)';
+  ctx.fillRect(x0, y0, W, H * 0.18);
+  ctx.fillStyle = 'rgba(27,16,48,0.12)';
+  ctx.fillRect(x0, y0 + H * 0.84, W, H * 0.16);
+  const word = boardWord(coin);
+  const cap = H * 0.6;
+  boldWord(ctx, word, (tx0 + tx1) / 2, y0 + H / 2, tx1 - tx0, cap, st.fg, { strokeFrac: 0.075 });
+  ctx.lineWidth = bw * 2;
+  ctx.strokeStyle = INK;
+  ctx.strokeRect(x0, y0, W, H);
+  ctx.restore();
 }
 
 let _atlas = null;
 /**
- * Shared banner atlas: rows = [...COINS, BRAND]. Returns {texture, rows, uv(id) -> {v0, v1}}.
- * v0 = bottom edge, v1 = top edge in texture space (flipY default).
+ * Shared board atlas, 1024 x 1024, 2 columns x 8 rows of 512 x 128 cells (>= 512 x 128 per
+ * 4 x 1 m board): [...COINS, BRAND, START, FINISH, GO]. Returns {texture, rows, uv(id) ->
+ * {u0, u1, v0, v1}} (v0 = bottom, v1 = top in flipY texture space).
  */
 export function bannerAtlas(aniso = 4) {
   if (_atlas) return _atlas;
-  const list = [...COINS, BRAND];
+  const list = [...COINS, BRAND, { id: 'START' }, { id: 'FINISH' }, { id: 'GO' }];
+  const S = 1024;
   const W = 512;
   const H = 128;
-  const ROWS = 16; // power-of-two height
-  const c = makeCanvas(W, H * ROWS);
+  const c = makeCanvas(S, S);
   const ctx = c.getContext('2d');
-  ctx.fillStyle = '#111';
-  ctx.fillRect(0, 0, W, H * ROWS);
+  ctx.fillStyle = INK;
+  ctx.fillRect(0, 0, S, S);
   const rows = {};
+  const pad = 1.5;
   list.forEach((coin, k) => {
-    paintBanner(ctx, coin, k * H, W, H);
-    // texture v runs bottom->top with flipY, so row k occupies [1-(k+1)/R, 1-k/R]
-    rows[coin.id] = { v0: 1 - (k + 1) / ROWS + 0.5 / (H * ROWS), v1: 1 - k / ROWS - 0.5 / (H * ROWS) };
+    const x = (k % 2) * W;
+    const y = Math.floor(k / 2) * H;
+    paintBanner(ctx, coin, y, W, H, x);
+    rows[coin.id] = { u0: (x + pad) / S, u1: (x + W - pad) / S, v0: 1 - (y + H - pad) / S, v1: 1 - (y + pad) / S };
   });
   const texture = canvasTexture(c, { repeat: false, aniso });
   _atlas = { texture, rows, uv: (id) => rows[id] || rows[COINS[0].id], canvas: c };

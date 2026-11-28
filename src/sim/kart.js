@@ -563,6 +563,8 @@ export function stepKart(kart, input, track, dt = DT) {
     if (boosting && u < P.boostTopSpeed) {
       thrust = P.boostForce;
       if (u > P.boostTopSpeed - 4) thrust *= (P.boostTopSpeed - u) / 4;
+      // the brake pedal wins over the rocket too (brake + boost would only spin the kart)
+      if (pedalBrake > 0) thrust *= 1 - pedalBrake;
     }
     // rear-axle brake (karts brake the rear only): explicit input + steer-brake aid.
     // Uses the rear friction circle, so braking into a corner unsettles the rear (slide).
@@ -919,6 +921,8 @@ export function collideKarts(state) {
     for (let j = i + 1; j < n; j++) {
       // karts hanging under the reset parachute touch nobody
       if (ks[i].resetTicks > 0 || ks[j].resetTicks > 0) continue;
+      // a bounce-skill jump flies over the other karts
+      if (ks[i].bounceAir || ks[j].bounceAir) continue;
       // online puppets (externally driven, see sim/puppet.js) only push the local kart
       if (ks[i].puppet || ks[j].puppet) {
         if (ks[i].puppet && ks[j].puppet) continue;
