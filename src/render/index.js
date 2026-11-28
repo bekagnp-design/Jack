@@ -57,6 +57,7 @@ const CAM = {
   topSpeed: 32, // m/s used to normalise the speed effects
   posRate: 9, // 1/s smoothing of the camera position
   yawRate: 5.5, // 1/s: camera yaw follows the kart heading with lag (shows slides)
+  lookBackRate: 10, // 1/s: speed of the look-back swing
 };
 
 export function createRenderer(canvas, track, opts = {}) {
@@ -308,6 +309,7 @@ export function createRenderer(canvas, track, opts = {}) {
   const camLook = new THREE.Vector3();
   let camYaw = 0;
   let camInit = false;
+  let lookBlend = 0; // 0 = chase view, 1 = looking back (snapshot kart.lookBack)
   let shake = 0;
   let orbit = 0;
   let lastTime = typeof performance !== 'undefined' ? performance.now() / 1000 : 0;
@@ -386,8 +388,16 @@ export function createRenderer(canvas, track, opts = {}) {
       if (d > lagMax) camYaw = h - lagMax;
       if (d < -lagMax) camYaw = h + lagMax;
     }
-    const cfx = Math.cos(camYaw);
-    const cfz = Math.sin(camYaw);
+    // look back (held button / Q / B): swing the chase camera around to the front of the
+    // kart, looking down the track behind it. Smoothed so the flip reads as a quick pan.
+    const wantBack = !me.finished && cameraMode === 'chase' && me.lookBack ? 1 : 0;
+    if (!camInit) lookBlend = wantBack;
+    lookBlend += (wantBack - lookBlend) * Math.min(1, dt * CAM.lookBackRate);
+    if (Math.abs(wantBack - lookBlend) < 0.002) lookBlend = wantBack;
+    const lb = lookBlend * lookBlend * (3 - 2 * lookBlend); // smoothstep
+    const yawOff = Math.PI * lb;
+    const cfx = Math.cos(camYaw + yawOff);
+    const cfz = Math.sin(camYaw + yawOff);
     const dist = cameraMode === 'orbit' || me.finished ? 8 : CAM.dist + (CAM.distFast - CAM.dist) * sp;
     const tx = x - cfx * dist;
     const tz = z - cfz * dist;
@@ -403,8 +413,11 @@ export function createRenderer(canvas, track, opts = {}) {
     camPos.y += (ty - camPos.y) * k;
     camPos.z += (tz - camPos.z) * k;
     camera.position.copy(camPos);
-    const hk = Math.cos(h);
-    const hz = Math.sin(h);
+    // looking back: the world-space smoothing would trail INTO the kart (camera in front of
+    // it), so blend to the exact kart-relative spot; the yaw swing itself stays smooth
+    if (lb > 0) camera.position.set(lerp(camPos.x, tx, lb), lerp(camPos.y, ty, lb), lerp(camPos.z, tz, lb));
+    const hk = Math.cos(h + yawOff);
+    const hz = Math.sin(h + yawOff);
     camLook.set(x + hk * CAM.look, y + CAM.lookUp, z + hz * CAM.look);
     if (shake > 0.001) {
       const s = shake * shake;
@@ -590,6 +603,10 @@ export function createRenderer(canvas, track, opts = {}) {
       playerFinishAt = -1;
       camInit = false;
       lastEventTick = -1;
+    },
+    /** 0..1 look-back swing of the chase camera (QA). */
+    get lookBack() {
+      return lookBlend;
     },
     /** 'chase' (default), 'orbit' (slow orbit around the player), 'free' (caller moves camera). */
     setCameraMode(mode) {

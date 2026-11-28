@@ -278,13 +278,27 @@ export function botInput(state, kart) {
   if (slip > 0.25) throttle = Math.max(throttle, AI_TUNE.slideThrottle);
 
   // ---- items --------------------------------------------------------------------
-  const useItem = !kart.finished && kart.item != null && kart.itemCooldown === 0 && kart.spinTicks === 0
+  const use = !kart.finished && kart.item != null && kart.itemCooldown === 0 && kart.spinTicks === 0
     ? wantsItem(state, kart, skill, absV)
-    : false;
+    : 0;
 
-  return { left: steer < -0.15, right: steer > 0.15, steer, throttle, brake, useItem };
+  // use === 2: rocket over the shoulder (lookBack for this tick only)
+  return { left: steer < -0.15, right: steer > 0.15, steer, throttle, brake, useItem: use > 0, lookBack: use === 2 };
 }
 
+/** Rocket backward? A kart close behind is a threat and nobody is ahead in range. */
+function rocketBackThreat(state, kart, rank) {
+  const ks = state.karts;
+  for (let r = rank + 1; r < state.positions.length; r++) {
+    const b = ks[state.positions[r]];
+    if (b.finished) continue;
+    const gap = kart.progress - b.progress;
+    return gap > 3 && gap < 25 && b.shieldTicks === 0;
+  }
+  return false;
+}
+
+/** 0 = keep the item, 1 = use it, 2 = use it looking back (rocket fired backward). */
 function wantsItem(state, kart, skill, absV) {
   const react = dice(state, kart, 1) < 0.04 + 0.12 * skill; // reaction: a few ticks of delay
   const idle = dice(state, kart, 2) < 1 / 900; // ~15 s average: use it anyway
@@ -292,10 +306,15 @@ function wantsItem(state, kart, skill, absV) {
   const rank = state.positions.indexOf(kart.id);
   switch (kart.item) {
     case 'rocket': {
-      if (rank <= 0) return idle && dice(state, kart, 3) < 0.3;
-      const t = ks[state.positions[rank - 1]];
-      const gap = t.progress - kart.progress;
-      return react && !t.finished && gap > 2 && gap < 60 && t.shieldTicks === 0;
+      if (rank > 0) {
+        const t = ks[state.positions[rank - 1]];
+        const gap = t.progress - kart.progress;
+        if (!t.finished && gap > 2 && gap < 60) return react && t.shieldTicks === 0 ? 1 : 0;
+      }
+      // nobody ahead in range: defend against a kart breathing down our neck
+      if (react && rocketBackThreat(state, kart, rank)) return 2;
+      if (rank <= 0) return idle && dice(state, kart, 3) < 0.3 ? 1 : 0;
+      return 0;
     }
     case 'oil':
     case 'bomb': {

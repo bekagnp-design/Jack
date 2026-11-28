@@ -5,6 +5,9 @@
 //           the track (steers at a point on the centerline ahead of itself) until the target
 //           is close, then homes in directly. Hit => spin + big speed loss. Leader's rocket
 //           (no target) flies down the track and hits the first kart in its way.
+//           LOOK BACK (input.lookBack while using it): the rocket is fired BACKWARD at the
+//           kart directly behind in the ranking and follows the track in reverse (dir -1).
+//           Oil and bomb are always dropped behind; turbo/shield ignore lookBack.
 //   oil     slick dropped behind; whoever drives over it spins. Stays 25 s, max 8 on track.
 //   turbo   "to the moon": 1.5 s boost (kart.js reads boostTicks).
 //   shield  blocks one hit, lasts 8 s.
@@ -12,10 +15,10 @@
 //
 // World item object (state.items[]):
 //   { id, type:'rocket'|'oil'|'bomb', x, z, vx, vz, heading, owner, targetId, ttl,
-//     armTicks, trackIndex, s }
+//     armTicks, trackIndex, s, dir }   dir: +1 flies with the race, -1 backward (rockets)
 
 import { BOX_RADIUS, ITEM_COOLDOWN_TICKS, ITEM_TYPES, KART_RADIUS } from './constants.js';
-import { atan2, angleDiff, clamp, cos, q, sin, wrapAngle } from './math.js';
+import { PI, atan2, angleDiff, clamp, cos, q, sin, wrapAngle } from './math.js';
 import { sampleAt, surfaceAt } from './track.js';
 
 // Tuning (these intentionally override constants.js where the race spec differs).
@@ -102,12 +105,23 @@ function targetAhead(state, kart) {
   return -1;
 }
 
+/** Kart directly behind in the ranking that is still racing, or -1. */
+export function targetBehind(state, kart) {
+  const rank = state.positions.indexOf(kart.id);
+  for (let r = rank + 1; r < state.positions.length; r++) {
+    const k = state.karts[state.positions[r]];
+    if (!k.finished) return k.id;
+  }
+  return -1;
+}
+
 /**
  * Use the kart's held item. Caller (race.step) checks kart.item && itemCooldown === 0.
  * @param {import('./race.js').RaceState} state
  * @param {import('./kart.js').Kart} kart
+ * @param {boolean} [backward=false]  input.lookBack: fire the rocket backward
  */
-export function useItem(state, kart) {
+export function useItem(state, kart, backward = false) {
   const type = kart.item;
   if (!type) return;
   kart.item = null;
@@ -121,6 +135,27 @@ export function useItem(state, kart) {
   } else if (type === 'shield') {
     kart.shieldTicks = SHIELD_DURATION;
     state.events.push({ type: 'shield_on', kartId: kart.id });
+  } else if (type === 'rocket' && backward) {
+    // fired over the shoulder: starts behind the kart, flies against the race direction
+    const targetId = targetBehind(state, kart);
+    const h = wrapAngle(kart.heading + PI);
+    state.items.push({
+      id: state.nextItemId++,
+      type: 'rocket',
+      x: q(kart.x - fx * 1.8),
+      z: q(kart.z - fz * 1.8),
+      vx: q(-fx * ROCKET_SPEED),
+      vz: q(-fz * ROCKET_SPEED),
+      heading: q(h),
+      owner: kart.id,
+      targetId,
+      ttl: ROCKET_TTL,
+      armTicks: 4,
+      trackIndex: kart.trackIndex,
+      s: q(kart.s),
+      dir: -1,
+    });
+    state.events.push({ type: 'rocket_fire', kartId: kart.id, targetId, backward: true });
   } else if (type === 'rocket') {
     const targetId = targetAhead(state, kart);
     const sp = Math.max(ROCKET_SPEED, kart.speed + 12);
@@ -138,6 +173,7 @@ export function useItem(state, kart) {
       armTicks: 4,
       trackIndex: kart.trackIndex,
       s: q(kart.s),
+      dir: 1,
     });
     state.events.push({ type: 'rocket_fire', kartId: kart.id, targetId });
   } else if (type === 'oil' || type === 'bomb') {
@@ -232,7 +268,7 @@ function stepRocket(state, it) {
     want = atan2(dzT, dxT); // terminal homing
   } else {
     // follow the track: aim at the centerline (or the target's lane) ahead of the rocket
-    const p = sampleAt(track, it.s + 14);
+    const p = sampleAt(track, it.s + (it.dir === -1 ? -14 : 14));
     const lat = target && !target.finished ? clamp(target.lateral, -p.w, p.w) * 0.5 : 0;
     want = atan2(p.z + p.nz * lat - it.z, p.x + p.nx * lat - it.x);
   }

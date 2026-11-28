@@ -7,7 +7,7 @@
 //     showMenu(), showGarage(), showHud(), hideAll(),
 //     updateHud(snapshot, playerId),        // call once per rendered frame
 //     showResults(result),                  // RaceResult from sim/race.js makeResult
-//     getInput() -> {left, right, useItem}  // polled once per sim tick; useItem = edge
+//     getInput() -> {left, right, useItem, lookBack}  // polled once per sim tick; useItem = edge, lookBack = held
 //     getLivery(), setLivery(l),
 //     // extras
 //     showSettings(), showLeaderboard(),
@@ -43,7 +43,8 @@ import {
   leaderboardStub,
   createWrongWay,
 } from './format.js';
-import { ITEM_ICONS, FLAME_LOGO, coinSticker, kartCard } from './icons.js';
+import { ITEM_ICONS, FLAME_LOGO, LOOKBACK_ICON, coinSticker, kartCard } from './icons.js';
+import { ITEM_COOLDOWN_TICKS } from '../sim/constants.js';
 import { initTelegram, haptic as rawHaptic, tgLanguageCode, tgUserName } from './telegram.js';
 import { createControls } from './controls.js';
 import { createMinimap } from './minimap.js';
@@ -532,6 +533,9 @@ export function createUI(root, handlers = {}) {
     item: $('item'),
     itemIcon: $('itemIcon'),
     itemName: $('itemName'),
+    itemRing: $('itemRing'),
+    lookBack: $('lookBack'),
+    lbTag: $('lbTag'),
     center: $('center'),
     banner: $('banner'),
     toast: $('toast'),
@@ -544,6 +548,15 @@ export function createUI(root, handlers = {}) {
     leftBtn: $('left'),
     rightBtn: $('right'),
     itemBtn: R.item,
+    backBtn: R.lookBack,
+    onLookBack: (on) => {
+      hud.classList.toggle('is-lookback', on);
+      if (on) {
+        lookedBack = true;
+        R.lookBack.classList.remove('is-hint');
+        haptic('light');
+      }
+    },
     isActive: () => screen === 'hud' && !paused,
     onItemPress: () => curItem && haptic('medium'),
   });
@@ -558,6 +571,8 @@ export function createUI(root, handlers = {}) {
 
   let hs = null; // per-race HUD state
   let curItem = null;
+  let lookedBack = false; // the player has used look back at least once (no more hints)
+  let rearHintShown = false; // "kart behind" hint: once per session
   let rouletteTimer = 0;
   function resetHudState() {
     hs = {
@@ -572,7 +587,12 @@ export function createUI(root, handlers = {}) {
       evTick: -1,
       frame: 0,
       lastCollideHaptic: 0,
+      cd: -1,
+      ready: null,
     };
+    hud.classList.remove('is-lookback');
+    R.lookBack.classList.remove('is-hint');
+    if (R.itemRing) R.itemRing.setAttribute('stroke-dasharray', '0 100');
     wrongWay.reset();
     setItem(null, false);
     R.center.className = 'be-center';
@@ -620,6 +640,9 @@ export function createUI(root, handlers = {}) {
     curItem = item;
     clearInterval(rouletteTimer);
     R.item.classList.toggle('has-item', !!item);
+    if (item) R.item.dataset.item = item;
+    else delete R.item.dataset.item;
+    R.item.classList.remove('is-rolling');
     if (!item) {
       R.itemIcon.innerHTML = '';
       renderItemName();
@@ -627,10 +650,13 @@ export function createUI(root, handlers = {}) {
     }
     if (animate) {
       let i = 0;
+      const t0 = performance.now();
       R.item.classList.add('is-rolling');
+      R.itemIcon.innerHTML = ITEM_ICONS[ITEM_ORDER[i++ % ITEM_ORDER.length]];
       rouletteTimer = setInterval(() => {
         R.itemIcon.innerHTML = ITEM_ICONS[ITEM_ORDER[i++ % ITEM_ORDER.length]];
-        if (i > 8) {
+        // time-based end: a slow frame (busy main thread) must not stretch the roll
+        if (i > 8 || performance.now() - t0 > 560) {
           clearInterval(rouletteTimer);
           R.item.classList.remove('is-rolling');
           R.itemIcon.innerHTML = ITEM_ICONS[curItem] || '';
@@ -746,8 +772,34 @@ export function createUI(root, handlers = {}) {
     const lapT = me.finished || hs.lapStartTick < 0 ? -1 : snap.tick - hs.lapStartTick;
     setText(R.lapTime, me.lap >= 1 && lapT >= 0 ? `${tr('lap')} ${formatTime(lapT)}` : '');
 
-    // item slot
+    // spell slot: roll on pickup, cooldown ring, pulse when ready
     if ((me.item || null) !== curItem) setItem(me.item || null, !!me.item);
+    const cdT = me.item ? Math.max(0, Math.min(ITEM_COOLDOWN_TICKS, me.itemCooldown | 0)) : 0;
+    if (cdT !== hs.cd) {
+      hs.cd = cdT;
+      const left = ((cdT / ITEM_COOLDOWN_TICKS) * 100).toFixed(1);
+      R.itemRing.setAttribute('stroke-dasharray', `${left} 100`);
+    }
+    const ready = !!me.item && cdT === 0 && !(me.spinTicks > 0) && snap.phase === 'racing' && !me.finished;
+    if (ready !== hs.ready) {
+      hs.ready = ready;
+      R.item.classList.toggle('is-ready', ready);
+    }
+
+    // rear-view hint: the first time a kart sits close behind, point at the look-back button
+    if (!rearHintShown && !lookedBack && snap.phase === 'racing' && !me.finished && me.lap >= 1) {
+      for (const k of snap.karts) {
+        if (k.id === me.id || k.finished) continue;
+        const gap = me.progress - k.progress;
+        if (gap > 1.5 && gap < 7) {
+          rearHintShown = true;
+          toast(tr('lookback_hint'));
+          restartAnim(R.lookBack, 'is-hint');
+          setTimeout(() => R.lookBack.classList.remove('is-hint'), 3200);
+          break;
+        }
+      }
+    }
 
     // countdown / GO
     const cd = countdownLabel(snap.phase, snap.countdownTicks);
@@ -905,7 +957,8 @@ export function createUI(root, handlers = {}) {
     setTrackId,
     updateHud,
     showResults,
-    getInput: () => (paused ? (controls.getInput(), { left: false, right: false, useItem: false }) : controls.getInput()),
+    getInput: () =>
+      paused ? (controls.getInput(), { left: false, right: false, useItem: false, lookBack: false }) : controls.getInput(),
     getLivery: () => ({ ...livery }),
     setLivery: (l) => updateLivery(l, { silent: true }),
     setTrack(tk) {
@@ -1076,6 +1129,7 @@ const TEMPLATE = /* html */ `
   <div class="be-hud-tc">
     <div class="be-timer" data-r="timer">0:00.00</div>
     <div class="be-laptime" data-r="lapTime"></div>
+    <div class="be-lbtag" data-r="lbTag"><span class="be-lbtag-eye">👁</span><b data-t="looking_back"></b></div>
   </div>
   <div class="be-hud-tr">
     <canvas class="be-mini" data-r="mini"></canvas>
@@ -1092,9 +1146,15 @@ const TEMPLATE = /* html */ `
     </svg>
     <div class="be-speed"><b data-r="speed">0</b><small data-t="kmh"></small></div>
   </div>
-  <button class="be-steer be-left" data-r="left" aria-label="left"><svg viewBox="0 0 40 40"><path d="M27 6L11 20l16 14z"/></svg></button>
-  <button class="be-steer be-right" data-r="right" aria-label="right"><svg viewBox="0 0 40 40"><path d="M13 6l16 14-16 14z"/></svg></button>
-  <button class="be-item" data-r="item" aria-label="item"><span class="be-item-icon" data-r="itemIcon"></span><span class="be-item-name" data-r="itemName"></span></button>
+  <button class="be-steer be-left" data-r="left" aria-label="left"><svg viewBox="0 0 40 40"><path d="M28 5L9 20l19 15z"/></svg></button>
+  <button class="be-steer be-right" data-r="right" aria-label="right"><svg viewBox="0 0 40 40"><path d="M12 5l19 15-19 15z"/></svg></button>
+  <button class="be-lookback" data-r="lookBack" aria-label="look back">${LOOKBACK_ICON}</button>
+  <button class="be-item" data-r="item" aria-label="spell">
+    <svg class="be-item-ring" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="46" pathLength="100" data-r="itemRing" stroke-dasharray="0 100"/></svg>
+    <span class="be-item-q" aria-hidden="true">?</span>
+    <span class="be-item-icon" data-r="itemIcon"></span>
+    <span class="be-item-name" data-r="itemName"></span>
+  </button>
   <div class="be-pause" data-r="pauseOv">
     <div class="be-pause-box">
       <h2 data-t="paused"></h2>

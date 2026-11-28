@@ -16,8 +16,11 @@ there are no downloaded assets, real coin logos or real people.
    - **Paint**: colour, coin sticker and race number.
 2. **Choose track**, then **RACE ▶**.
 3. After the 3-2-1-GO countdown the kart **accelerates by itself**. You only steer and use items.
-4. Drive through **? gift boxes** to get an item, then fire it with the round item button:
-   - **Rocket**: homes in on the kart ahead.
+4. Drive through **? gift boxes** to get a spell (item), then fire it with the big round
+   **spell button** (bottom right; it shows "?" while empty, rolls when you pick a box up
+   and pulses when ready):
+   - **Rocket**: homes in on the kart ahead. Hold **look back** (the mirror button above the
+     spell button) while firing and it flies **backward** at the kart behind you.
    - **Oil slick**: dropped behind you; karts that hit it spin out (REKT).
    - **Turbo**: "TO THE MOON" boost.
    - **Shield**: blocks one hit (HODL!).
@@ -32,7 +35,8 @@ there are no downloaded assets, real coin logos or real people.
 |---|---|---|
 | Steer left | ◀ button, bottom left | ← or A |
 | Steer right | ▶ button (next to ◀, or bottom right with the "split" layout in Settings) | → or D |
-| Use item | round item button, bottom right | Space, ↑, W, E or Enter |
+| Use spell (item) | big round spell button, bottom right | Space, ↑, W, E or Enter |
+| Look back (hold) | mirror button above the spell button | hold Q or B |
 | Pause | ❚❚ button, top right | Esc |
 
 Settings: music, sound effects, haptics, graphics quality (low / medium / high; the game

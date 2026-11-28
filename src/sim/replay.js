@@ -2,7 +2,8 @@
 // livery, input log). The server re-runs it headless (Node) and compares the result.
 //
 // Input log: one byte per RACING-or-COUNTDOWN tick, starting at tick 1:
-//   bit0 = left, bit1 = right, bit2 = useItem.
+//   bit0 = left, bit1 = right, bit2 = useItem, bit3 = lookBack (added later: logs written
+//   before it never set bit3, so they decode with lookBack = false and replay unchanged).
 // Encoded as a base64 string for transport (encodeLog/decodeLog).
 
 import { createRace, step } from './race.js';
@@ -14,11 +15,11 @@ import { buildTrack } from './track.js';
 export const TRACKS = Object.freeze(Object.fromEntries(TRACK_LIST.map((t) => [t.id, t])));
 
 export function encodeInput(input) {
-  return (input.left ? 1 : 0) | (input.right ? 2 : 0) | (input.useItem ? 4 : 0);
+  return (input.left ? 1 : 0) | (input.right ? 2 : 0) | (input.useItem ? 4 : 0) | (input.lookBack ? 8 : 0);
 }
 
 export function decodeInput(b) {
-  return { left: (b & 1) !== 0, right: (b & 2) !== 0, useItem: (b & 4) !== 0 };
+  return { left: (b & 1) !== 0, right: (b & 2) !== 0, useItem: (b & 4) !== 0, lookBack: (b & 8) !== 0 };
 }
 
 /** Recorder used by the client during a race. */
@@ -99,7 +100,7 @@ export function record(seed, inputLog, opts = {}) {
     laps: opts.laps,
   });
   let t = 0;
-  const idle = { left: false, right: false, useItem: false };
+  const idle = { left: false, right: false, useItem: false, lookBack: false };
   while (state.phase !== 'finished' && state.tick < MAX_RACE_TICKS) {
     const input = t < log.length ? decodeInput(log[t]) : idle;
     t++;

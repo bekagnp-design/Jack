@@ -116,6 +116,7 @@ export function createKart({ id, x, z, y, heading, isPlayer, name, botSkill, liv
     finishTick: -1,
     item: null,
     itemCooldown: 0,
+    lookBack: false, // input.lookBack of the last tick (rear camera; rockets fly backward)
     shieldTicks: 0,
     spinTicks: 0,
     boostTicks: 0,

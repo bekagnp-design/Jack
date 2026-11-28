@@ -173,14 +173,15 @@ Kart = {
   id, name, x, z, y, heading, vx, vz, speed, yawRate, steer (-1..1), slip (rad), rpm, throttle,
   onGround, surface, lap (0 on grid, 1..laps), s, lateral, trackIndex, progress,
   lastCheckpoint, lapTicks[], place (1-based), finished, finishTick (-1),
-  item: null|'rocket'|'oil'|'turbo'|'shield'|'bomb', itemCooldown, shieldTicks, spinTicks,
+  item: null|'rocket'|'oil'|'turbo'|'shield'|'bomb', itemCooldown, lookBack (last input.lookBack),
+  shieldTicks, spinTicks,
   boostTicks, slowTicks, isPlayer, botSkill (0..1), livery:{color, coin, number},
   input (last input), gridSlot
 }
 WorldItem = { id, type:'rocket'|'oil'|'bomb', x, z, vx, vz, heading, owner, targetId, ttl,
-              armTicks, trackIndex }
+              armTicks, trackIndex, s, dir (+1 with the race, -1 = rocket fired backward) }
 Event = { type, ... }   // types and payloads: constants.js EVENT_TYPES
-  countdown{n:3|2|1|0}, item_pickup{kartId,item,boxId}, rocket_fire{kartId,targetId},
+  countdown{n:3|2|1|0}, item_pickup{kartId,item,boxId}, rocket_fire{kartId,targetId,backward?},
   oil_drop{kartId,x,z}, bomb_drop{kartId,x,z}, turbo{kartId}, shield_on{kartId},
   hit{kartId,by,cause}, oil_spin{kartId,by}, bomb_explode{x,z,owner}, boost{kartId},
   shield_block{kartId,cause}, lap{kartId,lap} (lap 1 = first line crossing),
@@ -191,24 +192,33 @@ Event = { type, ... }   // types and payloads: constants.js EVENT_TYPES
 ```
 createRace({seed, track (Track or TrackDef), player:{livery, name}, botCount=7, laps?,
             playerGridSlot? (default last)}) -> RaceState
-step(state, input) -> state       // exactly one tick; input = {left, right, useItem}
+step(state, input) -> state       // exactly one tick; input = {left, right, useItem, lookBack}
 snapshot(state) -> Snapshot       // plain copy: {tick, phase, laps, countdownTicks, positions,
-                                  //   karts:[render fields], items, boxes:[{id,x,y,z,active}],
+                                  //   karts:[render fields incl. lookBack, itemCooldown], items,
+                                  //   boxes:[{id,x,y,z,active}],
                                   //   events, result}
 makeResult(state) -> RaceResult   // {seed, ticks, order, finishTicks[], playerRank,
                                   //  playerFinishTick, table:[{id,name,rank,finishTick,livery,
                                   //  isPlayer,bestLapTicks}], hash}
 stateHash(state) -> 8-hex string
 
-Input = {left:bool, right:bool, useItem:bool, steer?: -1..1 (analog, overrides left/right),
-         throttle?: 0..1 (default 1 = auto-accelerate)}
+Input = {left:bool, right:bool, useItem:bool, lookBack?:bool (missing = false),
+         steer?: -1..1 (analog, overrides left/right), throttle?: 0..1 (default 1 = auto-accelerate)}
+
+Look back: while input.lookBack is held the chase camera faces backward (render reads
+snapshot kart.lookBack) and a ROCKET used on that tick is fired backward
+(items.useItem(state, kart, backward)): it targets the kart directly behind in the ranking
+(targetBehind) and follows the track in reverse (dir -1), homing in when close. Oil and
+bomb are dropped behind as always; turbo and shield ignore it. Bots return lookBack:true
+for the tick they fire a rocket backward (a kart 3-25 m behind, nobody ahead in range).
 
 kart.js:  createKart(opts) -> Kart; stepKart(kart, input, track, dt=DT) (mutates, ends with
           quantizeKart); collideKarts(state); quantizeKart(kart)
 ai.js:    botInput(state, kart) -> Input   (pure w.r.t. state; randomness only via state.rng)
-items.js: pickupBoxes(state); useItem(state, kart); stepItems(state); rollItem(state, kart);
-          hitKart(state, kart, cause, by) -> bool
-replay.js: encodeInput/decodeInput (bit0 left, bit1 right, bit2 useItem), createRecorder()
+items.js: pickupBoxes(state); useItem(state, kart, backward=false); stepItems(state);
+          rollItem(state, kart); hitKart(state, kart, cause, by) -> bool; targetBehind(state, kart)
+replay.js: encodeInput/decodeInput (bit0 left, bit1 right, bit2 useItem, bit3 lookBack; logs
+          recorded before bit3 existed decode with lookBack = false and replay unchanged), createRecorder()
           -> {push(input), length, toArray(), toBase64()}, encodeLog/decodeLog (base64),
           record(seed, log, {trackId='lake', track?, player?, botCount?, playerGridSlot?})
           -> RaceResult (alias run), verify(seed, log, claimed, opts) -> {ok, result, reason?}
@@ -234,12 +244,19 @@ All art procedural (canvas textures, generated geometry). No downloaded assets.
 ```
 createUI(root, {onStart(livery, trackId), onRestart(), onMenu(), onToggleMusic(on), onToggleSfx(on)}) -> {
   showMenu(), showGarage(), showHud(), hideAll(), updateHud(snapshot, playerId),
-  showResults(result), getInput() -> {left, right, useItem}, getLivery(), setLivery(l)
+  showResults(result), getInput() -> {left, right, useItem, lookBack}, getLivery(), setLivery(l)
 }
 ```
-`getInput()` is polled once per sim tick; `useItem` is true for exactly one poll per press.
-Landscape layout: steer-left button bottom-left, steer-right bottom-right, item button above
-the right thumb. Multi-touch via pointer events. Keyboard fallback (arrows/A/D, Space).
+`getInput()` is polled once per sim tick; `useItem` is true for exactly one poll per press;
+`lookBack` is true while the look-back button (or Q / B) is held.
+Landscape layout (default "pair"): ◀ ▶ bottom-left; the big round SPELL button (>= 84 px,
+item icon + name, "?" when empty, roll on pickup, pulse when ready, cooldown ring)
+bottom-right; the look-back mirror button just above it (same right thumb). "split" layout:
+▶ bottom-right, spell above it, look-back left of the spell. All controls are cartoon ink
+buttons (ART.md). HUD shows a "LOOKING BACK" tag under the clock while held, and a one-time
+hint toast the first time a kart sits close behind. Multi-touch via pointer events (steer,
+spell and look-back each track their own pointers). Keyboard fallback (arrows/A/D, Space/E,
+hold Q or B to look back).
 
 ## Audio contract (src/audio)
 ```
@@ -265,8 +282,9 @@ directory argument). Sim modules must stay importable in Node (no DOM).
   - `state()` -> `{screen, track, running, paused, phase, tick, lap, laps, finished, quality, result}`
   - `start(trackId='lake')` starts a race directly (skips the menus)
   - `autopilot(on)` lets the bot brain drive the player inside the normal real-time loop
+    (a held look-back button / Q / B still applies, for camera screenshots)
   - `lockQuality(level)` pins render quality (stops the auto-drop on software GPUs)
-  - `tick(n, input?)` runs n sim ticks now (bot input, or a fixed `{left,right,useItem}`),
+  - `tick(n, input?)` runs n sim ticks now (bot input, or a fixed `{left,right,useItem,lookBack}`),
     with the same event fan-out to audio / fx / HUD as the real loop (`simTick` in main.js),
     then shows results when the race is over.
 - Every sim tick in the real loop and in `__game.tick` goes through `simTick(input)`, so

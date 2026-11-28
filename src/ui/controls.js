@@ -1,10 +1,14 @@
 // Touch + keyboard input. Multi-touch safe (pointer events, one record per pointerId).
 // Each steer pointer is assigned to the nearest steer button by x, so sliding a thumb from
-// ◀ to ▶ switches direction without lifting. The item button is an edge trigger.
+// ◀ to ▶ switches direction without lifting. The item (spell) button is an edge trigger.
+// The look-back button is held (its own pointer set, so it combines with steering and the
+// spell button under several fingers); keyboard: hold Q or B.
 
-export function createControls({ leftBtn, rightBtn, itemBtn, onItemPress, isActive }) {
+export function createControls({ leftBtn, rightBtn, itemBtn, backBtn, onItemPress, onLookBack, isActive }) {
   const pointers = new Map(); // pointerId -> 'left' | 'right'
-  const keys = { left: false, right: false };
+  const backPointers = new Set(); // pointerIds holding the look-back button
+  const keys = { left: false, right: false, back: false };
+  let wasBack = false;
   let itemQueued = false;
   const centers = { left: 0, right: 0 };
 
@@ -22,6 +26,12 @@ export function createControls({ leftBtn, rightBtn, itemBtn, onItemPress, isActi
     for (const s of pointers.values()) s === 'left' ? (l = true) : (r = true);
     leftBtn.classList.toggle('is-down', l || keys.left);
     rightBtn.classList.toggle('is-down', r || keys.right);
+    const back = backPointers.size > 0 || keys.back;
+    backBtn?.classList.toggle('is-down', back);
+    if (back !== wasBack) {
+      wasBack = back;
+      onLookBack?.(back);
+    }
   };
 
   const down = (e) => {
@@ -52,6 +62,23 @@ export function createControls({ leftBtn, rightBtn, itemBtn, onItemPress, isActi
     b.addEventListener('lostpointercapture', up);
   }
 
+  if (backBtn) {
+    backBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      backPointers.add(e.pointerId);
+      try {
+        backBtn.setPointerCapture(e.pointerId);
+      } catch {}
+      refresh();
+    });
+    const backUp = (e) => {
+      if (backPointers.delete(e.pointerId)) refresh();
+    };
+    backBtn.addEventListener('pointerup', backUp);
+    backBtn.addEventListener('pointercancel', backUp);
+    backBtn.addEventListener('lostpointercapture', backUp);
+  }
+
   const pressItem = () => {
     itemQueued = true;
     itemBtn.classList.add('is-down');
@@ -65,6 +92,7 @@ export function createControls({ leftBtn, rightBtn, itemBtn, onItemPress, isActi
 
   const KEYMAP = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right' };
   const ITEM_KEYS = new Set(['Space', 'ArrowUp', 'KeyW', 'Enter', 'KeyE']);
+  const BACK_KEYS = new Set(['KeyQ', 'KeyB']);
   const onKeyDown = (e) => {
     if (!isActive()) return;
     if (KEYMAP[e.code]) {
@@ -74,17 +102,25 @@ export function createControls({ leftBtn, rightBtn, itemBtn, onItemPress, isActi
     } else if (ITEM_KEYS.has(e.code)) {
       e.preventDefault();
       if (!e.repeat) pressItem();
+    } else if (BACK_KEYS.has(e.code)) {
+      e.preventDefault();
+      keys.back = true;
+      refresh();
     }
   };
   const onKeyUp = (e) => {
     if (KEYMAP[e.code]) {
       keys[KEYMAP[e.code]] = false;
       refresh();
+    } else if (BACK_KEYS.has(e.code)) {
+      keys.back = false;
+      refresh();
     }
   };
   const releaseAll = () => {
     pointers.clear();
-    keys.left = keys.right = false;
+    backPointers.clear();
+    keys.left = keys.right = keys.back = false;
     refresh();
   };
   const onVis = () => document.hidden && releaseAll();
@@ -100,7 +136,11 @@ export function createControls({ leftBtn, rightBtn, itemBtn, onItemPress, isActi
       for (const s of pointers.values()) s === 'left' ? (l = true) : (r = true);
       const useItem = itemQueued;
       itemQueued = false;
-      return { left: l, right: r, useItem };
+      return { left: l, right: r, useItem, lookBack: backPointers.size > 0 || keys.back };
+    },
+    /** True while the look-back button / Q / B is held. */
+    get lookBack() {
+      return backPointers.size > 0 || keys.back;
     },
     reset() {
       releaseAll();

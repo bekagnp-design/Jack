@@ -255,7 +255,14 @@ let autopilot = false; // QA only (?test=1): the bot brain drives the player in 
 
 function botPlayerInput(useItems) {
   const b = botInput(race, race.karts[PLAYER_ID]);
-  return { left: !!b.left, right: !!b.right, useItem: useItems && !!b.useItem };
+  return { left: !!b.left, right: !!b.right, useItem: useItems && !!b.useItem, lookBack: !!b.lookBack };
+}
+
+// QA autopilot: the bot drives, but a held look-back button / Q / B still applies
+function autopilotInput() {
+  const b = botPlayerInput(true);
+  if (ui.getInput().lookBack) b.lookBack = true;
+  return b;
 }
 
 // one sim tick with the full event fan-out (audio, fx, UI): used by the loop and test hooks
@@ -280,7 +287,7 @@ function frame(now) {
     acc += Math.min(0.25, frameMs / 1000);
     let steps = 0;
     while (acc >= DT && steps < MAX_STEPS_PER_FRAME && race.phase !== 'finished') {
-      simTick(autopilot ? botPlayerInput(true) : ui.getInput());
+      simTick(autopilot ? autopilotInput() : ui.getInput());
       acc -= DT;
       steps++;
     }
@@ -416,10 +423,10 @@ if (new URLSearchParams(location.search).get('test') === '1') {
       applyQuality(level);
     },
     /** Run n sim ticks right now with the bot driving (or a fixed `input`) and events
-     *  forwarded (fx, HUD, audio). */
+     *  forwarded (fx, HUD, audio). `input` = {left, right, useItem, lookBack}. */
     tick(n = 60, input = null) {
       if (!race || !running) return this.state();
-      for (let i = 0; i < n && race.phase !== 'finished'; i++) simTick(input ? { left: !!input.left, right: !!input.right, useItem: !!input.useItem } : botPlayerInput(true));
+      for (let i = 0; i < n && race.phase !== 'finished'; i++) simTick(input ? { left: !!input.left, right: !!input.right, useItem: !!input.useItem, lookBack: !!input.lookBack } : botPlayerInput(true));
       ui.updateHud(curSnap, PLAYER_ID);
       finishIfDone();
       return this.state();

@@ -56,6 +56,19 @@ export const ITEM_ICONS = {
   ),
 };
 
+/** Look-back button: a cartoon rear-view mirror with an eye in it (ink outlines). */
+export const LOOKBACK_ICON = svg(
+  '0 0 64 64',
+  `<rect x="27" y="44" width="10" height="13" rx="3" fill="#1b1030"/>
+   <rect x="5" y="11" width="54" height="35" rx="15" fill="#bfefff" stroke="#1b1030" stroke-width="4.5"/>
+   <path d="M11 22c4-5 10-7 16-7" stroke="#fff" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+   <path d="M13 29q19-16 38 0q-19 16-38 0z" fill="#fff" stroke="#1b1030" stroke-width="3.5" stroke-linejoin="round"/>
+   <circle cx="32" cy="29" r="7" fill="#2fb8e0" stroke="#1b1030" stroke-width="2.5"/>
+   <circle cx="32" cy="29" r="3" fill="#1b1030"/>
+   <circle cx="34.5" cy="26.5" r="1.6" fill="#fff"/>`,
+  'be-lb-icon'
+);
+
 export const FLAME_LOGO = svg(
   '0 0 100 120',
   `<defs>

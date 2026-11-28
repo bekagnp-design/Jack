@@ -37,6 +37,8 @@ export const RACE_END_GRACE_TICKS = 10 * 60;
  * @property {boolean} left
  * @property {boolean} right
  * @property {boolean} useItem   edge or level; the sim fires only if item && itemCooldown===0
+ * @property {boolean} [lookBack] looking back (camera flip); a rocket used meanwhile flies
+ *                                backward. Missing = false (old replay logs stay valid).
  * @property {number} [steer]    optional analog steer -1 (left) .. 1 (right); overrides left/right
  * @property {number} [throttle] optional 0..1 (bots may lift); default 1 (auto-accelerate)
  */
@@ -139,7 +141,10 @@ export function step(state, playerInput) {
       state.phase = 'racing';
       state.events.push({ type: 'countdown', n: 0 });
     } else {
-      // frozen on the grid (kart.js / audio may still show engine revs)
+      // frozen on the grid (kart.js / audio may still show engine revs); the player may
+      // already look back (camera only: nothing to use yet)
+      const pk = state.karts[state.playerId ?? 0];
+      if (pk) pk.lookBack = !!(playerInput && playerInput.lookBack);
       return state;
     }
   }
@@ -148,7 +153,8 @@ export function step(state, playerInput) {
   for (const kart of state.karts) {
     const input = kart.isPlayer && !kart.finished ? playerInput || NO_INPUT : botInput(state, kart);
     kart.input = input;
-    if (input.useItem && kart.item && kart.itemCooldown === 0 && kart.spinTicks === 0) useItem(state, kart);
+    kart.lookBack = !!input.lookBack;
+    if (input.useItem && kart.item && kart.itemCooldown === 0 && kart.spinTicks === 0) useItem(state, kart, kart.lookBack);
     const prevSurface = kart.surface;
     stepKart(kart, input, track, DT);
     if (kart.surface !== prevSurface) state.events.push({ type: 'surface', kartId: kart.id, surface: kart.surface });
@@ -202,7 +208,7 @@ export function step(state, playerInput) {
   return state;
 }
 
-const NO_INPUT = Object.freeze({ left: false, right: false, useItem: false });
+const NO_INPUT = Object.freeze({ left: false, right: false, useItem: false, lookBack: false });
 
 /**
  * Anti-shortcut race distance. The lap distance s is measured relative to the last
@@ -408,6 +414,8 @@ export function snapshot(state) {
       finished: k.finished,
       finishTick: k.finishTick,
       item: k.item,
+      lookBack: !!k.lookBack,
+      itemCooldown: k.itemCooldown,
       shieldTicks: k.shieldTicks,
       spinTicks: k.spinTicks,
       boostTicks: k.boostTicks,
