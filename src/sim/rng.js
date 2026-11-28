@@ -13,9 +13,14 @@
  * @property {(s:number) => void} setState
  */
 
-/** Hash a string or number into a 32-bit unsigned seed (FNV-1a for strings). */
+/**
+ * Hash a string or number into a 32-bit unsigned seed (FNV-1a for strings).
+ * Safe integers map to themselves mod 2^32 (so uint32 seeds are used as-is); other numbers
+ * (fractions, huge values, NaN/Infinity) are hashed via their canonical string form so e.g.
+ * 1.25 does not silently collide with 1, nor 2^40 + 0.5 with 0.
+ */
 export function hashSeed(v) {
-  if (typeof v === 'number') return v >>> 0;
+  if (typeof v === 'number' && Number.isSafeInteger(v) && Math.abs(v) <= 0xffffffff) return v >>> 0;
   let h = 0x811c9dc5;
   const s = String(v);
   for (let i = 0; i < s.length; i++) {

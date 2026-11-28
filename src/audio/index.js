@@ -52,7 +52,7 @@ export function createAudio() {
     return settings.sfxOn ? settings.sfx : 0;
   }
   function levelMusic() {
-    return settings.musicOn ? settings.music * 0.6 : 0;
+    return settings.musicOn ? settings.music * 0.85 : 0;
   }
   function applyLevels() {
     if (!ctx) return;
@@ -60,6 +60,7 @@ export function createAudio() {
     glide(master.gain, settings.master, t, 0.03);
     glide(sfxBus.gain, levelSfx(), t, 0.03);
     glide(engineBus.gain, settings.engine, t, 0.03);
+    musicDuck.gain.cancelScheduledValues(t); // drop a pending duck release
     glide(musicDuck.gain, levelMusic(), t, 0.05);
     if (music) {
       if (settings.musicOn && ctx.state === 'running') music.start();

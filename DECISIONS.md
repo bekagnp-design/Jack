@@ -5,6 +5,7 @@
 - Platform: phones first: Telegram Mini App + mobile browser. Landscape.
 - View: 3D, chase camera behind the kart.
 - Controls: on-screen left/right steering buttons; the kart accelerates by itself.
+- STYLE UPDATE (founder feedback: "too plastic, needs to be fun and varied"): cartoon/toon style with outlines and bright saturated colours (Mario Kart / Crash Team Racing feel), funny meme-animal drivers (original frog, dog, cat, monkey, penguin, hamster, bull, bear...) with big heads and expressions, each with its own coin; different kart bodies (rocket, bathtub, banana, coin barrel, shopping cart, sofa, classic...); several tracks (forest lake, moon base, night crypto city...); lively tracks (spectators, animals, balloons, flags, fireworks); funny comic effects (BOOM, TO THE MOON, REKT, coin rain). This replaces the earlier "real driver" and "realistic graphics" choices. Physics stays realistic-feeling.
 - Realism: realistic kart physics (inertia, grip, slides, weight transfer, speed loss off-track) + good-looking graphics that stay fast on cheap phones.
 - Style: real driver and real karts; crypto-meme flavour via liveries, stickers and trackside sponsor banners (original meme-coin-style logos).
 - Weapons/bonuses: rocket (homing at kart ahead), oil slick, turbo ("to the moon" rocket boost), shield, bomb on track.

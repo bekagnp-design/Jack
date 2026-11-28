@@ -15,7 +15,7 @@
 //   - items: rocket when a target is ahead within 60 m, oil/bomb when someone is close
 //     behind, shield when a rocket is incoming, turbo on straights.
 //   - skill: botSkill (0..1) scales cornering grip, braking, line precision and reactions.
-//   - rubber-banding: mild (max +-4 % target speed) based on distance to the player.
+//   - rubber-banding: mild (bots ahead of the player give up <= 9 %, bots behind gain <= 5 %) based on distance to the player.
 
 import { angleDiff, atan2, clamp, cos, sin } from './math.js';
 import { hashSeed } from './rng.js';
@@ -23,8 +23,8 @@ import { sampleAt, wrapS } from './track.js';
 
 /** Driving tuning (read-only at runtime; tests/tools may inspect it). */
 export const AI_TUNE = {
-  aLat: 11, // m/s^2 cornering a skill-0 bot trusts the tyres with
-  aLatSkill: 2, // + per unit of skill
+  aLat: 14.5, // m/s^2 cornering a skill-0 bot trusts the tyres with (feel pass: was 11)
+  aLatSkill: 3, // + per unit of skill (was 2: wider pace spread across the field)
   decel: 1.25, // scale on the modelled lift-off deceleration (drag + rolling + scrub)
   decelSkill: 0.3,
   lead: 0.25, // s of reaction: target = min profile over the next lead*speed metres
@@ -33,6 +33,9 @@ export const AI_TUNE = {
   velSteer: 0, // 1 = steer the velocity vector instead of the nose (worse with kart.js)
   throttleRate: 0.05, // max pedal change per tick
   slideThrottle: 0.3, // keep some drive while sliding (stabilises the rear)
+  rubber: 0.05, // max fraction of target speed a bot BEHIND the player gains (rubber band)
+  rubberAhead: 0.09, // max fraction of target speed a bot AHEAD of the player gives up
+  rubberRange: 200, // m of race distance for the full rubber-band effect
 };
 
 /** @type {WeakMap<object, {line: Float64Array, ck: Float64Array}>} */
@@ -252,7 +255,8 @@ export function botInput(state, kart) {
   const player = state.karts[state.playerId ?? 0];
   if (!kart.isPlayer && player && !player.finished && !kart.finished) {
     const d = kart.progress - player.progress;
-    vt *= 1 - clamp(d / 150, -1, 1) * 0.04;
+    const rb = clamp(d / AI_TUNE.rubberRange, -1, 1);
+    vt *= 1 - rb * (rb > 0 ? AI_TUNE.rubberAhead : AI_TUNE.rubber);
   }
   if (blocked > 0) vt = Math.min(vt, Math.max(4, absV - 2 * blocked));
   let throttle;

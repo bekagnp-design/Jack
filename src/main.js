@@ -1,28 +1,57 @@
 // App entry: wires sim + render + UI + audio with a fixed-tick accumulator loop.
-// Owned by the INTEGRATION builder. Keep the loop shape: sim at exactly 60 Hz, render at
-// display rate with interpolation (alpha), events from every sim tick forwarded to audio.
+// Owned by the INTEGRATION builder. Loop shape: sim at exactly 60 Hz, render at display
+// rate with interpolation (alpha), events from EVERY sim tick forwarded to audio, fx
+// (renderer.event) and UI (haptics/flashes).
+//
+// Flow: title -> (garage) -> race -> results -> retry / garage / menu.
+// Not sim code: Date.now / performance.now / Math.random are fine here.
 
 import { createRace, step, snapshot } from './sim/race.js';
 import { buildTrack } from './sim/track.js';
 import { lakeForest } from './sim/tracks/lake.js';
 import { createRecorder } from './sim/replay.js';
+import { botInput } from './sim/ai.js';
 import { DT } from './sim/constants.js';
 import { createRenderer } from './render/index.js';
+import { createKartPreview } from './render/preview.js';
 import { createUI } from './ui/index.js';
+import { tgUserName } from './ui/telegram.js';
 import { createAudio } from './audio/index.js';
 
-const MAX_STEPS_PER_FRAME = 5; // avoid spiral of death on slow phones / tab switches
+const MAX_STEPS_PER_FRAME = 5; // avoid a spiral of death on slow phones
+const PLAYER_ID = 0;
 
+// quality auto-detect: drop to low if the average frame time is above this over a window
+const AUTO_Q_WINDOW_MS = 2000;
+const AUTO_Q_LIMIT_MS = 22;
+const AUTO_Q_WARMUP_MS = 1000; // ignore shader-compile hiccups right after GO
+
+const K_BEST = (trackId) => `be.best.${trackId}`;
+const loadJSON = (k) => {
+  try {
+    return JSON.parse(localStorage.getItem(k) || 'null');
+  } catch {
+    return null;
+  }
+};
+const saveJSON = (k, v) => {
+  try {
+    localStorage.setItem(k, JSON.stringify(v));
+  } catch {}
+};
+
+// ------------------------------------------------------------------ Telegram
 const tg = window.Telegram?.WebApp;
 try {
-  tg?.ready();
-  tg?.expand();
+  tg?.ready?.();
+  tg?.expand?.();
 } catch {}
 
+// ------------------------------------------------------------------ modules
 const canvas = document.getElementById('game');
 const uiRoot = document.getElementById('ui');
 const track = buildTrack(lakeForest);
-const renderer = createRenderer(canvas, track, { quality: 'medium' });
+const renderer = createRenderer(canvas, track, { quality: 'medium', maxDpr: 1.75, playerId: PLAYER_ID });
 const audio = createAudio();
 
 let race = null;
@@ -30,72 +59,252 @@ let recorder = null;
 let prevSnap = null;
 let curSnap = null;
 let acc = 0;
-let last = 0;
-let running = false;
+let last = performance.now();
+let running = false; // sim ticking
+let paused = false;
 let resultShown = false;
-const playerId = 0;
+let lastReplay = null;
+
+// quality state
+let quality = 'medium';
+let userPickedQuality = false;
+let initDone = false;
+let qWinStart = 0;
+let qWinFrames = 0;
+let qWinTime = 0;
+let racingSince = -1;
 
 const ui = createUI(uiRoot, {
+  track,
   onStart: (livery) => startRace(livery),
   onRestart: () => startRace(ui.getLivery()),
-  onMenu: () => {
-    running = false;
-    ui.showMenu();
-  },
+  onMenu: () => goMenu(),
   onToggleMusic: (on) => audio.setMusic(on),
   onToggleSfx: (on) => audio.setSfx(on),
+  onQuality: (level) => {
+    if (initDone) userPickedQuality = true; // the very first call is the persisted setting
+    applyQuality(level);
+  },
+  onPause: (on) => setPaused(on),
+  preview: (host, livery) => {
+    try {
+      return createKartPreview(host, livery);
+    } catch (err) {
+      console.warn('[main] 3D preview unavailable', err);
+      return null;
+    }
+  },
 });
+ui.setTrack(track);
+
+// UI settings are the source of truth for the music/sfx toggles (audio persists its own copy)
+{
+  const s = ui.getSettings();
+  audio.setMusic(s.music !== false);
+  audio.setSfx(s.sfx !== false);
+}
+queueMicrotask(() => {
+  initDone = true;
+});
+
+function applyQuality(level) {
+  if (!['low', 'medium', 'high'].includes(level)) return;
+  quality = level;
+  renderer.setQuality(level);
+  resetQualityWindow();
+}
+
+function resetQualityWindow() {
+  qWinStart = 0;
+  qWinFrames = 0;
+  qWinTime = 0;
+}
+
+function sampleFrameTime(now, frameMs) {
+  if (userPickedQuality || quality === 'low' || !running || paused || document.hidden) return resetQualityWindow();
+  if (!race || race.phase !== 'racing') return;
+  if (racingSince < 0) racingSince = now;
+  if (now - racingSince < AUTO_Q_WARMUP_MS) return;
+  if (frameMs > 1000) return; // a tab switch / debugger stop is not a frame
+  if (!qWinStart) qWinStart = now;
+  qWinFrames++;
+  qWinTime += frameMs;
+  if (now - qWinStart >= AUTO_Q_WINDOW_MS) {
+    const avg = qWinTime / Math.max(1, qWinFrames);
+    if (avg > AUTO_Q_LIMIT_MS) {
+      console.info(`[main] avg frame ${avg.toFixed(1)} ms > ${AUTO_Q_LIMIT_MS} ms: quality -> low`);
+      applyQuality('low');
+      ui.setQuality?.('low');
+    }
+    resetQualityWindow();
+  }
+}
+
+// ------------------------------------------------------------------ flow
+function makeIdleScene() {
+  const idle = createRace({ seed: 1, track, player: { livery: ui.getLivery() } });
+  prevSnap = curSnap = snapshot(idle);
+}
+
+function goMenu() {
+  running = false;
+  paused = false;
+  race = null;
+  renderer.reset?.();
+  makeIdleScene();
+  renderer.setCameraMode?.('orbit');
+  ui.showMenu();
+}
 
 function startRace(livery) {
   audio.unlock();
-  // seed: a server-provided seed in the future; any integer works offline
-  const seed = (Date.now() & 0x7fffffff) >>> 0; // OK here: main.js is NOT sim code
-  race = createRace({ seed, track, player: { livery }, botCount: 7 });
+  const seed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0; // future: server seed
+  race = createRace({ seed, track, player: { livery, name: tgUserName() || undefined }, botCount: 7 });
   recorder = createRecorder();
   prevSnap = curSnap = snapshot(race);
   acc = 0;
   last = performance.now();
   running = true;
+  paused = false;
   resultShown = false;
+  racingSince = -1;
+  resetQualityWindow();
+  renderer.reset?.();
+  renderer.setCameraMode?.('chase');
   ui.showHud();
 }
 
+function setPaused(on) {
+  if (!race || !running) return;
+  paused = !!on;
+  acc = 0;
+  last = performance.now();
+}
+
+function finishIfDone() {
+  if (race.phase !== 'finished' || resultShown) return;
+  resultShown = true;
+  const result = race.result;
+  lastReplay = {
+    seed: race.seed,
+    track: track.id,
+    livery: race.karts[PLAYER_ID].livery,
+    log: recorder.toBase64(),
+    hash: result?.hash,
+  };
+  // best time per track (local)
+  if (result && result.playerFinishTick >= 0) {
+    const best = loadJSON(K_BEST(track.id)) || {};
+    const me = result.table.find((r) => r.isPlayer);
+    let changed = false;
+    if (!(best.finishTick > 0) || result.playerFinishTick < best.finishTick) {
+      best.finishTick = result.playerFinishTick;
+      best.at = Date.now();
+      changed = true;
+    }
+    if (me && me.bestLapTicks > 0 && (!(best.lapTicks > 0) || me.bestLapTicks < best.lapTicks)) {
+      best.lapTicks = me.bestLapTicks;
+      changed = true;
+    }
+    if (changed) saveJSON(K_BEST(track.id), best);
+  }
+  running = false;
+  ui.showResults(result);
+}
+
+// ------------------------------------------------------------------ loop
 function frame(now) {
   requestAnimationFrame(frame);
-  if (running && race) {
-    acc += Math.min(0.25, (now - last) / 1000);
-    last = now;
+  const frameMs = now - last;
+  last = now;
+  if (running && race && !paused) {
+    sampleFrameTime(now, frameMs);
+    acc += Math.min(0.25, frameMs / 1000);
     let steps = 0;
-    while (acc >= DT && steps < MAX_STEPS_PER_FRAME) {
+    while (acc >= DT && steps < MAX_STEPS_PER_FRAME && race.phase !== 'finished') {
       const input = ui.getInput();
       recorder.push(input);
       step(race, input);
       prevSnap = curSnap;
       curSnap = snapshot(race);
-      for (const e of curSnap.events) audio.event(e);
+      for (const e of curSnap.events) {
+        audio.event(e);
+        renderer.event(e);
+        ui.event(e, PLAYER_ID);
+      }
       acc -= DT;
       steps++;
     }
     if (steps === MAX_STEPS_PER_FRAME) acc = 0;
-    ui.updateHud(curSnap, playerId);
-    audio.update(curSnap, playerId);
-    if (race.phase === 'finished' && !resultShown) {
-      resultShown = true;
-      ui.showResults(race.result);
-    }
+    if (race.phase === 'finished') acc = 0;
+    ui.updateHud(curSnap, PLAYER_ID);
+    if (race.phase !== 'finished') audio.update(curSnap, PLAYER_ID);
+    finishIfDone();
   }
-  if (curSnap) renderer.setState(prevSnap, curSnap, Math.min(1, acc / DT), playerId);
+  // the garage has its own small 3D preview: skip the big scene there (one GPU view at a time)
+  if (curSnap && ui.screen !== 'garage') {
+    const alpha = running && !paused ? Math.min(1, acc / DT) : 1;
+    renderer.setState(prevSnap, curSnap, alpha, PLAYER_ID);
+  }
 }
 
+// ------------------------------------------------------------------ platform events
 window.addEventListener('resize', () => renderer.resize());
 window.addEventListener('orientationchange', () => setTimeout(() => renderer.resize(), 200));
 
-// idle scene behind the menu
-race = createRace({ seed: 1, track, player: { livery: ui.getLivery() } });
-prevSnap = curSnap = snapshot(race);
-race = null;
+function autoPause() {
+  if (running && race && race.phase !== 'finished' && !paused && ui.screen === 'hud') ui.pause(true);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) autoPause();
+  else last = performance.now();
+});
+window.addEventListener('pagehide', autoPause);
+try {
+  tg?.onEvent?.('deactivated', autoPause);
+} catch {}
+
+// ------------------------------------------------------------------ boot
+makeIdleScene();
+renderer.setCameraMode?.('orbit');
 ui.showMenu();
 requestAnimationFrame(frame);
 
 // debug handle
-window.__BE = { get race() { return race; }, track };
+window.__BE = {
+  get race() {
+    return race;
+  },
+  get snapshot() {
+    return curSnap;
+  },
+  get quality() {
+    return quality;
+  },
+  get lastReplay() {
+    return lastReplay;
+  },
+  bestTime: () => loadJSON(K_BEST(track.id)),
+  /** Debug/QA only: what the bot brain would steer for the player right now (-1 left .. 1 right). */
+  steerHint() {
+    if (!race) return 0;
+    const b = botInput(race, race.karts[PLAYER_ID]);
+    return b.right ? 1 : b.left ? -1 : 0;
+  },
+  /** Debug/QA only: let the bot brain drive the player and run the sim to the end now. */
+  autoFinish(maxTicks = 40000) {
+    if (!race || !running) return false;
+    for (let n = 0; n < maxTicks && race.phase !== 'finished'; n++) {
+      const b = botInput(race, race.karts[PLAYER_ID]);
+      const input = { left: !!b.left, right: !!b.right, useItem: !!b.useItem };
+      recorder.push(input);
+      step(race, input);
+    }
+    prevSnap = curSnap = snapshot(race);
+    return race.phase === 'finished';
+  },
+  track,
+  renderer,
+  audio,
+  ui,
+};

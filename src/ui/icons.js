@@ -146,10 +146,13 @@ export function kartCard(livery) {
      <rect x="250" y="80" width="40" height="8" rx="3" fill="#222428"/>
      <rect x="262" y="66" width="6" height="16" fill="#222428"/>
      <rect x="30" y="102" width="34" height="10" rx="3" fill="#222428"/>
-     <path d="M170 76l6-30h14l-4 30z" fill="#2a2d36"/>
-     <circle cx="182" cy="34" r="18" fill="${col}" stroke="#111" stroke-width="3"/>
-     <path d="M168 30h28v8h-28z" fill="#1a1d26" opacity=".85"/>
-     <path d="M150 92q20-18 40-16" stroke="#111" stroke-width="6" fill="none" stroke-linecap="round"/>
+     <path d="M160 96l6-36q16-10 30 0l4 36z" fill="#2a2d36"/>
+     <path d="M168 66l-24 14" stroke="#2a2d36" stroke-width="9" stroke-linecap="round"/>
+     <path d="M140 70l6 18" stroke="#111" stroke-width="5" stroke-linecap="round"/>
+     <rect x="174" y="52" width="16" height="8" rx="3" fill="#1a1d26"/>
+     <circle cx="182" cy="38" r="17" fill="${col}" stroke="#111" stroke-width="3"/>
+     <path d="M166 36q16-6 32 0v8q-16-4-32 0z" fill="#1a1d26"/>
+     <path d="M170 28q12-10 24 0" stroke="#fff" stroke-opacity=".5" stroke-width="3" fill="none" stroke-linecap="round"/>
      <circle cx="240" cy="118" r="22" fill="#15161b"/><circle cx="240" cy="118" r="9" fill="#9aa0b0"/>
      <circle cx="76" cy="118" r="24" fill="#15161b"/><circle cx="76" cy="118" r="10" fill="#9aa0b0"/>
      <g transform="translate(96 74) scale(.34)">${coinSticker(c.id, { withTicker: false }).replace(/^<svg[^>]*>|<\/svg>$/g, '')}</g>

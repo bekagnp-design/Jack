@@ -136,8 +136,17 @@ export function createRenderer(canvas, track, opts = {}) {
 
   function kartFor(k) {
     let mesh = kartMeshes.get(k.id);
+    const livKey = k.livery ? `${k.livery.color}|${k.livery.coin}|${k.livery.number}` : '';
+    if (mesh && mesh.userData._livKey !== livKey) {
+      // livery changed between races (garage): rebuild this kart
+      scene.remove(mesh);
+      mesh.userData.dispose?.();
+      kartMeshes.delete(k.id);
+      mesh = null;
+    }
     if (!mesh) {
       mesh = makeKart(k.livery || {});
+      mesh.userData._livKey = livKey;
       mesh.rotation.order = 'YZX';
       mesh.traverse((o) => {
         if (o.isMesh) o.castShadow = true;
@@ -422,10 +431,13 @@ export function createRenderer(canvas, track, opts = {}) {
       const roll = Math.max(-0.07, Math.min(0.07, -speed * yawRate * 0.004));
       mesh.rotation.x += (roll - mesh.rotation.x) * Math.min(1, dt * 8);
       const ud = mesh.userData;
-      if (ud.wheels) for (const w of ud.wheels) w.rotation.z -= (speed * dt) / 0.28;
-      const steer = lerp(pk.steer ?? 0, k.steer ?? 0, alpha);
-      if (ud.frontWheels) for (const w of ud.frontWheels) w.rotation.y = -steer * 0.38;
-      if (ud.driver) ud.driver.rotation.x = steer * 0.12;
+      if (ud.update) ud.update(k, dt);
+      else {
+        if (ud.wheels) for (const w of ud.wheels) w.rotation.z -= (speed * dt) / 0.28;
+        const steer = lerp(pk.steer ?? 0, k.steer ?? 0, alpha);
+        if (ud.frontWheels) for (const w of ud.frontWheels) w.rotation.y = -steer * 0.38;
+        if (ud.driver) ud.driver.rotation.x = steer * 0.12;
+      }
       // blob shadow (skip the player when the real shadow map is on)
       if (!(renderer.shadowMap.enabled && k.id === playerId) && bi < 16) {
         qt.setFromAxisAngle(up, -h);
@@ -497,6 +509,12 @@ export function createRenderer(canvas, track, opts = {}) {
     event(e) {
       externalEvents = true;
       onEvent(e);
+    },
+    /** New race: clear effects (skids, particles, item visuals) and snap the camera. */
+    reset() {
+      fx?.reset?.();
+      camInit = false;
+      lastEventTick = -1;
     },
     /** 'chase' (default), 'orbit' (slow orbit around the player), 'free' (caller moves camera). */
     setCameraMode(mode) {

@@ -91,7 +91,7 @@ export function createPlayerEngine(ctx, dest, noiseSrc, pulseWave) {
       glide(nam.gain, hiss * 0.5, t, 0.05);
       glide(chopAmt.gain, hiss * 0.5, t, 0.05);
       glide(lfo.frequency, 4 + k * 9, t, 0.2);
-      glide(out.gain, vol * (0.3 + 0.5 * throttle + 0.2 * k), t, 0.06);
+      glide(out.gain, vol * 0.55 * (0.3 + 0.5 * throttle + 0.2 * k), t, 0.06);
     },
     silence(t) {
       glide(out.gain, 0, t, 0.15);

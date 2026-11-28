@@ -312,7 +312,7 @@
 .be-pickers {
   flex: 1 1 56%;
   min-height: 0;
-  padding-right: 4px;
+  padding: 6px 6px 6px 8px;
 }
 .be-swatches {
   display: flex;

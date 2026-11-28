@@ -152,6 +152,8 @@ export function step(state, playerInput) {
     const prevSurface = kart.surface;
     stepKart(kart, input, track, DT);
     if (kart.surface !== prevSurface) state.events.push({ type: 'surface', kartId: kart.id, surface: kart.surface });
+    // barrier hits (kart.js cannot reach state.events): b = -1 means "wall"
+    if (kart.wallImpact > 0.5) state.events.push({ type: 'collide', a: kart.id, b: -1, impulse: kart.wallImpact });
   }
   collideKarts(state);
 
@@ -386,6 +388,13 @@ export function snapshot(state) {
       vz: k.vz,
       speed: k.speed,
       yawRate: k.yawRate,
+      vy: k.vy ?? 0,
+      pitch: k.pitch ?? 0,
+      roll: k.roll ?? 0,
+      latG: k.latG ?? 0,
+      longG: k.longG ?? 0,
+      brake: k.brake ?? 0,
+      wallImpact: k.wallImpact ?? 0,
       steer: k.steer,
       slip: k.slip,
       rpm: k.rpm,

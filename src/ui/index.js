@@ -723,6 +723,20 @@ export function createUI(root, handlers = {}) {
     get screen() {
       return screen;
     },
+    /** Show/hide the pause overlay from outside (e.g. tab hidden). Calls handlers.onPause. */
+    pause(on = true) {
+      if (!!on !== paused) setPaused(!!on);
+    },
+    get paused() {
+      return paused;
+    },
+    /** Reflect a quality level chosen by the app (auto-detect) without calling onQuality. */
+    setQuality(level) {
+      if (!['low', 'medium', 'high'].includes(level)) return;
+      settings.quality = level;
+      save(K_SETTINGS, settings);
+      renderSettings();
+    },
     dispose() {
       controls.dispose();
       closePreview();
