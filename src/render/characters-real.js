@@ -30,25 +30,25 @@ export const VISOR_FOR = { focused: 'down', smug: 'down', angry: 'down', happy: 
 // ---------------------------------------------------------------------------------------
 // helmet design table. shell = signature colour, trim = chin guard / secondary, acc = accessory key
 export const HELMET_SPECS = [
-  { id: 'doge', ticker: 'DOGE', shell: '#f0a83e', trim: '#fff1d6', suit: '#ff6b3d', acc: 'shibaCrest', accessory: 'two shiba-ear crest fins + cream centre stripe + tail-swoosh decal' },
-  { id: 'shib', ticker: 'SHIB', shell: '#e8692a', trim: '#fff4e6', suit: '#e23b3b', acc: 'headband', accessory: 'red headband with two fluttering cloth tails + ear fins' },
+  { id: 'doge', ticker: 'DOGE', shell: '#f0a83e', trim: '#fff1d6', suit: '#ff6b3d', acc: 'shibaCrest', accessory: 'two big shiba ears (cream inner) + cream eyebrow dots + tapered centre stripe + tail swoosh on the back' },
+  { id: 'shib', ticker: 'SHIB', shell: '#e8692a', trim: '#fff4e6', suit: '#e23b3b', acc: 'headband', accessory: 'red shinobi headband with metal plate + long fluttering cloth tails + short round ears' },
   { id: 'pepe', ticker: 'PEPE', shell: '#5cc84a', trim: '#f6e27a', suit: '#ff6f91', acc: 'browRidges', accessory: 'raised brow ridges over the visor + pink lip decal on the chin guard' },
-  { id: 'bonk', ticker: 'BONK', shell: '#f0a338', trim: '#fff0d0', suit: '#c4823f', acc: 'batStripe', accessory: 'diagonal bat stripe + bandage cross sticker' },
-  { id: 'wif', ticker: 'WIF', shell: '#e2a865', trim: '#fff3df', suit: '#ff8fc0', acc: 'knitBand', accessory: 'pink knit band across the crown with a pom-pom' },
-  { id: 'floki', ticker: 'FLOKI', shell: '#9aa3b5', trim: '#fff0d8', suit: '#d98a3a', acc: 'horns', accessory: 'short curved horns on both sides + nose-guard line' },
+  { id: 'bonk', ticker: 'BONK', shell: '#f0a338', trim: '#fff0d0', suit: '#6b3418', acc: 'batStripe', accessory: 'dark bat stripes + floppy ears (bandaged) + wooden bat strapped on the crown' },
+  { id: 'wif', ticker: 'WIF', shell: '#e2a865', trim: '#fff3df', suit: '#ff8fc0', acc: 'knitBand', accessory: 'pink knit beanie with ribbed cuff and fluffy pom-pom + floppy ears under the hat' },
+  { id: 'floki', ticker: 'FLOKI', shell: '#8d96a8', trim: '#fff0d8', suit: '#8a4f2a', acc: 'horns', accessory: 'curved ivory horns with steel collars + riveted brow band + nose guard, fur collar and braided beard' },
   { id: 'brett', ticker: 'BRETT', shell: '#4a8cf5', trim: '#a9cdff', suit: '#ff9f1c', acc: 'hoodFlap', accessory: 'hood-shaped rear fairing flap' },
   { id: 'popcat', ticker: 'POPCAT', shell: '#f3c67a', trim: '#fff6e8', suit: '#ff4d6d', acc: 'oDecal', accessory: 'round O decal on the chin guard + bell charm on the collar' },
   { id: 'mog', ticker: 'MOG', shell: '#b9b3ad', trim: '#f2eee8', suit: '#61f3ff', acc: 'pixelVisor', frame: '#61f3ff', accessory: 'pixel-grid visor + cyan edge light strips' },
   { id: 'mew', ticker: 'MEW', shell: '#fbfaf7', trim: '#ffc2d4', suit: '#7cc7ff', acc: 'tinyEars', accessory: 'tiny pink-tipped ear crest + blue bow decal' },
   { id: 'turbo', ticker: 'TURBO', shell: '#7fae3a', trim: '#e9d68a', suit: '#ff3b3b', acc: 'goggles', accessory: 'goggles strap over the visor frame + red sweatband stripe' },
   { id: 'fwog', ticker: 'FWOG', shell: '#9ad977', trim: '#eaf8cf', suit: '#ffb3c7', acc: 'eyeBumps', accessory: 'two asymmetrical eye bumps above the visor' },
-  { id: 'neiro', ticker: 'NEIRO', shell: '#f4c27a', trim: '#fffaf0', suit: '#ff8fab', acc: 'fluff', accessory: 'soft round ear nubs + fluffy tuft ridge' },
+  { id: 'neiro', ticker: 'NEIRO', shell: '#fbe2b0', trim: '#fffaf0', suit: '#ff8fab', acc: 'fluff', accessory: 'big round pup ears with pink inner + soft fluff-cloud ridge + pink cheeks' },
   { id: 'pnut', ticker: 'PNUT', shell: '#c8743a', trim: '#f6dcc0', suit: '#e8c07a', acc: 'tailFin', accessory: 'curved squirrel-tail fin on the helmet rear + peanut decal' },
   { id: 'moodeng', ticker: 'MOODENG', shell: '#8f7f9a', trim: '#f2b8c6', suit: '#ffd21f', acc: 'cheeks', accessory: 'pink cheek decals + yellow ring stripe round the base' },
   { id: 'pengu', ticker: 'PENGU', shell: '#26324a', trim: '#ffffff', suit: '#ff9f1c', acc: 'beak', accessory: 'orange beak-shaped chin spoiler + striped scarf collar' },
   { id: 'goat', ticker: 'GOAT', shell: '#f1eee6', trim: '#c9b79a', suit: '#ffc83d', acc: 'goatHorns', accessory: 'small curled golden horns + gold crown stripe, red collar' },
   { id: 'not', ticker: 'NOT', shell: '#ffc83d', trim: '#fff1a8', suit: '#3a8bff', acc: 'coinRing', accessory: 'blue edge-ring stripe + embossed coin disc decal on both sides' },
-  { id: 'dogs', ticker: 'DOGS', shell: '#ffffff', trim: '#1b1b1f', suit: '#38b6ff', acc: 'inkPatch', accessory: 'black ink patch decal over one eye and ear + thick outline stroke' },
+  { id: 'dogs', ticker: 'DOGS', shell: '#ffffff', trim: '#1b1b1f', suit: '#38b6ff', acc: 'inkPatch', accessory: 'black ink eye-patch + splat blots + one black / one outlined floppy ear + tapered ink stripe' },
   { id: 'fart', ticker: 'FART', shell: '#9be15d', trim: '#d8f7a8', suit: '#6a3dff', acc: 'swirl', accessory: 'purple swirl decals + a small puff-shaped crest' },
 ];
 export const HELMET_SPEC_BY_ID = Object.fromEntries(HELMET_SPECS.map((s) => [s.id, s]));
@@ -177,58 +177,229 @@ function aHorn(base, dir, bend, r, len, c, seg = 5, steps = 4) {
   return { g: mergeGeometries(parts.map((p) => p), false), c };
 }
 
+// ---- dog-family kit (doge / shib / bonk / wif / floki / neiro / dogs only)
+/** ribbon with a width profile hw(t) (t 0..1 along the points): tapered stripes, spirals */
+function aRibbonT(pts, hwFn, c, lift = 1.012, K = 3) {
+  const pos = [];
+  const idx = [];
+  const n = pts.length;
+  const row = K + 1;
+  for (let i = 0; i < n; i++) {
+    const a = pts[Math.max(0, i - 1)];
+    const b = pts[Math.min(n - 1, i + 1)];
+    const t = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]).normalize();
+    const lat = new THREE.Vector3().crossVectors(ellipsoidNormal(pts[i]), t).normalize().multiplyScalar(hwFn(i / (n - 1)));
+    // K cross segments so a wide ribbon follows the curved shell instead of cutting through it
+    for (let j = 0; j <= K; j++) {
+      const s = -1 + (2 * j) / K;
+      const q = onShell([pts[i][0] + lat.x * s, pts[i][1] + lat.y * s, pts[i][2] + lat.z * s], lift);
+      pos.push(q[0], q[1], q[2]);
+    }
+  }
+  for (let i = 0; i < n - 1; i++) {
+    for (let j = 0; j < K; j++) {
+      const a = i * row + j;
+      idx.push(a, a + row, a + 1, a + row, a + row + 1, a + 1);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return { g: doubleSide(g), c };
+}
+/** shell-conformal blob (patch, cheek, ink splat) around (phi, th): radii in radians, optional wobble for a hand-drawn edge */
+function aBlob(phi, th, rPhi, rTh, c, lift = 1.014, seg = 10, wob = 0, ph = 0) {
+  const pos = [];
+  const idx = [];
+  const c0 = onShell(E(phi, th), lift);
+  pos.push(c0[0], c0[1], c0[2]);
+  for (const k of [0.55, 1]) {
+    for (let i = 0; i < seg; i++) {
+      const a = (i / seg) * Math.PI * 2;
+      const w = 1 + wob * (Math.sin(3 * a + ph) * 0.7 + Math.sin(5 * a + ph * 2) * 0.3);
+      const q = onShell(E(phi + Math.cos(a) * rPhi * k * w, th + Math.sin(a) * rTh * k * w), lift);
+      pos.push(q[0], q[1], q[2]);
+    }
+  }
+  for (let i = 0; i < seg; i++) {
+    const n = (i + 1) % seg;
+    idx.push(0, 1 + i, 1 + n);
+    idx.push(1 + i, 1 + seg + i, 1 + n, 1 + n, 1 + seg + i, 1 + seg + n);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  // outward facing check
+  const nrm = g.attributes.normal;
+  const ref = ellipsoidNormal(c0);
+  if (nrm.getX(0) * ref.x + nrm.getY(0) * ref.y + nrm.getZ(0) * ref.z < 0) {
+    for (let i = 0; i < idx.length; i += 3) {
+      const t = idx[i + 1];
+      idx[i + 1] = idx[i + 2];
+      idx[i + 2] = t;
+    }
+    g.setIndex(idx);
+    g.computeVertexNormals();
+  }
+  return { g, c };
+}
+/** ear: squashed pyramid, base at p, width across z, thin in x (so it reads as a triangle from the front) */
+function aEar(p, dir, w, len, thick, c, seg = 4) {
+  const g = new THREE.ConeGeometry(w, len, seg, 1);
+  g.scale(thick, 1, 1);
+  const d = new THREE.Vector3(...dir).normalize();
+  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UPV, d));
+  g.translate(p[0] + d.x * len * 0.5, p[1] + d.y * len * 0.5, p[2] + d.z * len * 0.5);
+  return { g, c };
+}
+/** rotated ellipsoid (floppy ears, tufts) */
+function aBallR(p, r, c, sc, rot, ws = 8, hs = 6) {
+  return { g: xf(sphere(r, ws, hs), p, rot, sc), c };
+}
+/** torus ring around `axis` (horn collars, fur collars) */
+function aRing(p, axis, R, r, c, rs = 5, ts = 12) {
+  const g = new THREE.TorusGeometry(R, r, rs, ts);
+  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(...axis).normalize()));
+  g.translate(p[0], p[1], p[2]);
+  return { g, c };
+}
+/** spiral swoosh ribbon on the back of the shell (centre cy, cz) */
+function aSwoosh(cy, cz, r0, r1, a0, turns, hw, c, lift = 1.02, n = 18) {
+  const pts = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const a = a0 + t * turns * Math.PI * 2;
+    const rr = r0 + (r1 - r0) * t;
+    pts.push(onShell([-HR.x, cy + Math.sin(a) * rr, cz + Math.cos(a) * rr]));
+  }
+  return aRibbonT(pts, (t) => hw * (0.45 + 0.55 * Math.sin(Math.min(1, t * 1.2) * Math.PI * 0.5)), c, lift);
+}
+
 const ACCESSORIES = {
-  shibaCrest(s) {
+  shibaCrest(s, lite) {
     const o = [];
     for (const z of [-1, 1]) {
-      o.push(aCone(onShell(E(z * 1.05, 0.95), 1.0), [0.1, 1, z * 0.45], 0.036, 0.085, s.shell, 5, 0.55));
-      o.push(aCone(onShell(E(z * 1.05, 0.95), 1.0), [0.12, 1, z * 0.45], 0.022, 0.07, s.suit, 5, 0.4));
+      // big shiba ears: wide triangles (seen from the front), cream inner, flared outward
+      const base = onShell(E(z * 1.0, 0.86), 0.97);
+      o.push(aEar(base, [0.08, 1, z * 0.55], 0.056, 0.115, 0.5, s.shell, 4));
+      const ib = [base[0] + 0.011, base[1] + 0.004, base[2] - z * 0.002];
+      o.push(aEar(ib, [0.08, 1, z * 0.55], 0.034, 0.088, 0.95, s.trim, 4));
     }
-    o.push(aCrown(0.55, Math.PI - 0.3, 0.017, s.trim, 22));
-    o.push(aDisc(Math.PI / 2 + 0.02, 0.5, 0.032, s.suit, 1.012, 1.3), aDisc(-Math.PI / 2 - 0.02, 0.5, 0.032, s.suit, 1.012, 1.3));
-    return o;
-  },
-  headband(s) {
-    const o = [aBand(0.76, 0.1, s.suit)];
-    for (const z of [-1, 1]) {
-      o.push(aCone(onShell(E(z * 2.4, 0.76), 1.0), [-1, 0.1, z * 0.3], 0.034, 0.075, s.shell, 5, 0.5));
-      o.push(aCone(onShell(E(z * 1.1, 1.0), 1.0), [0.1, 1, z * 0.4], 0.028, 0.065, s.shell, 5, 0.5));
-    }
-    return o;
-  },
-  browRidges(s) {
-    const o = [];
-    for (const z of [-1, 1]) {
-      o.push(aBall(onShell(E(z * 0.42, 0.62), 1.0), 0.034, '#3fa23a', [1.5, 0.5, 0.9], 8, 5));
-      o.push(aBall(onShell(E(z * 0.42, 0.7), 1.0), 0.026, s.shell, [1.2, 0.6, 0.8], 7, 5));
-    }
-    o.push(aBall(onShell(E(0, -0.42), 1.01), 0.04, s.suit, [0.6, 0.45, 1.4], 8, 5));
-    return o;
-  },
-  batStripe(s) {
+    // cream centre stripe, tapering to a point before it reaches the visor
     const pts = [];
-    for (let i = 0; i <= 16; i++) {
-      const t = i / 16;
-      pts.push(onShell([HR.x * (0.5 - t * 1.2), HR.y * (0.2 + t * 0.8), HR.z * (-0.85 + t * 1.7)]));
+    for (let i = 0; i <= (lite ? 10 : 20); i++) {
+      const a = 0.66 + (Math.PI - 0.55 - 0.66) * (i / (lite ? 10 : 20));
+      pts.push(onShell([HR.x * Math.cos(a), HR.y * Math.sin(a), 0]));
     }
-    const o = [aRibbon(pts, 0.022, s.suit, 1.013)];
-    o.push(aDisc(Math.PI / 2 - 0.35, 0.18, 0.026, '#f1e6c9', 1.013, 1.5));
-    o.push(aDisc(Math.PI / 2 - 0.35, 0.18, 0.015, '#d6c8a6', 1.016, 1.5));
+    o.push(aRibbonT(pts, (t) => 0.004 + 0.015 * Math.min(1, t * 4), s.trim, 1.012));
+    // Doge's signature raised eyebrow dots (survive with the visor down)
+    for (const z of [-1, 1]) o.push(aDisc(z * 0.5, 0.78, 0.019, s.trim, 1.014, 1.0, lite ? 7 : 10));
+    // curled shiba tail swoosh on the back of the helmet
+    o.push(aSwoosh(0.102, 0, 0.012, 0.034, -2.0, 1.2, 0.013, '#ef5a24', 1.022, lite ? 12 : 22));
     return o;
   },
-  knitBand(s) {
-    const o = [aBand(0.9, 0.16, s.suit, -Math.PI, Math.PI, 36, 1.016)];
-    o.push(aBall([0.0, HR.y * 1.1, 0], 0.036, s.trim, [1, 1, 1], 8, 6));
-    for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2;
-      o.push(aBox(onShell(E(a, 0.9), 1.02), [0.008, 0.05, 0.008], [0, -a, 0], '#e870a5'));
+  headband(s, lite) {
+    const o = [aBand(0.78, 0.15, '#d21f2c', -Math.PI, Math.PI, lite ? 24 : 36, 1.016)];
+    // shinobi plate on the forehead
+    const pp = onShell(E(0, 0.78), 1.03);
+    o.push({ g: xf(roundBox(0.012, 0.04, 0.062, 0.004, 1), pp, [0, 0, 0.78]), c: '#cfd3da' });
+    const pq = onShell(E(0, 0.78), 1.045);
+    o.push({ g: xf(roundBox(0.008, 0.026, 0.042, 0.003, 1), pq, [0, 0, 0.78]), c: '#8a909c' });
+    // short, sharp, forward-leaning ears with cream inner (clearly smaller than doge's big flared ones)
+    for (const z of [-1, 1]) {
+      const e = onShell(E(z * 1.2, 0.95), 0.97);
+      o.push(aEar(e, [0.22, 1, z * 0.3], 0.04, 0.068, 0.7, s.shell, 4));
+      o.push(aEar([e[0] + 0.01, e[1] + 0.003, e[2]], [0.22, 1, z * 0.3], 0.024, 0.052, 1.0, s.trim, 4));
     }
     return o;
   },
-  horns(s) {
+  batStripe(s, lite) {
+    // one bold dark-wood diagonal stripe from the right brow over the crown to the left rear
+    const pts = [];
+    const A = E(0.62, 0.82);
+    const B = E(-2.55, 0.5);
+    for (let i = 0; i <= 18; i++) {
+      const t = i / 18;
+      pts.push(onShell([A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t + Math.sin(t * Math.PI) * 0.06, A[2] + (B[2] - A[2]) * t]));
+    }
+    const o = [aRibbonT(pts, () => 0.03, s.suit, 1.013, lite ? 3 : 4)];
+    // floppy dog ears flopping over the top corners
+    for (const z of [-1, 1]) {
+      const p = onShell(E(z * 1.15, 0.8), 1.06);
+      o.push(aBallR(p, 0.052, '#d98a22', [0.55, 1.35, 0.8], [z * 0.7, 0, z * 0.5], 8, 6));
+    }
+    // bandage cross on the right ear
+    const ep = onShell(E(1.15, 0.8), 1.06);
+    const bz = ep[2] + 0.034;
+    o.push({ g: xf(roundBox(0.05, 0.014, 0.01, 0.003, 1), [ep[0], ep[1] - 0.012, bz], [0, 0, 0.78]), c: '#fff0d0' });
+    o.push({ g: xf(roundBox(0.05, 0.014, 0.01, 0.003, 1), [ep[0], ep[1] - 0.012, bz + 0.001], [0, 0, -0.78]), c: '#fff0d0' });
+    // little wooden bat strapped across the back of the crown, nail-stud barrel
+    const h0 = [-0.105, 0.106, -0.065];
+    const b0 = [0.045, 0.142, 0.088];
+    o.push({ g: tube(h0, b0, 0.011, lite ? 5 : 6, 0.02), c: '#b5793a' });
+    o.push({ g: xf(sphere(0.02, 6, 4), b0), c: '#b5793a' });
+    o.push({ g: xf(sphere(0.012, 5, 4), h0), c: '#8a5a28' });
+    for (const [t, ang] of [[0.7, 0.5], [0.85, -0.4]]) {
+      const q = [h0[0] + (b0[0] - h0[0]) * t, h0[1] + (b0[1] - h0[1]) * t + 0.014, h0[2] + (b0[2] - h0[2]) * t + ang * 0.012];
+      o.push(aBall(q, 0.006, '#aeb3bd', [1, 1, 1], 5, 4));
+    }
+    // strap round the crown under the bat
+    o.push(aBand(0.95, 0.045, '#4a2e18', -Math.PI, Math.PI, lite ? 20 : 28, 1.014));
+    return o;
+  },
+  knitBand(s, lite) {
     const o = [];
-    for (const z of [-1, 1]) o.push(aHorn([0, 0.02, z * 0.115], [0, 0.35, z], [0, 1, z * 0.3], 0.03, 0.15, '#e6e1d4', 6, 4));
-    o.push({ g: tube(onShell(E(0, 0.55), 1.02), onShell(E(0, -0.28), 1.03), 0.007, 5), c: s.suit });
+    // the actual hat: a knit cap over the crown, folded cuff band, pom-pom
+    const nu = lite ? 14 : 24;
+    const capG = surfacePatch(-Math.PI, Math.PI, 0.82, Math.PI / 2, nu, lite ? 3 : 4, 1.045);
+    o.push({ g: capG, c: s.suit });
+    const cuff = aBand(0.72, 0.1, '#ffb0d2', -Math.PI, Math.PI, lite ? 20 : 30, 1.062);
+    o.push(cuff);
+    if (!lite) {
+      for (let i = 0; i < 20; i++) {
+        const a = (i / 20) * Math.PI * 2;
+        const w = 0.016;
+        o.push(aRibbonT([E(a, 0.63), E(a, 0.81)].map((q) => onShell(q)), () => w * 0.4, '#e870a5', 1.068, 1));
+      }
+    }
+    // pom-pom with fluff bumps
+    const top = [0, HR.y * 1.06 + 0.012, 0];
+    o.push(aBall(top, 0.05, '#ffe3ef', [1, 0.95, 1], 9, 6));
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2;
+      o.push(aBall([top[0] + Math.cos(a) * 0.036, top[1] + 0.004, top[2] + Math.sin(a) * 0.036], 0.02, '#fff0f6', [1, 1, 1], 5, 4));
+    }
+    // floppy tan dog ears hanging under the cap at the sides
+    for (const z of [-1, 1]) {
+      const p = onShell(E(z * 1.8, 0.12), 1.07);
+      o.push(aBallR(p, 0.05, '#b57a3c', [0.45, 1.5, 0.6], [-z * 0.4, 0, 0], 8, 6));
+    }
+    return o;
+  },
+  horns(s, lite) {
+    const o = [];
+    for (const z of [-1, 1]) {
+      // curved ivory viking horns, steel collar at the base
+      o.push(aHorn([0, 0.045, z * 0.108], [0, 0.55, z], [0, 1, z * 0.15], 0.036, 0.115, '#efe9d8', lite ? 5 : 7, 4));
+      o.push(aRing([0, 0.05, z * 0.114], [0, 0.55, z], 0.034, 0.0085, '#7d8392', 5, lite ? 8 : 12));
+    }
+    // brow band + rivets
+    o.push(aBand(0.66, 0.09, '#6c7180', -Math.PI, Math.PI, lite ? 24 : 36, 1.016));
+    for (let i = 0; i < 7; i++) {
+      const phi = -1.3 + (i / 6) * 2.6;
+      o.push(aBall(onShell(E(phi, 0.66), 1.026), 0.0085, '#e0e0e0', [1, 1, 1], 5, 4));
+    }
+    // nose guard: a flat bar from the brow band down over the visor
+    const NG = lite ? 3 : 5;
+    let prev = onShell(E(0, 0.74), 1.03);
+    for (let i = 1; i <= NG; i++) {
+      const th = 0.74 - (0.74 - 0.14) * (i / NG);
+      const cur = onShell(E(0, th), 1.03 + 0.06 * sstep(0.7, 0.35, th));
+      o.push({ g: tube(prev, cur, 0.011, 4), c: '#6c7180' });
+      prev = cur;
+    }
     return o;
   },
   hoodFlap(s) {
@@ -283,13 +454,23 @@ const ACCESSORIES = {
     }
     return o;
   },
-  fluff(s) {
+  fluff(s, lite) {
     const o = [];
-    for (const z of [-1, 1]) o.push(aBall(onShell(E(z * 1.0, 0.95), 1.0), 0.04, s.shell, [1, 1.1, 0.7], 8, 6));
-    for (let i = 0; i < 7; i++) {
-      const a = 0.35 + (i / 6) * (Math.PI - 0.8);
+    // big rounded pup ears with pink inner
+    for (const z of [-1, 1]) {
+      const p = onShell(E(z * 1.15, 0.85), 1.0);
+      o.push(aBallR(p, 0.056, s.shell, [0.6, 1.3, 0.95], [z * 0.35, 0, z * 0.45], 8, 6));
+      o.push(aBallR([p[0] + 0.024, p[1] - 0.002, p[2] - z * 0.004], 0.036, '#ffb8c9', [0.5, 1.1, 0.8], [z * 0.35, 0, z * 0.45], 8, 6));
+      // soft pink cheek
+      o.push(aBlob(z * 1.3, -0.12, 0.2, 0.16, '#ffb3c7', 1.014, lite ? 8 : 10));
+    }
+    // soft cloud ridge: overlapping fluff balls, kept well clear of the visor
+    const n = lite ? 5 : 6;
+    for (let i = 0; i < n; i++) {
+      const a = 0.78 + (i / (n - 1)) * (Math.PI - 0.78 - 0.5);
+      const r = 0.03 + 0.004 * Math.sin(i * 1.7);
       const p = onShell([HR.x * Math.cos(a), HR.y * Math.sin(a), 0], 1.0);
-      o.push(aCone(p, [Math.cos(a), Math.sin(a), 0], 0.022, 0.05 + 0.01 * Math.sin(i), s.trim, 5, 1.2));
+      o.push(aBall([p[0], p[1] + 0.004, p[2]], r, s.trim, [1, 0.85, 1.15], 8, 5));
     }
     return o;
   },
@@ -324,11 +505,33 @@ const ACCESSORIES = {
     }
     return o;
   },
-  inkPatch(s) {
+  inkPatch(s, lite) {
     const o = [];
-    o.push(aDisc(0.88, 0.1, 0.045, '#14141a', 1.014, 1.2));
-    o.push(aDisc(Math.PI / 2 + 0.55, 0.62, 0.04, '#14141a', 1.014, 1.3));
-    o.push(aCrown(0.3, Math.PI - 0.25, 0.01, '#14141a', 18));
+    const ink = '#14141a';
+    const sg = lite ? 8 : 12;
+    // ink eye-patch sitting on the shell above the window (+z side) + splat blots
+    o.push(aBlob(1.4, 0.6, 0.4, 0.33, ink, 1.014, sg, 0.22, 0.6));
+    o.push(aBlob(1.05, 0.86, 0.14, 0.12, ink, 1.015, 8, 0.2, 1.3));
+    o.push(aBlob(1.78, 0.42, 0.1, 0.08, ink, 1.015, 8, 0.2, 2.1));
+    o.push(aBlob(1.18, 1.05, 0.07, 0.06, ink, 1.015, 6, 0.1, 0.2));
+    // floppy ears: one black (ink), one white with a thick ink outline
+    for (const z of [-1, 1]) {
+      const p = onShell(E(z * 1.95, 0.78), 1.04);
+      const rot = [z * 0.6, 0, z * 0.5];
+      if (z > 0) o.push(aBallR(p, 0.05, ink, [0.5, 1.4, 0.8], rot, 9, 7));
+      else {
+        o.push(aBallR(p, 0.058, ink, [0.5, 1.4, 0.85], rot, 9, 7));
+        o.push(aBallR([p[0] + 0.01, p[1] + 0.0, p[2]], 0.05, '#f4f4f6', [0.5, 1.33, 0.8], rot, 9, 7));
+      }
+    }
+    // thick ink centre stripe, tapering to a point before the visor
+    const pts = [];
+    const nn = lite ? 12 : 22;
+    for (let i = 0; i <= nn; i++) {
+      const a = 0.64 + (Math.PI - 0.25 - 0.64) * (i / nn);
+      pts.push(onShell([HR.x * Math.cos(a), HR.y * Math.sin(a), 0]));
+    }
+    o.push(aRibbonT(pts, (t) => 0.003 + 0.011 * Math.min(1, t * 4), ink, 1.012));
     return o;
   },
   swirl(s) {
@@ -448,7 +651,7 @@ function surfacePatch(phi0, phi1, th0, th1, nu, nv, lift, flipU = false) {
 }
 
 /** Decal patch on the helmet side (z sign) / back mapped to an atlas rect. */
-function helmetDecal(kind, rect, lift = 1.008) {
+function helmetDecal(kind, rect, lift = 1.008, xr = [-0.1, 0.09]) {
   const nx = 7;
   const ny = 3;
   const pos = [];
@@ -461,7 +664,7 @@ function helmetDecal(kind, rect, lift = 1.008) {
       const v = j / ny;
       let p;
       if (kind === 'right' || kind === 'left') {
-        const x = -0.1 + 0.19 * (kind === 'right' ? u : 1 - u);
+        const x = xr[0] + (xr[1] - xr[0]) * (kind === 'right' ? u : 1 - u);
         const y = 0.018 + 0.062 * v;
         const zz = HR.z * Math.sqrt(Math.max(0.01, 1 - (x / HR.x) ** 2 - (y / HR.y) ** 2));
         p = [x * lift, y, (kind === 'right' ? 1 : -1) * zz * lift];
@@ -509,6 +712,8 @@ function helmetDecal(kind, rect, lift = 1.008) {
   return { g, decal: true };
 }
 
+// side-ticker x range per hero (default -0.1..0.09 runs into the visor edge on the dog family)
+const DECAL_X = { doge: [-0.105, 0.04], shib: [-0.105, 0.04], bonk: [-0.105, 0.04], wif: [-0.05, 0.045], floki: [-0.105, 0.04], neiro: [-0.105, 0.04], dogs: [-0.105, 0.04] };
 function buildShell(spec, { lite, withDecals, frameColor }) {
   const ws = lite ? 16 : 30;
   const hs = lite ? 9 : 18;
@@ -527,7 +732,7 @@ function buildShell(spec, { lite, withDecals, frameColor }) {
     y -= 0.05 * w;
     z *= 1 - 0.25 * w;
     // rear lengthening, flat neck opening
-    x -= 0.018 * sstep(0.4, 1, -ux);
+    x -= (DECAL_X[spec.id] ? 0 : 0.018) * sstep(0.4, 1, -ux); // dog family: no rear stretch, so back decals/swooshes sit on the shell
     if (y < -HR.y * 0.8) {
       y = -HR.y * 0.8 - (y + HR.y * 0.8) * 0.2;
       x *= 0.92;
@@ -565,9 +770,10 @@ function buildShell(spec, { lite, withDecals, frameColor }) {
     parts.push({ g: new THREE.TubeGeometry(curve, 44, 0.0075, 5, true), c: frameColor || '#101114' });
   }
   const acc = ACCESSORIES[spec.acc];
-  if (acc) for (const part of acc(spec)) parts.push(part);
+  if (acc) for (const part of acc(spec, lite)) parts.push(part);
   if (withDecals) {
-    parts.push(helmetDecal('right', AT.ticker), helmetDecal('left', AT.ticker), helmetDecal('back', AT.ticker, 1.01));
+    const xr = DECAL_X[spec.id];
+    parts.push(helmetDecal('right', AT.ticker, 1.008, xr), helmetDecal('left', AT.ticker, 1.008, xr), helmetDecal('back', AT.ticker, 1.01));
   }
   return mergeReal(parts, AT_WHITE);
 }
@@ -650,7 +856,24 @@ const FE = FORE + 0.025; // elbow to glove centre
 const NECK = [-0.105, 0.54, 0];
 const HEAD_OFF = [0.01, 0.125, 0];
 
+// ---- dog-family suit designs: crisp panels instead of a muddy single tone (doge/shib/bonk/wif/floki/neiro/dogs)
+const SUIT_STYLE = {
+  doge: { main: '#e6a444', legs: '#f2dcae', panel: '#ff6b3d', edge: '#fff1d6', bib: '#fff1d6', pipe: '#ff6b3d', knee: '#ff6b3d', shoulder: '#ff6b3d' },
+  shib: { main: '#ef7a34', legs: '#f2a15e', panel: '#fff4e6', edge: '#d21f2c', bib: '#fff4e6', pipe: '#d21f2c', knee: '#d21f2c', shoulder: '#d21f2c' },
+  bonk: { main: '#e59a34', legs: '#a8672c', panel: '#6b3418', edge: '#fff0d0', bib: '#fff0d0', pipe: '#fff0d0', knee: '#6b3418', shoulder: '#6b3418' },
+  wif: { main: '#d9a265', legs: '#f08cbb', panel: '#ff8fc0', edge: '#fff3df', bib: '#fff3df', pipe: '#ff8fc0', knee: '#fff3df', shoulder: '#ff8fc0' },
+  floki: { main: '#8a4f2a', legs: '#5a3420', panel: '#6c7180', edge: '#b9bfcc', bib: '#6c7180', pipe: '#b9bfcc', knee: '#8d96a8', shoulder: '#8d96a8', collar: '#efe3cc', belt: true },
+  neiro: { main: '#fbe9c4', legs: '#f7dca4', panel: '#ff8fab', edge: '#fffaf0', bib: '#fffaf0', pipe: '#ff8fab', knee: '#ff8fab', shoulder: '#ff8fab' },
+  dogs: { main: '#f2f2f5', legs: '#f2f2f5', panel: '#14141a', edge: '#38b6ff', bib: null, pipe: '#38b6ff', knee: '#14141a', shoulder: '#14141a' },
+};
 function suitColors(hero, spec) {
+  const st = SUIT_STYLE[spec.id];
+  if (st) {
+    return {
+      main: new THREE.Color(st.main), panel: new THREE.Color(st.panel), pipe: new THREE.Color(st.pipe),
+      dark: new THREE.Color('#1c1d22'), glove: new THREE.Color('#202228'), boot: new THREE.Color(spec.id === 'dogs' ? '#16171b' : '#23242a'), st,
+    };
+  }
   const main = new THREE.Color(hero.colors.main).multiplyScalar(0.55);
   // very bright heroes (white / cream) would glare: tone them down a touch
   const l = lum(main);
@@ -663,6 +886,102 @@ function suitColors(hero, spec) {
     glove: new THREE.Color('#202228'),
     boot: new THREE.Color('#23242a'),
   };
+}
+
+// torso loft sections (shared with the crisp colour panels below)
+const TORSO_SECS = [
+  { y: 0.0, xc: 0.0, rx: 0.1, rz: 0.15 }, { y: 0.14, xc: -0.02, rx: 0.1, rz: 0.145 },
+  { y: 0.3, xc: -0.055, rx: 0.112, rz: 0.17 }, { y: 0.43, xc: -0.085, rx: 0.105, rz: 0.2 },
+  { y: 0.5, xc: -0.1, rx: 0.08, rz: 0.17 }, { y: 0.54, xc: -0.105, rx: 0.058, rz: 0.075 },
+];
+function torsoPt(a, y, lift) {
+  let i = 0;
+  while (i < TORSO_SECS.length - 2 && y > TORSO_SECS[i + 1].y) i++;
+  const A = TORSO_SECS[i];
+  const B = TORSO_SECS[i + 1];
+  const t = (y - A.y) / (B.y - A.y);
+  const xc = A.xc + (B.xc - A.xc) * t;
+  const rx = A.rx + (B.rx - A.rx) * t;
+  const rz = A.rz + (B.rz - A.rz) * t;
+  const c = Math.cos(a);
+  const sn = Math.sin(a);
+  const px = rx * Math.sign(c) * Math.pow(Math.abs(c), 0.8);
+  const pz = rz * Math.sign(sn) * Math.pow(Math.abs(sn), 0.8);
+  const nx = px / (rx * rx);
+  const nz = pz / (rz * rz);
+  const nl = Math.hypot(nx, nz) || 1;
+  return [xc + px + (nx / nl) * lift, y, pz + (nz / nl) * lift];
+}
+/** flat-coloured panel hugging the torso between angles a0..a1 (0 = chest front, +-pi/2 = sides) and heights y0..y1 */
+function torsoPatch(a0, a1, y0, y1, c, na = 6, ny = 5, lift = 0.004) {
+  const pos = [];
+  const idx = [];
+  for (let j = 0; j <= ny; j++) {
+    for (let i = 0; i <= na; i++) {
+      const p = torsoPt(a0 + (a1 - a0) * (i / na), y0 + (y1 - y0) * (j / ny), lift);
+      pos.push(p[0], p[1], p[2]);
+    }
+  }
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < na; i++) {
+      const a = j * (na + 1) + i;
+      idx.push(a, a + na + 1, a + 1, a + 1, a + na + 1, a + na + 2);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  // face outwards: flip when the first normal points at the torso axis
+  const n = g.attributes.normal;
+  const p0 = g.attributes.position;
+  const mid = Math.floor(p0.count / 2);
+  const cx = p0.getX(mid) - TORSO_SECS[2].xc;
+  const cz = p0.getZ(mid);
+  if (n.getX(mid) * cx + n.getZ(mid) * cz < 0) {
+    for (let i = 0; i < idx.length; i += 3) {
+      const t = idx[i + 1];
+      idx[i + 1] = idx[i + 2];
+      idx[i + 2] = t;
+    }
+    g.setIndex(idx);
+    g.computeVertexNormals();
+  }
+  return { g, c };
+}
+/** recolour a styled hero's suit parts and add the crisp panels (parts order: see buildSuit) */
+function styleSuit(parts, sc, lite) {
+  const st = sc.st;
+  const col = (h) => new THREE.Color(h);
+  parts[0].c = sc.main;
+  parts[1].c = col(st.legs);
+  for (const k of [2, 10]) {
+    parts[k].c = col(st.legs);
+    parts[k + 1].c = col(st.legs);
+    parts[k + 2].c = col(st.knee || st.legs);
+    parts[k + 2].g.dispose();
+    parts[k + 2].g = dotAt([0.37, 0.19, (k === 2 ? -1 : 1) * 0.125], 0.062, lite ? 8 : 10);
+    parts[k + 3].c = col(st.legs);
+  }
+  for (const [k, sd] of [[21, -1], [22, 1]]) {
+    parts[k].c = col(st.shoulder || '#1c1d22');
+    parts[k].g.dispose();
+    parts[k].g = dotAt([SHOULDER(sd)[0], SHOULDER(sd)[1] + 0.012, SHOULDER(sd)[2] + sd * 0.006], 0.054, lite ? 8 : 10);
+  }
+  if (st.collar) parts[19].c = col(st.collar);
+  const na = lite ? 3 : 4;
+  const ny = lite ? 2 : 3;
+  for (const sd of [-1, 1]) {
+    const c0 = sd * Math.PI / 2;
+    // side panel with a coloured edge piping
+    parts.push(torsoPatch(c0 - 0.62, c0 + 0.62, 0.05, 0.4, col(st.edge), na, ny, 0.0035));
+    parts.push(torsoPatch(c0 - 0.5, c0 + 0.5, 0.075, 0.375, col(st.panel), na, ny, 0.0055));
+  }
+  if (st.bib) {
+    parts.push(torsoPatch(-0.62, 0.62, 0.17, 0.44, col(st.bib), lite ? 4 : 6, lite ? 2 : 3, 0.0045));
+    if (st.belt) parts.push(torsoPatch(-1.0, 1.0, 0.08, 0.14, col('#3a2414'), lite ? 6 : 12, 1, 0.0065));
+  }
+  if (st.belt && !st.bib) parts.push(torsoPatch(-1.0, 1.0, 0.08, 0.14, col('#3a2414'), lite ? 6 : 12, 1, 0.0065));
 }
 
 function buildSuit(hero, spec, { lite, withTag, collar }) {
@@ -718,6 +1037,7 @@ function buildSuit(hero, spec, { lite, withTag, collar }) {
     g1.translate(-0.275, 0.3, 0);
     parts.push({ g: g1, decal: true });
   }
+  if (sc.st) styleSuit(parts, sc, lite);
   return { parts, colors: sc };
 }
 const dotAt = (p, r, seg) => xf(sphere(r, seg, Math.max(4, Math.round(seg * 0.7))), p);
@@ -730,6 +1050,12 @@ function suitExtras(spec) {
       const a = (i / 6) * Math.PI * 2;
       o.push({ g: xf(new THREE.TorusGeometry(0.075, 0.016, 5, 8, Math.PI * 2 / 6 * 1.05), [NECK[0], 0.57, 0], [Math.PI / 2, 0, a]), c: i % 2 ? '#ffffff' : '#ff9f1c' });
     }
+  } else if (spec.id === 'floki') {
+    // fur collar + braided beard
+    o.push({ g: xf(new THREE.TorusGeometry(0.076, 0.02, 5, 12), [NECK[0], 0.572, 0], [Math.PI / 2, 0, 0]), c: '#efe3cc' });
+    // one broad fur beard with two braid tips
+    o.push({ g: xf(sphere(0.05, 9, 6), [NECK[0] + 0.085, 0.51, 0], [0, 0, -0.15], [0.55, 1.25, 1.45]), c: '#efe3cc' });
+    for (const z of [-1, 1]) o.push({ g: xf(sphere(0.02, 6, 4), [NECK[0] + 0.09, 0.44, z * 0.03], [0, 0, -0.15], [0.8, 1.7, 0.8]), c: '#d9c9a8' });
   } else if (spec.id === 'popcat') {
     o.push({ g: xf(sphere(0.02, 7, 5), [NECK[0] + 0.07, 0.55, 0.0]), c: '#f2c24d' });
   } else if (spec.id === 'goat') {
@@ -1130,13 +1456,19 @@ export function makeCharacterReal(id, o = {}) {
   if (spec.acc === 'headband' && !lite) {
     const pos = [];
     const idx = [];
+    // two long swallow-tail cloth strips; flat ribbons (wide in z, tilted) so they read from behind and the side
+    const SEG = 8;
     for (const z of [-1, 1]) {
       const b = pos.length / 3;
-      for (let i = 0; i <= 5; i++) {
-        const t = i / 5;
-        for (const s of [-1, 1]) pos.push(-t * 0.16, (0.055 - t * 0.02) + s * (0.018 - t * 0.008), z * 0.03 * (1 - t));
+      for (let i = 0; i <= SEG; i++) {
+        const t = i / SEG;
+        const cx = -t * 0.26;
+        const cy = 0.0 - t * t * 0.06;
+        const cz = z * (0.018 + t * 0.05);
+        const hw = 0.03 * (1 - 0.35 * t) * (i === SEG ? 0.0 : 1);
+        pos.push(cx, cy - hw * 0.45, cz - hw * 0.9, cx, cy + hw * 0.45, cz + hw * 0.9);
       }
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < SEG; i++) {
         const a = b + i * 2;
         idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3, a, a + 1, a + 2, a + 1, a + 3, a + 2);
       }
@@ -1146,7 +1478,7 @@ export function makeCharacterReal(id, o = {}) {
     tg.setIndex(idx);
     tg.computeVertexNormals();
     const col = new Float32Array(pos.length).map(() => 1);
-    const c = rc(spec.suit);
+    const c = rc('#d21f2c');
     for (let i = 0; i < col.length; i += 3) {
       col[i] = c.r;
       col[i + 1] = c.g;
@@ -1158,7 +1490,7 @@ export function makeCharacterReal(id, o = {}) {
     mats.push(tm);
     tails = new THREE.Mesh(tg, tm);
     tails.name = 'cloth';
-    tails.position.set(-HR.x * 0.82, 0.0, 0);
+    tails.position.set(-HR.x * 0.8, 0.103 * 0.9, 0);
     tails.userData.hideInHelmet = true;
     helmetRoot.add(tails);
   }
