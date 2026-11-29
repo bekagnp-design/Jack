@@ -640,14 +640,13 @@ const FAMILY_HEAD = {
     const main = col.main;
     B.add(ball(22, 15, null, BIGW(), BIGH()), (x, y) => mix(main, shade(main, 0.9), sm(-0.2, -0.9, y)), { p: C, s: hr });
     // long snout angled down
-    // goat muzzle (not a pig snout): long, narrow, warm-cream with a small dark-taupe nose pad and slit nostrils
-    const S = [C[0] + 0.74 * R, C[1] - 0.46 * R, 0];
-    const Sr = [0.7 * R, 0.3 * R, 0.28 * R];
-    B.add(ball(14, 10), (x, y) => mix(col.second, '#f4ead6', sm(-0.2 * R, 0.3 * R, y)), { p: S, s: Sr, r: [0, 0, -0.35] });
-    const nose = [S[0] + 0.62 * R, S[1] - 0.1 * R, 0];
-    B.add(ball(12, 9), '#7a6560', { p: nose, s: [0.08 * R, 0.1 * R, 0.17 * R], r: [0, 0, -0.35] });
+    const S = [C[0] + 0.66 * R, C[1] - 0.42 * R, 0];
+    const Sr = [0.5 * R, 0.4 * R, 0.42 * R];
+    B.add(ball(14, 10), main, { p: S, s: Sr, r: [0, 0, -0.35] });
+    const nose = [S[0] + 0.42 * R, S[1] - 0.02 * R, 0];
+    B.add(ball(12, 9), '#e9b8b0', { p: nose, s: [0.14 * R, 0.17 * R, 0.24 * R], r: [0, 0, -0.35] });
     for (const s of [-1, 1]) {
-      B.add(ball(6, 5), '#2a1a1a', { p: [nose[0] + 0.07 * R, nose[1] + 0.03 * R, s * 0.09 * R], s: [0.03 * R, 0.05 * R, 0.022 * R], decal: true });
+      B.add(ball(6, 5), '#5a3a3a', { p: [nose[0] + 0.1 * R, nose[1] + 0.03 * R, s * 0.08 * R], s: [0.03 * R, 0.04 * R, 0.03 * R], decal: true });
       // floppy side ears
       B.add(ball(12, 9, (v) => { v.z *= 1 + 0.3 * sm(0, 1, v.z * Math.sign(s)); }), main, { p: [C[0] - 0.05 * R, C[1] + 0.18 * R, s * 1.0 * R], s: [0.18 * R, 0.1 * R, 0.34 * R], r: [s * -0.45, 0, 0] });
       B.add(ball(8, 6), '#f2c6c0', { p: [C[0] + 0.0 * R, C[1] + 0.17 * R, s * 1.05 * R], s: [0.1 * R, 0.04 * R, 0.22 * R], r: [s * -0.45, 0, 0], decal: true });
@@ -681,9 +680,6 @@ const FAMILY_HEAD = {
     }, { p: Cc });
     // blue inset ring on the face + sheen
     B.add(new THREE.TorusGeometry(0.74 * Rc, 0.025 * Rc, 6, sg(36, 12)), col.accent, { p: [Cc[0] + th / 2 + 0.004, Cc[1], 0], r: [0, PI / 2, 0], decal: true });
-    // back face (seen in every chase view): the same blue ring + a raised blue star so the coin does not read as a blank disc
-    B.add(new THREE.TorusGeometry(0.74 * Rc, 0.025 * Rc, 6, sg(36, 12)), col.accent, { p: [Cc[0] - th / 2 - 0.004, Cc[1], 0], r: [0, PI / 2, 0], decal: true });
-    B.add(star(0.4 * Rc, 0.17 * Rc, 0.02 * Rc), col.accent, { p: [Cc[0] - th / 2 - 0.006, Cc[1], 0], r: [0, PI / 2, 0], decal: true });
     const fa = { c: [Cc[0] + th / 2 - 0.03 * Rc, Cc[1], 0], r: [0.03 * Rc, Rc, Rc] };
     f.eyes = [-1, 1].map((s) => anchor(fa.c, fa.r, s * 0.3, 0.2));
     f.mouthAt = anchor(fa.c, fa.r, 0, -0.32);
@@ -770,7 +766,7 @@ const HEAD_ACC = {
     const steelDk = shade(steel, 0.72);
     const hc = [C[0] - 0.05 * R, C[1] + 0.36 * R, 0];
     const hs = [hr[0] * 1.02, hr[1] * 0.86, hr[2] * 1.02];
-    B.add(new THREE.SphereGeometry(1, sg(20, 12), sg(7, 5), 0, 2 * PI, 0, PI * 0.5), (x, y, z) => (Math.abs(z) < 0.07 && x > 0 ? steelDk : mix(steel, shade(steel, 1.2), sm(0.3, 1, y))), { p: hc, s: hs });
+    B.add(new THREE.SphereGeometry(1, sg(24, 12), sg(8, 5), 0, 2 * PI, 0, PI * 0.5), (x, y, z) => (Math.abs(z) < 0.07 && x > 0 ? steelDk : mix(steel, shade(steel, 1.2), sm(0.3, 1, y))), { p: hc, s: hs });
     // gold rim band with rivets
     B.add(ellRing(hs[0], hs[2], 0.075 * R, 0, 32, 6), '#d9a23a', { p: [hc[0], hc[1] + 0.02 * R, 0] });
     for (let i = 0; i < (SEG < 0.6 ? 0 : 8); i++) {
@@ -783,7 +779,7 @@ const HEAD_ACC = {
     for (const s of [-1, 1]) {
       const b0 = [hc[0] - 0.02 * R, hc[1] + 0.18 * R, s * hs[2] * 0.9];
       const pts = [V(b0[0], b0[1], b0[2]), V(b0[0], b0[1] + 0.12 * R, b0[2] + s * 0.32 * R), V(b0[0] + 0.05 * R, b0[1] + 0.48 * R, b0[2] + s * 0.5 * R), V(b0[0] + 0.12 * R, b0[1] + 0.82 * R, b0[2] + s * 0.42 * R)];
-      B.add(taper(pts, (t) => 0.16 * R * (1 - 0.9 * t) + 0.01 * R, 8, 6), (x, y) => mix('#fff6e0', '#e8d2a8', sm(0.1, 0.4, Math.abs(y - b0[1]) / R)), {});
+      B.add(taper(pts, (t) => 0.16 * R * (1 - 0.9 * t) + 0.01 * R, 10, 7), (x, y) => mix('#fff6e0', '#e8d2a8', sm(0.1, 0.4, Math.abs(y - b0[1]) / R)), {});
       B.add(new THREE.TorusGeometry(0.15 * R, 0.035 * R, 4, sg(11, 6)), '#d9a23a', { p: [b0[0], b0[1] + 0.05 * R, b0[2] + s * 0.12 * R], r: [0, PI / 2, s * 0.5] });
     }
     ctx.top = hc[1] + hs[1] + 0.6 * R;
@@ -802,7 +798,7 @@ const HEAD_ACC = {
     const Cf = [0.02 * R - 0.1 * R, C[1] + 0.02 * R, 0];
     const sc = [hr[0] * 1.2, hr[1] * 1.22, hr[2] * 1.16];
     const open = 1.0; // half opening angle at the front
-    const thL = PI * 0.82;
+    const thL = PI * 0.74;
     const g = new THREE.SphereGeometry(1, sg(30, 14), sg(14, 8), PI + open, 2 * PI - 2 * open, 0, thL);
     const hc = (x, y) => mix(hoodie, shade(hoodie, 1.18), sm(0.2, 1, y));
     B.add(g, hc, { p: Cf, s: sc, r: [0, 0, -0.08] });
@@ -827,7 +823,8 @@ const HEAD_ACC = {
     const Cf = [0.02 * R, C[1] - 0.06 * R, 0];
     const by = Cf[1] + 0.56 * R;
     for (const a of f.eyes) {
-      B.face(new THREE.TorusGeometry(f.e * 1.36, 0.075 * R, 5, sg(18, 10)).rotateY(PI / 2), (x, y) => mix('#e63030', '#ff7a6a', sm(-0.1 * R, 0.25 * R, y)), a, { out: 0.07 * R, decal: false });
+      B.face(new THREE.TorusGeometry(f.e * 1.36, 0.07 * R, 5, sg(20, 12)).rotateY(PI / 2), (x, y) => mix('#c9d1e0', '#f4f7ff', sm(-0.1 * R, 0.2 * R, y)), a, { out: 0.07 * R, decal: false });
+      B.face(new THREE.TorusGeometry(f.e * 1.36, 0.028 * R, 3, sg(20, 12)).rotateY(PI / 2), '#ff3b3b', a, { out: 0.125 * R, decal: false });
     }
     for (const s of [-1, 1]) {
       const pts = [V(Cf[0] + 0.2 * R, by, s * 0.92 * R), V(Cf[0] - 0.35 * R, by - 0.02 * R, s * 0.98 * R), V(Cf[0] - 0.85 * R, by - 0.06 * R, s * 0.45 * R), V(Cf[0] - 0.98 * R, by - 0.08 * R, 0)];
@@ -1299,7 +1296,7 @@ function buildBody(hero, L, sz) {
     const capeCol = hero.id === 'goat' ? '#d6283e' : '#7a4a2a';
     const trim = hero.id === 'goat' ? WHITE : '#e8dcc8';
     const g = new THREE.CylinderGeometry(0.17 * sz, 0.27 * sz, 0.36 * sz, sg(22, 10), 2, true, PI * 0.62, PI * 0.76);
-    B.add(g, capeCol, { p: [-0.02, 0.25 * sz + lift, 0], r: [0, PI, 0.12] }); // flat colour: the trim is the collar ring (no pink gradient band)
+    B.add(g, (x, y) => (y > 0.15 * sz ? trim : capeCol), { p: [-0.02, 0.25 * sz + lift, 0], r: [0, PI, 0.12] });
     B.add(new THREE.TorusGeometry(0.15 * sz, 0.035 * sz, 4, sg(20, 10)), trim, { p: [0, neckY - 0.03, 0], r: [PI / 2, 0, -0.1] });
   }
   if (L.ring) {
