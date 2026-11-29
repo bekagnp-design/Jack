@@ -34,7 +34,7 @@ test('kart bodies: 8 bodies, shared wheel set, phone budget, sane size', () => {
     // draw calls: shell + outline + wheels + wheel outline + head + head outline (+ shadow in a browser)
     assert.ok(meshCount(g) <= 7, `${body}: draw calls ${meshCount(g)}`);
     const tris = countTriangles(g);
-    assert.ok(tris < 7000, `${body}: triangles ${tris}`);
+    assert.ok(tris < 7500, `${body}: triangles ${tris}`); // bots <= 8k (REALISM.md), raised after the emblem decals
     g.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(g, true);
     const size = box.getSize(new THREE.Vector3());
