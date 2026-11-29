@@ -62,7 +62,7 @@ Reconnects: supabase-js reconnects the socket and rejoins the channel by itself
 (puppets extrapolate 2 intervals, then hold); show a small "Reconnecting..." banner.
 
 Dev / test: `?net=local` uses BroadcastChannel (two tabs of the same browser play
-together), `?netloss=0.2` drops 20 % of incoming messages, `?netlag=120` adds 120 ms
+together), `?netloss=0.2` drops 20 % of incoming broadcast messages (presence is never lost, as on Supabase), `?netlag=120` adds 120 ms
 latency (+ 30 ms jitter). `?net=off` hides online play.
 
 ## Rooms (`room.js`)

@@ -33,6 +33,7 @@
 //   2D hero + kart card is shown instead.
 
 import './ui.css';
+import './lobby.css';
 import { COINS } from '../sim/liveries.js';
 import { sampleAt } from '../sim/track.js';
 import { t, ordinal, detectLang } from './i18n.js';
@@ -124,6 +125,7 @@ export function createUI(root, handlers = {}) {
     results: $('results'),
   };
   $('flame').innerHTML = FLAME_LOGO;
+  wrap.classList.toggle('net-off', !handlers.netAvailable);
 
   const textCache = new WeakMap();
   const setText = (node, v) => {
@@ -157,12 +159,13 @@ export function createUI(root, handlers = {}) {
   }
 
   // --------------------------------------------------------- screens
+  const extraBacks = {};
   function show(name) {
     if (screen === 'garage' && name !== 'garage') closePreview();
     screen = name;
     for (const [k, el] of Object.entries(screens)) el.classList.toggle('is-on', k === name);
     wrap.dataset.screen = name || 'none';
-    const back = { garage: showMenu, tracks: () => tracksBackFn(), settings: showMenu, leaderboard: showMenu, results: () => handlers.onMenu ? handlers.onMenu() : showMenu() }[name];
+    const back = extraBacks[name] || { garage: showMenu, tracks: () => tracksBackFn(), settings: showMenu, leaderboard: showMenu, results: () => handlers.onMenu ? handlers.onMenu() : showMenu() }[name];
     tgc.setBack(back || null);
     if (name !== 'hud') {
       controls.reset();
@@ -258,6 +261,13 @@ export function createUI(root, handlers = {}) {
       else showMenu();
     },
     resultsGarage: () => showGarage(),
+    friends: () => {
+      if (!handlers.netAvailable) return toast(tr('friends_soon'));
+      tgc.requestBrowserFullscreen();
+      handlers.onFriends?.();
+    },
+    netLobby: () => handlers.onNetLobby?.(),
+    netLeave: () => handlers.onNetLeave?.(),
   };
   wrap.addEventListener('click', (e) => {
     const el = e.target.closest('[data-a]');
@@ -588,6 +598,7 @@ export function createUI(root, handlers = {}) {
     flash: $('flash'),
     mini: $('mini'),
     pauseOv: $('pauseOv'),
+    netNote: $('netNote'),
   };
   const controls = createControls({
     leftBtn: $('left'),
@@ -1136,10 +1147,10 @@ export function createUI(root, handlers = {}) {
     $('resTable').innerHTML = result.table
       .map((r) => {
         const time = r.finishTick >= 0 ? formatTime(finishToRaceTicks(r.finishTick)) : tr('dnf');
-        return `<tr class="${r.isPlayer ? 'is-you' : ''}">
+        return `<tr class="${r.isPlayer ? 'is-you' : ''}${r.isHuman && !r.isPlayer ? ' is-human' : ''}">
           <td><span class="be-rank r${r.rank}">${r.rank}</span></td>
           <td class="be-res-kart">${resultPortrait(r)}</td>
-          <td class="be-res-name">${escapeHtml(r.isPlayer ? tgUserName() || r.name || tr('lb_you') : r.name)} <small>#${r.livery?.number ?? ''}</small></td>
+          <td class="be-res-name">${escapeHtml(r.isPlayer ? (result.online ? r.name : tgUserName() || r.name) || tr('lb_you') : r.name)} <small>${r.isHuman && !r.isPlayer ? '' : '#' + (r.livery?.number ?? '')}</small></td>
           <td class="be-res-time">${time}${r.estimated ? ` <small>${tr('est')}</small>` : ''}</td>
           <td class="be-res-best">${r.bestLapTicks > 0 ? formatTime(r.bestLapTicks) : '--'}</td></tr>`;
       })
@@ -1147,6 +1158,14 @@ export function createUI(root, handlers = {}) {
   }
   function showResults(result) {
     if (!result) return;
+    if (result.online) {
+      // online races are not replayable: no personal stats / best times from them
+      lastResult = { ...result, _newBest: false };
+      show('results');
+      renderResults(lastResult);
+      haptic(result.playerRank <= 3 ? 'success' : 'warning');
+      return;
+    }
     // personal stats (local leaderboard)
     const myTicks = finishToRaceTicks(result.playerFinishTick);
     const me = result.table.find((r) => r.isPlayer);
@@ -1229,6 +1248,30 @@ export function createUI(root, handlers = {}) {
     },
     setLanguage,
     getLanguage: () => lang,
+    /** Translate a UI string in the current language. */
+    tr: (key, vars) => tr(key, vars),
+    /** Add an extra screen (e.g. the online lobby): shown with showScreen(name). */
+    addScreen(name, el, back) {
+      screens[name] = el;
+      if (back) extraBacks[name] = back;
+      wrap.insertBefore(el, wrap.querySelector('.be-rotate'));
+      for (const n of el.querySelectorAll('[data-t]')) n.textContent = tr(n.dataset.t);
+    },
+    showScreen: (name) => show(name),
+    /** Online mode: hides retry / garage, shows lobby / leave on the results. */
+    setOnline(on, { isHost = false, note = '' } = {}) {
+      wrap.classList.toggle('is-online', !!on);
+      const lbl = $('netLobbyLabel');
+      lbl.dataset.t = isHost ? 'net_lobby' : 'net_to_lobby';
+      setText(lbl, tr(lbl.dataset.t));
+      setText($('resNet'), note || '');
+    },
+    /** Persistent small note on the HUD (get ready / reconnecting / waiting); '' hides it. */
+    netNote(text, kind = '') {
+      const el = R.netNote;
+      setText(el, text || '');
+      el.className = 'be-netnote' + (text ? ' is-on' : '') + (kind ? ' ' + kind : '');
+    },
     toast,
     haptic,
     get screen() {
@@ -1266,6 +1309,10 @@ function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
 
+const FRIENDS_ICON = `<svg class="be-friends-ic" viewBox="0 0 48 32" aria-hidden="true"><g stroke="#1b1030" stroke-width="3" stroke-linejoin="round">
+<circle cx="16" cy="11" r="7" fill="#ffd23f"/><path d="M3 30c0-8 6-12 13-12s13 4 13 12z" fill="#ffd23f"/>
+<circle cx="33" cy="10" r="6" fill="#fff"/><path d="M24 29c1-7 5-10 10-10s11 3 11 10z" fill="#fff"/></g></svg>`;
+
 const TEMPLATE = /* html */ `
 <section class="be-screen be-menu" data-r="menu">
   <div class="be-menu-bg"></div>
@@ -1279,6 +1326,7 @@ const TEMPLATE = /* html */ `
   </div>
   <nav class="be-menu-nav">
     <button class="be-btn be-btn-play" data-a="play"><span data-t="play"></span><i>▶</i></button>
+    <button class="be-btn be-btn-friends" data-a="friends" data-r="friendsBtn">${FRIENDS_ICON}<span data-t="friends"></span><small class="be-soon" data-t="friends_soon"></small></button>
     <div class="be-menu-row">
       <button class="be-btn" data-a="garage" data-t="garage"></button>
       <button class="be-btn" data-a="leaderboard" data-t="leaderboard"></button>
@@ -1413,6 +1461,7 @@ const TEMPLATE = /* html */ `
     <div class="be-banner" data-r="banner"></div>
     <div class="be-resetbanner" data-r="resetBanner">${RESET_ICON}<span><b data-t="reset"></b><small data-r="resetWhy"></small></span></div>
   </div>
+  <div class="be-netnote" data-r="netNote"></div>
   <div class="be-hbox be-toastbox" data-h="toast"><span class="be-toast" data-r="toast"></span></div>
   <div class="be-hbox be-wrong" data-h="wrong" data-r="wrong"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a7 7 0 1 1-6.6 4.7" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/><path d="M2 5.5l3.5 6 5-4.5z" fill="currentColor"/></svg><b data-t="wrong_way"></b></div>
   <div class="be-coach" data-r="coach">
@@ -1445,7 +1494,10 @@ const TEMPLATE = /* html */ `
       <button class="be-btn be-btn-play" data-a="retry"><span data-t="retry"></span><i>↻</i></button>
       <button class="be-btn" data-a="resultsGarage" data-t="garage"></button>
       <button class="be-btn" data-a="menu" data-t="menu"></button>
+      <button class="be-btn be-btn-play be-net-only" data-a="netLobby"><span data-r="netLobbyLabel" data-t="net_lobby"></span></button>
+      <button class="be-btn be-net-only" data-a="netLeave" data-t="net_leave"></button>
     </div>
+    <div class="be-res-net be-net-only" data-r="resNet"></div>
   </div>
   <div class="be-res-right be-scroll"><table class="be-res-table"><tbody data-r="resTable"></tbody></table></div>
 </section>

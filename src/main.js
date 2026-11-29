@@ -19,6 +19,8 @@ import { createUI } from './ui/index.js';
 import { tgUserName } from './ui/telegram.js';
 import { createAudio } from './audio/index.js';
 import { applyLineup } from './lineup.js';
+import { netAvailable } from './net/config.js';
+import { roomCodeFromUrl } from './net/room.js';
 
 const MAX_STEPS_PER_FRAME = 5; // avoid a spiral of death on slow phones
 const PLAYER_ID = 0;
@@ -80,11 +82,26 @@ let qWinFrames = 0;
 let qWinTime = 0;
 let racingSince = -1;
 
+// ------------------------------------------------------------------ online state
+// "Play with friends" (NETCODE.md): src/online.js (lobby + room) is loaded on first use;
+// during an online race `net` (race-net.js) drives `race` on the shared race clock.
+let onlineMod = null; // dynamic import of ./online.js
+let online = null; // createOnline() controller
+let net = null; // createNetRace() while an online race runs
+let netGo = null; // the room 'start' info of that race
+let netLog = []; // QA: recent remote-kart events seen here (window.__game.online())
+const NET_ON = netAvailable();
+
 const ui = createUI(uiRoot, {
   track,
+  netAvailable: NET_ON,
+  onFriends: () => openOnline(),
+  onNetLobby: () => netBackToLobby(),
+  onNetLeave: () => leaveOnline(),
+  onLanguage: () => online?.applyLang(),
   onStart: (livery, trackId) => startRace(livery, trackId),
   onRestart: () => startRace(ui.getLivery()), // same track
-  onMenu: () => goMenu(),
+  onMenu: () => (net ? leaveOnline() : goMenu()),
   onToggleMusic: (on) => audio.setMusic(on),
   onToggleSfx: (on) => audio.setSfx(on),
   onToggleAutoGas: (on) => {
@@ -186,6 +203,8 @@ function makeIdleScene() {
 }
 
 function goMenu() {
+  disposeNet();
+  ui.setOnline(false);
   running = false;
   paused = false;
   race = null;
@@ -252,6 +271,11 @@ function startRace(livery, trackId) {
 
 function setPaused(on) {
   if (!race || !running) return;
+  if (net) {
+    // online: the shared race clock cannot stop; the overlay only blocks the controls
+    paused = false;
+    return;
+  }
   paused = !!on;
   acc = 0;
   last = performance.now();
@@ -291,7 +315,187 @@ function finishIfDone() {
   audio.setScene?.('results');
 }
 
+// ------------------------------------------------------------------ online
+async function loadOnline() {
+  if (online) return online;
+  onlineMod = onlineMod || (await import('./online.js'));
+  if (!online) {
+    online = onlineMod.createOnline({
+      ui,
+      hooks: {
+        onRaceStart: (go, ctx) => startOnlineRace(go, ctx),
+        onLobby: () => {
+          // the host took everybody back to the lobby
+          if (net || ui.screen === 'results' || ui.screen === 'hud') leaveNetRace();
+          online.showLobby();
+        },
+        onExit: () => goMenu(),
+        onStatus: (s) => netStatusNote(s),
+        onHost: (name, me) => {
+          if (!net) return;
+          ui.toast(ui.tr('net_new_host', { name: me ? ui.tr('net_you') : name }));
+          ui.setOnline(true, { isHost: online.room?.state().isHost });
+        },
+      },
+    });
+  }
+  return online;
+}
+
+async function openOnline(code = null) {
+  audio.unlock?.();
+  try {
+    await loadOnline();
+  } catch (err) {
+    console.warn('[main] online module failed to load', err);
+    ui.toast(ui.tr('net_err_unavailable'));
+    return;
+  }
+  // the lobby sits over the idle track scene
+  if (!net) {
+    running = false;
+    renderer.setCameraMode?.('orbit');
+  }
+  if (code) online.autoJoin(code);
+  else online.open();
+  audio.setScene?.('menu');
+}
+
+function startOnlineRace(go, ctx) {
+  disposeNet();
+  audio.unlock?.();
+  try {
+    switchTrack(go.track);
+  } catch (err) {
+    console.warn('[main] online track switch failed', err);
+  }
+  const livery = ui.getLivery();
+  net = onlineMod.createNetRace({ transport: ctx.transport, start: go, players: go.players, player: { livery, name: online.name } });
+  netGo = go;
+  netLog = [];
+  race = net.race;
+  recorder = null;
+  net.onEvent((type, data) => onNetEvent(type, data));
+  ap.tick = -1;
+  prevSnap = curSnap = snapshot(race);
+  acc = 0;
+  last = performance.now();
+  running = true;
+  paused = false;
+  resultShown = false;
+  racingSince = -1;
+  resetQualityWindow();
+  renderer.reset?.();
+  renderer.setCameraMode?.('chase');
+  ui.setOnline(true, { isHost: net.isHost() });
+  ui.showHud();
+  ui.netNote(ui.tr('net_get_ready'), 'big');
+  audio.setTrack?.(track.id);
+  audio.setScene?.('race', { restart: true });
+}
+
+/** One online sim tick (net.step = beforeTick + step + afterTick) with the usual fan-out. */
+function netSimTick(input) {
+  net.step(input);
+  prevSnap = curSnap;
+  curSnap = snapshot(race);
+  for (const e of curSnap.events) {
+    audio.event(e);
+    renderer.event(e);
+    ui.event(e, PLAYER_ID);
+    if (TEST_MODE && e.kartId !== undefined && race.karts[e.kartId]?.puppet) {
+      netLog.push({ tick: curSnap.tick, type: e.type, kartId: e.kartId, slot: net.slotOf(e.kartId), remote: !!e.remote });
+      if (netLog.length > 400) netLog.splice(0, 100);
+    }
+  }
+}
+
+/** Online frame: run the ticks the shared clock asks for; returns the render alpha. */
+function netFrame() {
+  const t = Date.now();
+  const ms = net.msToStart(t);
+  if (race.phase === 'finished') {
+    net.poll();
+    prevSnap = curSnap = snapshot(race);
+  } else {
+    // a page that was hidden (no frames) catches up quickly, otherwise <= 8 ticks per frame
+    const behind = net.ticksDue(t, 1e6);
+    let n = net.ticksDue(t, behind > 30 ? 240 : 8);
+    while (n-- > 0 && race.phase !== 'finished') netSimTick(liveInput());
+  }
+  if (ms > 0) {
+    ui.netNote(`${ui.tr('net_get_ready')} ${Math.ceil(ms / 1000)}`, 'big');
+    return 1;
+  }
+  if (ui.screen === 'hud') {
+    ui.updateHud(curSnap, PLAYER_ID);
+    netStatusNote(online?.transport?.status);
+  }
+  if (race.phase !== 'finished') audio.update(curSnap, PLAYER_ID);
+  else if (!resultShown && ui.screen === 'hud') audio.setScene?.('results');
+  const target = ((t - netGo.startAtLocal) * 60) / 1000;
+  return Math.max(0, Math.min(1, target - race.tick));
+}
+
+function netStatusNote(status) {
+  if (!net || ui.screen !== 'hud') return;
+  if (status === 'reconnecting' || status === 'connecting') ui.netNote(ui.tr('net_reconnecting'), 'warn');
+  else if (status === 'offline' || status === 'closed') ui.netNote(ui.tr('net_lost'), 'warn');
+  else if (race?.karts[PLAYER_ID]?.finished && !resultShown) ui.netNote(ui.tr('net_wait_results'));
+  else if (net.msToStart() <= 0) ui.netNote('');
+}
+
+function onNetEvent(type, data) {
+  if (!net) return;
+  if (type === 'results') {
+    resultShown = true;
+    ui.netNote('');
+    ui.setOnline(true, { isHost: net.isHost() });
+    ui.showResults(net.result());
+    audio.setScene?.('results');
+  } else if (type === 'left') {
+    const k = race.karts[data.kartId];
+    ui.toast(ui.tr('net_left', { name: k?.name || '?' }));
+  } else if (type === 'status') {
+    netStatusNote(data?.status);
+  }
+}
+
+function disposeNet() {
+  if (!net) return;
+  try {
+    net.dispose();
+  } catch {}
+  net = null;
+  netGo = null;
+}
+
+/** End the online race screen (results / HUD) and show the idle track behind the lobby. */
+function leaveNetRace() {
+  disposeNet();
+  running = false;
+  paused = false;
+  race = null;
+  ui.setOnline(false);
+  renderer.reset?.();
+  makeIdleScene();
+  renderer.setCameraMode?.('orbit');
+  audio.setScene?.('menu');
+}
+
+function netBackToLobby() {
+  leaveNetRace();
+  online?.backToLobby();
+}
+
+function leaveOnline() {
+  leaveNetRace();
+  if (online) online.exit();
+  else goMenu();
+}
+
 // ------------------------------------------------------------------ loop
+let qaNoRender = false; // QA only (?test=1): skip the 3D render (several pages on one software GPU)
 let autopilot = false; // QA only (?test=1): the bot brain drives the player in the real loop
 
 // The bot brain's analog pedals as the player's boolean input (ROUND3.md 8): the same
@@ -381,7 +585,11 @@ function frame(now) {
   requestAnimationFrame(frame);
   const frameMs = now - last;
   last = now;
-  if (running && race && !paused) {
+  let netAlpha = -1;
+  if (running && race && net) {
+    sampleFrameTime(now, frameMs);
+    netAlpha = netFrame();
+  } else if (running && race && !paused) {
     sampleFrameTime(now, frameMs);
     acc += Math.min(0.25, frameMs / 1000);
     let steps = 0;
@@ -397,8 +605,8 @@ function frame(now) {
     finishIfDone();
   }
   // the garage has its own small 3D preview: skip the big scene there (one GPU view at a time)
-  if (curSnap && ui.screen !== 'garage') {
-    const alpha = running && !paused ? Math.min(1, acc / DT) : 1;
+  if (curSnap && ui.screen !== 'garage' && !qaNoRender) {
+    const alpha = netAlpha >= 0 ? netAlpha : running && !paused ? Math.min(1, acc / DT) : 1;
     renderer.setState(prevSnap, curSnap, alpha, PLAYER_ID);
   }
 }
@@ -408,6 +616,7 @@ window.addEventListener('resize', () => renderer.resize());
 window.addEventListener('orientationchange', () => setTimeout(() => renderer.resize(), 200));
 
 function autoPause() {
+  if (net) return; // online races keep running (shared clock); the page catches up on return
   if (running && race && race.phase !== 'finished' && !paused && ui.screen === 'hud') ui.pause(true);
 }
 document.addEventListener('visibilitychange', () => {
@@ -415,6 +624,10 @@ document.addEventListener('visibilitychange', () => {
   else last = performance.now();
 });
 window.addEventListener('pagehide', autoPause);
+// leaving the page leaves the room (the others see a bot take over)
+window.addEventListener('pagehide', (e) => {
+  if (!e.persisted && online?.inRoom) online.room?.leave().catch(() => {});
+});
 try {
   tg?.onEvent?.('deactivated', autoPause);
 } catch {}
@@ -425,6 +638,16 @@ renderer.setCameraMode?.('orbit');
 ui.showMenu();
 audio.setScene?.('menu');
 requestAnimationFrame(frame);
+
+// ?room=CODE or the Telegram start_param room_CODE: straight into that room's lobby
+{
+  let startParam = null;
+  try {
+    startParam = tg?.initDataUnsafe?.start_param || null;
+  } catch {}
+  const code = NET_ON ? roomCodeFromUrl(location.search, startParam) : null;
+  if (code) openOnline(code);
+}
 
 // debug handle
 window.__BE = {
@@ -529,6 +752,10 @@ if (TEST_MODE) {
     autopilot(on = true) {
       autopilot = !!on;
     },
+    /** QA: stop / resume drawing the 3D scene (the sim and UI keep running). */
+    render(on = true) {
+      qaNoRender = !on;
+    },
     /** Lock the render quality (stops the auto-drop on slow software GPUs). */
     lockQuality(level = 'medium') {
       userPickedQuality = true;
@@ -537,7 +764,7 @@ if (TEST_MODE) {
     /** Run n sim ticks right now with the bot driving (or a fixed `input`) and events
      *  forwarded (fx, HUD, audio). `input` = {left, right, useItem, lookBack}. */
     tick(n = 60, input = null) {
-      if (!race || !running) return this.state();
+      if (!race || !running || net) return this.state(); // online: the shared clock drives the sim
       for (let i = 0; i < n && race.phase !== 'finished'; i++) {
         // edges (useItem / useSkill / reset) only on the first tick of a fixed input
         const fixed = input ? fullInput(i === 0 ? input : { ...input, useItem: false, useSkill: false, reset: false }) : null;
@@ -550,6 +777,10 @@ if (TEST_MODE) {
     /** One-tick button edge ('item' | 'skill' | 'reset'): runs one sim tick right now. */
     press(name) {
       const f = { item: 'useItem', skill: 'useSkill', reset: 'reset' }[name];
+      if (net) {
+        pendingPress = f || null;
+        return this.state();
+      }
       if (!f || !race || !running) return this.state();
       const i = autopilot ? botPlayerInput(true) : fullInput(ui.getInput());
       i[f] = true;
@@ -579,6 +810,30 @@ if (TEST_MODE) {
     },
     get lastReplay() {
       return lastReplay;
+    },
+    /** Online QA: room + race view (null fields when not online). */
+    online() {
+      const rs = online?.room?.state?.() || null;
+      const st = net?.standings?.() || null;
+      return {
+        available: NET_ON,
+        loaded: !!online,
+        view: online?.lobby?.view ?? null,
+        transport: online?.transport?.kind ?? null,
+        status: online?.transport?.status ?? null,
+        room: rs && { code: rs.code, phase: rs.phase, isHost: rs.isHost, me: rs.me, hostId: rs.hostId, cfg: rs.cfg, waiting: rs.waiting, allReady: rs.allReady, players: rs.players.map((p) => ({ id: p.id, name: p.name, hero: p.hero, ready: p.ready, isHost: p.isHost })) },
+        link: online?.room?.code ? online.room.link() : null,
+        racing: !!net,
+        mySlot: net?.mySlot ?? null,
+        hz: net?.hz ?? null,
+        msToStart: net ? net.msToStart() : null,
+        remote: net ? net.remoteKarts() : [],
+        karts: race && net ? race.karts.map((k) => ({ id: k.id, slot: k.gridSlot, name: k.name, hero: k.hero, puppet: k.puppet || false, x: k.x, z: k.z, lap: k.lap, progress: k.progress, finished: k.finished, place: k.place, shieldTicks: k.shieldTicks, boostTicks: k.boostTicks, skillTicks: k.skillTicks ?? 0 })) : [],
+        items: race && net ? race.items.map((it) => ({ id: it.id, type: it.type, owner: it.owner, net: it.net || null })) : [],
+        standings: st && { final: st.final, rows: st.rows.map((r) => ({ rank: r.rank, slot: r.slot, name: r.name, isHuman: r.isHuman, finishTick: r.finishTick, estimated: r.estimated })) },
+        events: netLog.slice(),
+        stats: net ? net.stats() : null,
+      };
     },
   };
 }

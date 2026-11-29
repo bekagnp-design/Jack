@@ -157,7 +157,9 @@ export class BaseTransport {
 /**
  * BroadcastChannel transport. Presence is emulated: 'hello' on join (everyone answers with
  * their meta), a heartbeat every heartbeatMs, members expire after timeoutMs of silence,
- * 'bye' on leave. Loss / latency apply to every incoming message (presence included).
+ * 'bye' on leave. Latency applies to every incoming message; simulated loss only to
+ * broadcast messages (like Supabase, whose presence is a synced state that a dropped
+ * packet cannot lose: a lossy presence heartbeat made healthy members "leave" mid-race).
  */
 export class LocalTransport extends BaseTransport {
   /**
@@ -192,7 +194,7 @@ export class LocalTransport extends BaseTransport {
       this._setStatus('offline');
       return Promise.reject(netError('unavailable', e));
     }
-    this.ch.onmessage = (ev) => this._later(() => this._onRaw(ev.data));
+    this.ch.onmessage = (ev) => this._later(() => this._onRaw(ev.data), ev.data && ev.data.k === 'm');
     this.members.clear();
     this.members.set(this.me.id, { meta: this.me, seen: this.now() });
     this.joined = true;
@@ -251,8 +253,8 @@ export class LocalTransport extends BaseTransport {
     }
   }
 
-  _later(fn) {
-    if (this.loss > 0 && this.rand() < this.loss) return;
+  _later(fn, lossy = true) {
+    if (lossy && this.loss > 0 && this.rand() < this.loss) return;
     const d = this.latencyMs + (this.jitterMs ? this.rand() * this.jitterMs : 0);
     if (d <= 0) fn();
     else setTimeout(fn, d).unref?.();

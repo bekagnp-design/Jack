@@ -26,6 +26,8 @@ export const PING_COUNT = 5;
 export const PING_GAP_MS = 150;
 export const PING_REFRESH_MS = 10000;
 export const DEFAULT_CFG = Object.freeze({ track: 'lake', laps: 3 });
+/** GO and LOBBY are re-sent at these delays (ms) so one lost broadcast cannot strand a guest. */
+export const REPEAT_MS = Object.freeze([350, 900]);
 
 /** Random room code, e.g. "K7QX2M". */
 export function makeRoomCode(rand = Math.random) {
@@ -162,6 +164,21 @@ export function createRoom(opts) {
   let lastGo = null;
   let joined = false; // transport.join resolved (it waits for the first member list)
   let waiting = false; // joined while the host races: wait for the next race
+  let lastWaitGo = '';
+  let repeatTimers = [];
+  /** Send now and again after REPEAT_MS (a newer repeat series cancels the older one). */
+  function sendRepeated(type, d) {
+    for (const t of repeatTimers) clearTimeout(t);
+    repeatTimers = [];
+    transport.send(type, d);
+    for (const ms of REPEAT_MS) {
+      const t = setTimeout(() => {
+        if (phase !== 'left' && hostId === id) transport.send(type, d);
+      }, ms);
+      t.unref?.();
+      repeatTimers.push(t);
+    }
+  }
 
   const emit = (type, ...a) => {
     for (const fn of handlers.get(type) || []) {
@@ -239,6 +256,12 @@ export function createRoom(opts) {
       if (prevHost !== hostId) startPings();
     }
     if (prevHost && prevHost !== hostId) emit('host', hostId, prevHost);
+    // a lost LOBBY broadcast: the host's presence says it is back in the lobby
+    if (phase === 'racing' && hostId !== id && host && host.phase === 'lobby' && prevHost === hostId && lastGo && now() - lastGo.startAtLocal > 5000) {
+      phase = 'lobby';
+      waiting = false;
+      emit('lobby', state());
+    }
     emit('change', state());
   }
 
@@ -275,10 +298,14 @@ export function createRoom(opts) {
 
   function onGo(d, from) {
     if (from !== hostId || !d || typeof d.at !== 'number' || !d.grid || typeof d.grid !== 'object') return;
+    // repeated GO (loss tolerance): already started this one
+    if (lastGo && lastGo.seed === d.seed >>> 0 && lastGo.startAtHost === d.at) return;
+    if (waiting && lastWaitGo === `${d.seed}:${d.at}`) return;
     const mySlot = d.grid[id];
     if (!Number.isInteger(mySlot)) {
       // joined after the start: politely wait for the next race
       waiting = true;
+      lastWaitGo = `${d.seed}:${d.at}`;
       emit('waiting', state());
       emit('change', state());
       return;
@@ -305,6 +332,7 @@ export function createRoom(opts) {
 
   function onLobby(_d, from) {
     if (from !== hostId) return;
+    if (phase === 'lobby' && !waiting) return; // repeated LOBBY
     phase = 'lobby';
     waiting = false;
     emit('lobby', state());
@@ -386,7 +414,7 @@ export function createRoom(opts) {
       phase = 'racing';
       me.ready = false;
       transport.track({ phase: 'racing', ready: false });
-      transport.send(MSG.GO, d);
+      sendRepeated(MSG.GO, d);
       lastGo = { startAtLocal: at, startAtHost: at, seed, track: cfg.track, laps: cfg.laps, grid: { ...grid }, hz, mySlot: grid[id], hostId: id, players: state().players };
       emit('start', { ...lastGo });
       emit('change', state());
@@ -397,7 +425,7 @@ export function createRoom(opts) {
       if (hostId !== id) return false;
       phase = 'lobby';
       transport.track({ phase: 'lobby' });
-      transport.send(MSG.LOBBY, {});
+      sendRepeated(MSG.LOBBY, {});
       emit('lobby', state());
       emit('change', state());
       return true;
@@ -412,7 +440,9 @@ export function createRoom(opts) {
     async leave() {
       if (phase === 'left') return;
       for (const t of pingTimers) clearTimeout(t);
+      for (const t of repeatTimers) clearTimeout(t);
       pingTimers = [];
+      repeatTimers = [];
       if (phase !== 'full') transport.send(MSG.BYE, {});
       phase = 'left';
       for (const u of unsubs) u();

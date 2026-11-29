@@ -301,7 +301,7 @@ export function createNetRace(opts) {
       if (seenBefore(from, e.seq)) continue;
       const s = subjectSlot(e);
       const buf = buffers[s];
-      const delay = buf ? buf.delay : delayFor(stateInterval);
+      const delay = buf ? buf.currentDelay() : delayFor(stateInterval);
       pending.push({ due: msgTick - e.age + delay, e });
     }
   }
@@ -316,7 +316,7 @@ export function createNetRace(opts) {
         if (!msg) continue;
         const tick = unwrapTick(msg.state.tick, race.tick);
         if (kinds[fromSlot] === 'human') {
-          buffers[fromSlot].push(tick, msg.state);
+          buffers[fromSlot].push(tick, msg.state, race.tick);
           const k = race.karts[kartOf(fromSlot)];
           if (k.puppetGone && k.puppet === 'human') k.puppetGone = false;
         }
@@ -330,7 +330,7 @@ export function createNetRace(opts) {
         for (const { slot, state } of b.bots) {
           if (kinds[slot] !== 'bot') continue;
           if (buffers[slot].delay !== delayFor(botInterval)) buffers[slot] = makeBuffer(slot); // human -> bot
-          buffers[slot].push(tick, state);
+          buffers[slot].push(tick, state, race.tick);
         }
       } else if (m.t === MSG.EVENTS) {
         if (!Array.isArray(m.d) || typeof m.d[0] !== 'number') continue;
@@ -578,12 +578,25 @@ export function createNetRace(opts) {
     return transport.send(type, d);
   }
 
+  // Sends are due by tick, but also spaced in wall-clock time: a client that runs many
+  // ticks in one frame (tab back from the background, a slow device catching up) must not
+  // burst a dozen state messages at once (the transports cap at 25/s and would drop them).
+  let stateDue = false;
+  let botsDue = false;
+  let lastStateAt = -1e12;
+  let lastBotsAt = -1e12;
+  const tickMs = 1000 / TICK_RATE;
   function flush() {
     frame++;
     const me = race.karts[race.playerId];
     const over = race.phase === 'finished'; // after the race: slow keep-alive, no bots
     const iv = over ? stateInterval * 4 : stateInterval;
-    if (frame % iv === mySlot % stateInterval) {
+    if (frame % iv === mySlot % stateInterval) stateDue = true;
+    if (!over && isHost() && frame % botInterval === (mySlot + 1) % botInterval) botsDue = true;
+    const wall = now();
+    if (stateDue && wall - lastStateAt >= iv * tickMs * 0.7) {
+      stateDue = false;
+      lastStateAt = wall;
       stateCount++;
       const d = [packKartState(race.tick, recordOf(me))];
       fill(MSG.STATE, d, stateCount % FINISH_EVERY === 0);
@@ -597,7 +610,9 @@ export function createNetRace(opts) {
         send(MSG.EVENTS, d);
       }
     }
-    if (!over && isHost() && frame % botInterval === (mySlot + 1) % botInterval) {
+    if (botsDue && !over && isHost() && wall - lastBotsAt >= botInterval * tickMs * 0.7) {
+      botsDue = false;
+      lastBotsAt = wall;
       const bots = [];
       for (const k of race.karts) if (k.id !== race.playerId && !k.puppet) bots.push({ slot: k.gridSlot, state: recordOf(k) });
       if (bots.length) send(MSG.BOTS, packBotStates(race.tick, bots));
