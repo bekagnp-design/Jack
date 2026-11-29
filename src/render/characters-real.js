@@ -32,16 +32,16 @@ export const VISOR_FOR = { focused: 'down', smug: 'down', angry: 'down', happy: 
 export const HELMET_SPECS = [
   { id: 'doge', ticker: 'DOGE', shell: '#f0a83e', trim: '#fff1d6', suit: '#ff6b3d', acc: 'shibaCrest', accessory: 'two shiba-ear crest fins + cream centre stripe + tail-swoosh decal' },
   { id: 'shib', ticker: 'SHIB', shell: '#e8692a', trim: '#fff4e6', suit: '#e23b3b', acc: 'headband', accessory: 'red headband with two fluttering cloth tails + ear fins' },
-  { id: 'pepe', ticker: 'PEPE', shell: '#5cc84a', trim: '#f6e27a', suit: '#ff6f91', acc: 'browRidges', accessory: 'raised brow ridges over the visor + pink lip decal on the chin guard' },
+  { id: 'pepe', ticker: 'PEPE', shell: '#52c241', trim: '#f6e27a', suit: '#ff6f91', acc: 'browRidges', accessory: 'heavy half-lids over a painted sad-smug stare visor + wide pink lips + jowl cheeks' },
   { id: 'bonk', ticker: 'BONK', shell: '#f0a338', trim: '#fff0d0', suit: '#c4823f', acc: 'batStripe', accessory: 'diagonal bat stripe + bandage cross sticker' },
   { id: 'wif', ticker: 'WIF', shell: '#e2a865', trim: '#fff3df', suit: '#ff8fc0', acc: 'knitBand', accessory: 'pink knit band across the crown with a pom-pom' },
   { id: 'floki', ticker: 'FLOKI', shell: '#9aa3b5', trim: '#fff0d8', suit: '#d98a3a', acc: 'horns', accessory: 'short curved horns on both sides + nose-guard line' },
-  { id: 'brett', ticker: 'BRETT', shell: '#4a8cf5', trim: '#a9cdff', suit: '#ff9f1c', acc: 'hoodFlap', accessory: 'hood-shaped rear fairing flap' },
-  { id: 'popcat', ticker: 'POPCAT', shell: '#f3c67a', trim: '#fff6e8', suit: '#ff4d6d', acc: 'oDecal', accessory: 'round O decal on the chin guard + bell charm on the collar' },
-  { id: 'mog', ticker: 'MOG', shell: '#b9b3ad', trim: '#f2eee8', suit: '#61f3ff', acc: 'pixelVisor', frame: '#61f3ff', accessory: 'pixel-grid visor + cyan edge light strips' },
-  { id: 'mew', ticker: 'MEW', shell: '#fbfaf7', trim: '#ffc2d4', suit: '#7cc7ff', acc: 'tinyEars', accessory: 'tiny pink-tipped ear crest + blue bow decal' },
-  { id: 'turbo', ticker: 'TURBO', shell: '#7fae3a', trim: '#e9d68a', suit: '#ff3b3b', acc: 'goggles', accessory: 'goggles strap over the visor frame + red sweatband stripe' },
-  { id: 'fwog', ticker: 'FWOG', shell: '#9ad977', trim: '#eaf8cf', suit: '#ffb3c7', acc: 'eyeBumps', accessory: 'two asymmetrical eye bumps above the visor' },
+  { id: 'brett', ticker: 'BRETT', shell: '#3f95ff', trim: '#a9cdff', suit: '#ff9f1c', acc: 'hoodFlap', accessory: 'hooded cap: brow band, cheek flaps, tall rear hood + drawstring, white smile on the chin guard' },
+  { id: 'popcat', ticker: 'POPCAT', shell: '#ffd79a', trim: '#fff6e8', suit: '#ff4d6d', acc: 'oDecal', accessory: 'cat ears + big O mouth with tongue on the chin guard + whiskers + gold bell collar' },
+  { id: 'mog', ticker: 'MOG', shell: '#cfd6dc', trim: '#f2eee8', suit: '#61f3ff', acc: 'pixelVisor', frame: '#61f3ff', accessory: 'glowing pixel-grid shades visor + thick cyan edge lights + square chad jaw + swept crest fin' },
+  { id: 'mew', ticker: 'MEW', shell: '#ffd9e8', trim: '#ffc2d4', suit: '#7cc7ff', acc: 'tinyEars', accessory: 'soft pink round ears + curly tail with bulb tip + blue bow + lilac visor' },
+  { id: 'turbo', ticker: 'TURBO', shell: '#8fd13a', trim: '#e9d68a', suit: '#ff3b3b', acc: 'goggles', accessory: 'cyan goggles on a yellow strap + red sweatband + rear spoiler fin' },
+  { id: 'fwog', ticker: 'FWOG', shell: '#a9e06f', trim: '#f4fbd8', suit: '#ff7fa8', acc: 'eyeBumps', accessory: 'two big derpy googly eye bumps + cream chin guard with a pink smile' },
   { id: 'neiro', ticker: 'NEIRO', shell: '#f4c27a', trim: '#fffaf0', suit: '#ff8fab', acc: 'fluff', accessory: 'soft round ear nubs + fluffy tuft ridge' },
   { id: 'pnut', ticker: 'PNUT', shell: '#c8743a', trim: '#f6dcc0', suit: '#e8c07a', acc: 'tailFin', accessory: 'curved squirrel-tail fin on the helmet rear + peanut decal' },
   { id: 'moodeng', ticker: 'MOODENG', shell: '#8f7f9a', trim: '#f2b8c6', suit: '#ffd21f', acc: 'cheeks', accessory: 'pink cheek decals + yellow ring stripe round the base' },
@@ -177,6 +177,86 @@ function aHorn(base, dir, bend, r, len, c, seg = 5, steps = 4) {
   return { g: mergeGeometries(parts.map((p) => p), false), c };
 }
 
+// ---- true-shell surface kit (frogs + cats): points follow the DEFORMED shell (chin guard pushed
+// forward / narrowed), so decals on the chin sit on the real surface. (phi, th) are the usual
+// helmet angles; `off` pushes outwards along the surface normal, in metres.
+const CHIN_Z = { mog: 0.12, pepe: 0.1 }; // chin-guard narrowing (default 0.25; smaller = squarer jaw)
+function deformShell(ux, uy, uz, id) {
+  let x = HR.x * ux;
+  let y = HR.y * uy;
+  let z = HR.z * uz;
+  const w = sstep(0.1, 0.75, ux) * sstep(-0.3, -0.8, uy);
+  x += 0.075 * w;
+  y -= 0.05 * w;
+  z *= 1 - (CHIN_Z[id] ?? 0.25) * w;
+  x -= 0.018 * sstep(0.4, 1, -ux);
+  if (y < -HR.y * 0.8) {
+    y = -HR.y * 0.8 - (y + HR.y * 0.8) * 0.2;
+    x *= 0.92;
+    z *= 0.92;
+  }
+  return [x, y, z];
+}
+function surf(id) {
+  const P = (phi, th) => deformShell(Math.cos(th) * Math.cos(phi), Math.sin(th), Math.cos(th) * Math.sin(phi), id);
+  const V = (a) => new THREE.Vector3(a[0], a[1], a[2]);
+  const frame = (phi, th, off = 0) => {
+    const e = 0.02;
+    const dPhi = V(P(phi + e, th)).sub(V(P(phi - e, th))).normalize();
+    const dTh = V(P(phi, th + e)).sub(V(P(phi, th - e))).normalize();
+    // outward normal: dPhi x dTh points inward on this parametrisation, so flip
+    const n = new THREE.Vector3().crossVectors(dTh, dPhi).normalize();
+    const p = V(P(phi, th)).addScaledVector(n, off);
+    return { p, X: dPhi, Y: dTh, N: n };
+  };
+  const basis = (f) => new THREE.Matrix4().makeBasis(f.X.clone().negate(), f.Y, f.N).setPosition(f.p);
+  return {
+    P,
+    frame,
+    /** ribbon along [[phi, th], ...] */
+    ribbon(pairs, halfW, c, off = 0.004) {
+      const pos = [];
+      const idx = [];
+      const n = pairs.length;
+      for (let i = 0; i < n; i++) {
+        const a = pairs[Math.max(0, i - 1)];
+        const b = pairs[Math.min(n - 1, i + 1)];
+        const t = V(P(b[0], b[1])).sub(V(P(a[0], a[1]))).normalize();
+        const f = frame(pairs[i][0], pairs[i][1], off);
+        const lat = new THREE.Vector3().crossVectors(f.N, t).normalize().multiplyScalar(halfW);
+        for (const sg of [-1, 1]) pos.push(f.p.x + lat.x * sg, f.p.y + lat.y * sg, f.p.z + lat.z * sg);
+      }
+      for (let i = 0; i < n - 1; i++) {
+        const a = i * 2;
+        idx.push(a, a + 2, a + 1, a + 2, a + 3, a + 1);
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setIndex(idx);
+      g.computeVertexNormals();
+      return { g: doubleSide(g), c };
+    },
+    /** flattened ellipsoid sitting on the shell: r = base radius, sc = [along phi, along th, along normal] */
+    ell(phi, th, off, r, sc, c, ws = 9, hs = 6) {
+      const g = new THREE.SphereGeometry(r, ws, hs);
+      g.scale(sc[0], sc[1], sc[2]);
+      g.applyMatrix4(basis(frame(phi, th, off)));
+      return { g, c };
+    },
+    /** flat disc on the shell */
+    disc(phi, th, off, rx, ry, c, seg = 12) {
+      const g = new THREE.CircleGeometry(1, seg);
+      g.scale(rx, ry, 1);
+      g.applyMatrix4(basis(frame(phi, th, off)));
+      return { g, c };
+    },
+  };
+}
+const arcPairs = (phi0, phi1, fn, n = 14) => Array.from({ length: n + 1 }, (_, i) => {
+  const phi = phi0 + ((phi1 - phi0) * i) / n;
+  return [phi, fn(phi)];
+});
+
 const ACCESSORIES = {
   shibaCrest(s) {
     const o = [];
@@ -197,14 +277,150 @@ const ACCESSORIES = {
     return o;
   },
   browRidges(s) {
+    const S = surf(s.id);
     const o = [];
+    const dark = '#2f8f2c';
     for (const z of [-1, 1]) {
-      o.push(aBall(onShell(E(z * 0.42, 0.62), 1.0), 0.034, '#3fa23a', [1.5, 0.5, 0.9], 8, 5));
-      o.push(aBall(onShell(E(z * 0.42, 0.7), 1.0), 0.026, s.shell, [1.2, 0.6, 0.8], 7, 5));
+      // heavy frog lids: wide flattened ellipsoids hugging the top of the visor, overhanging it
+      o.push(S.ell(z * 0.6, 0.6, -0.004, 0.05, [1.2, 0.55, 0.75], dark));
+      o.push(S.ell(z * 0.6, 0.68, -0.012, 0.045, [1.1, 0.5, 0.7], s.shell));
     }
-    o.push(aBall(onShell(E(0, -0.42), 1.01), 0.04, s.suit, [0.6, 0.45, 1.4], 8, 5));
+    // pale lid line along the visor top
+    o.push(S.ribbon(arcPairs(-0.98, 0.98, () => 0.5), 0.0075, '#f6e27a', 0.011));
+    // jowl cheeks widen the lower outline
+    for (const z of [-1, 1]) o.push(S.ell(z * 0.85, -0.3, -0.006, 0.042, [1.0, 0.9, 0.8], s.shell, 9, 6));
+    // wide pink lips on the chin guard with a darker lower lip line
+    o.push(S.ribbon(arcPairs(-0.52, 0.52, (p) => -0.5 + 0.1 * (p / 0.52) ** 2, 12), 0.01, '#ff5d86', 0.004));
+    o.push(S.ribbon(arcPairs(-0.46, 0.46, (p) => -0.545 + 0.08 * (p / 0.46) ** 2, 10), 0.0045, '#b32850', 0.0075));
     return o;
   },
+  hoodFlap(s) {
+    const S = surf(s.id);
+    const o = [];
+    const hood = '#2d63c9';
+    const hood2 = '#3d79e0';
+    // hood: brow band across the front, cheek flaps at the sides, tall rear flap
+    o.push(S.ribbon(arcPairs(-1.55, 1.55, () => 0.6, 20), 0.016, hood, 0.012));
+    for (const z of [-1, 1]) {
+      o.push(S.ell(z * 1.62, 0.06, 0.002, 0.058, [0.8, 1.45, 0.6], hood2));
+      o.push(S.ell(z * 1.12, -0.36, -0.002, 0.026, [1, 1, 1], '#ffffff', 7, 5)); // drawstring bead
+      o.push({ g: tube([0.1, -0.075, z * 0.052], [0.115, -0.13, z * 0.05], 0.004, 4), c: '#ffffff' });
+    }
+    const g = new THREE.SphereGeometry(1, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.55);
+    g.rotateZ(Math.PI / 2);
+    g.scale(0.09, 0.14, 0.14);
+    g.rotateZ(-0.35);
+    g.translate(-0.115, 0.045, 0);
+    o.push({ g, c: hood2 });
+    o.push(aCone([-0.2, 0.06, 0], [-1, 0.35, 0], 0.026, 0.06, s.suit, 6, 1));
+    // wide white smile on the chin guard
+    o.push(S.ribbon(arcPairs(-0.45, 0.45, (p) => -0.54 + 0.15 * (p / 0.45) ** 2, 12), 0.0085, '#ffffff', 0.004));
+    return o;
+  },
+  oDecal(s) {
+    const S = surf(s.id);
+    const o = [];
+    // cat ears: rounded triangles with pink inner
+    for (const z of [-1, 1]) {
+      o.push(aCone(onShell(E(z * 0.8, 1.0), 1.0), [0.1, 1, z * 0.6], 0.056, 0.07, s.shell, 5, 0.5));
+      o.push(aCone(onShell(E(z * 0.8, 1.0), 1.04), [0.1, 1, z * 0.6], 0.032, 0.052, '#ff9fb5', 5, 0.5));
+    }
+    // big O mouth on the chin guard: black ring, deep red mouth, tiny tongue
+    o.push(S.disc(0, -0.46, 0.004, 0.044, 0.05, '#1a1415', 18));
+    o.push(S.disc(0, -0.46, 0.008, 0.031, 0.038, '#7a2a3a', 16));
+    o.push(S.disc(0, -0.5, 0.011, 0.016, 0.01, '#ff8fa8', 10));
+    // whiskers: three per cheek
+    for (const z of [-1, 1]) {
+      for (const [i, th] of [[0, -0.02], [1, -0.14], [2, -0.26]]) {
+        o.push(S.ribbon(arcPairs(z * 1.12, z * 1.5, (p) => th - 0.09 * (i - 1) * ((Math.abs(p) - 1.12) / 0.4), 4), 0.0035, '#2b2b2b', 0.003));
+      }
+    }
+    return o;
+  },
+  pixelVisor(s) {
+    const S = surf(s.id);
+    const o = [];
+    const cy = '#61f3ff';
+    for (const z of [-1, 1]) {
+      o.push({ g: tube(onShell(E(z * 1.22, 0.4), 1.012), onShell(E(z * 1.36, 0.0), 1.012), 0.011, 5), c: cy });
+      o.push({ g: tube(onShell(E(z * 1.36, 0.0), 1.012), onShell(E(z * 1.4, -0.3), 1.012), 0.011, 5), c: cy });
+      o.push({ g: tube(onShell(E(z * 1.22, 0.4), 1.012), onShell(E(z * 1.36, 0.0), 1.012), 0.005, 4), c: '#e6ffff' });
+    }
+    o.push(aCrown(0.5, Math.PI - 0.4, 0.012, cy, 18));
+    // swept-back crest fin
+    o.push(aCone([-0.045, 0.145, 0], [-1, 0.5, 0], 0.034, 0.12, s.shell, 4, 0.3));
+    o.push(aCone([-0.045, 0.145, 0], [-1, 0.5, 0], 0.016, 0.1, cy, 4, 0.34));
+    // chad chin: cyan trim line
+    o.push(S.ribbon(arcPairs(-0.75, 0.75, (p) => -0.62 + 0.05 * (p / 0.75) ** 2, 10), 0.006, cy, 0.004));
+    return o;
+  },
+  tinyEars(s) {
+    const o = [];
+    const S = surf(s.id);
+    for (const z of [-1, 1]) {
+      // soft rounded ears with pink inner
+      const base = onShell(E(z * 0.85, 1.05), 1.0);
+      const dir = new THREE.Vector3(0.05, 1, z * 0.75).normalize();
+      const q = new THREE.Quaternion().setFromUnitVectors(UPV, dir);
+      const ear = new THREE.SphereGeometry(0.05, 10, 7);
+      ear.scale(0.85, 1.0, 0.5);
+      ear.applyQuaternion(q);
+      ear.translate(base[0] + dir.x * 0.035, base[1] + dir.y * 0.035, base[2] + dir.z * 0.035);
+      o.push({ g: ear, c: s.shell });
+      const inner = new THREE.SphereGeometry(0.032, 8, 6);
+      inner.scale(0.8, 0.95, 0.5);
+      inner.applyQuaternion(q);
+      inner.translate(base[0] + dir.x * 0.036 + 0.006, base[1] + dir.y * 0.036, base[2] + dir.z * 0.036);
+      o.push({ g: inner, c: '#ffb3c9' });
+    }
+    // curly tail with a bulb tip rising from the helmet rear
+    const pts = [[-0.14, -0.04, 0], [-0.24, -0.07, 0.01], [-0.33, -0.03, 0.03], [-0.38, 0.05, 0.04], [-0.37, 0.13, 0.03]];
+    for (let i = 0; i < pts.length - 1; i++) o.push({ g: tube(pts[i], pts[i + 1], 0.01 + i * 0.002, 6, 0.01 + (i + 1) * 0.002), c: '#ff9ec4' });
+    o.push({ g: xf(sphere(0.03, 8, 6), pts[pts.length - 1]), c: '#ff7fb0' });
+    // bright blue bow on the right cheek
+    for (const sg of [-1, 1]) {
+      o.push(S.ell(1.6 + sg * 0.14, 0.82, 0.004, 0.034, [1, 1.0, 0.45], '#5fb7ff', 8, 5));
+    }
+    o.push(S.ell(1.6, 0.82, 0.008, 0.016, [1, 1, 0.7], '#2f7fd8', 7, 5));
+    return o;
+  },
+  goggles(s) {
+    const S = surf(s.id);
+    const o = [];
+    // wide yellow strap above the visor, bright red sweatband higher up with white edge lines
+    o.push(S.ribbon(arcPairs(-Math.PI, Math.PI, () => 0.62, 48), 0.0095, '#ffd21f', 0.004));
+    o.push(S.ribbon(arcPairs(-Math.PI, Math.PI, () => 1.0, 40), 0.0095, '#ff3b3b', 0.004));
+    o.push(S.ribbon(arcPairs(-Math.PI, Math.PI, () => 0.9, 40), 0.002, '#ffffff', 0.0075));
+    o.push(S.ribbon(arcPairs(-Math.PI, Math.PI, () => 1.1, 40), 0.002, '#ffffff', 0.0075));
+    for (const z of [-1, 1]) {
+      // goggle housings sit on the strap, lenses face forward
+      o.push(S.ell(z * 0.34, 0.62, 0.006, 0.052, [1, 1, 0.7], '#262932', 10, 7));
+      o.push(S.ell(z * 0.34, 0.62, 0.05, 0.04, [1, 0.95, 0.2], '#7ff3ff', 12, 6));
+      o.push(S.disc(z * 0.34 - z * 0.12, 0.7, 0.062, 0.011, 0.011, '#ffffff', 6));
+    }
+    // spoiler fin at the rear
+    o.push(aCone([-0.085, 0.135, 0], [-1, 0.45, 0], 0.04, 0.15, '#ff3b3b', 4, 0.32));
+    o.push(aCone([-0.09, 0.14, 0], [-1, 0.45, 0], 0.02, 0.12, '#ffd21f', 4, 0.36));
+    return o;
+  },
+  eyeBumps(s) {
+    const S = surf(s.id);
+    const o = [];
+    // derpy googly eyes: big green bumps on the brow with white eyeballs and pupils looking two ways
+    const spec = [[-1, 0.055, 0.56, 0.3, [0.5, 0.7]], [1, 0.068, 0.62, 0.4, [-0.6, -0.5]]];
+    for (const [z, r, th, phi, look] of spec) {
+      o.push(S.ell(z * phi, th, -0.012, r, [1, 1, 1], s.shell, 10, 7));
+      const f = S.frame(z * phi, th, 0);
+      const eye = new THREE.Vector3().copy(f.p).addScaledVector(f.N, r * 0.45);
+      o.push({ g: xf(sphere(r * 0.86, 10, 7), eye.toArray()), c: '#fffdf4' });
+      const pc = eye.clone().addScaledVector(f.N, r * 0.52).addScaledVector(f.X, -look[0] * r * 0.34).addScaledVector(f.Y, look[1] * r * 0.34);
+      o.push({ g: xf(sphere(r * 0.42, 8, 6), pc.toArray()), c: '#18141d' });
+    }
+    // pink smile on the cream chin guard
+    o.push(S.ribbon(arcPairs(-0.42, 0.42, (p) => -0.52 + 0.13 * (p / 0.42) ** 2, 12), 0.0085, '#ff6f9f', 0.004));
+    return o;
+  },
+
   batStripe(s) {
     const pts = [];
     for (let i = 0; i <= 16; i++) {
@@ -231,58 +447,12 @@ const ACCESSORIES = {
     o.push({ g: tube(onShell(E(0, 0.55), 1.02), onShell(E(0, -0.28), 1.03), 0.007, 5), c: s.suit });
     return o;
   },
-  hoodFlap(s) {
-    const g = new THREE.SphereGeometry(1, 12, 7, 0, Math.PI * 2, 0, Math.PI * 0.55);
-    g.rotateZ(Math.PI / 2);
-    g.rotateY(Math.PI);
-    g.scale(0.07, 0.11, 0.115);
-    g.translate(-0.115, 0.0, 0);
-    const o = [{ g, c: '#2d63c9' }];
-    o.push(aCone([-0.17, 0.0, 0], [-1, -0.2, 0], 0.03, 0.06, s.suit, 6, 1));
-    return o;
-  },
-  oDecal(s) {
-    return [aDisc(0.0, -0.42, 0.04, '#1a1415', 1.02), aDisc(0.0, -0.42, 0.026, s.shell, 1.026)];
-  },
-  pixelVisor(s) {
-    const o = [];
-    for (const z of [-1, 1]) {
-      o.push({ g: tube(onShell(E(z * 1.4, 0.35), 1.012), onShell(E(z * 1.7, 0.0), 1.012), 0.006, 4), c: '#61f3ff' });
-      o.push({ g: tube(onShell(E(z * 1.7, 0.0), 1.012), onShell(E(z * 1.8, -0.3), 1.012), 0.006, 4), c: '#61f3ff' });
-    }
-    o.push(aCrown(0.5, Math.PI - 0.4, 0.008, '#61f3ff', 18));
-    return o;
-  },
-  tinyEars(s) {
-    const o = [];
-    for (const z of [-1, 1]) {
-      o.push(aCone(onShell(E(z * 0.95, 1.1), 1.0), [0.05, 1, z * 0.35], 0.03, 0.06, s.shell, 5, 0.5));
-      o.push(aCone(onShell([HR.x * 0.12, HR.y * 0.98, z * 0.06], 1.0), [0.05, 1, z * 0.3], 0.018, 0.05, s.trim, 5, 0.5));
-    }
-    // bow decal on the right side
-    o.push(aCone(onShell(E(2.2, 0.55), 1.01), [-0.5, 0.45, 0.9], 0.03, 0.05, s.suit, 4, 0.5));
-    o.push(aCone(onShell(E(2.2, 0.55), 1.01), [-0.5, -0.1, 0.9], 0.03, 0.05, s.suit, 4, 0.5));
-    o.push(aBall(onShell(E(2.2, 0.55), 1.02), 0.012, '#3a6ea8'));
-    return o;
-  },
-  goggles(s) {
-    const o = [aBand(0.38, 0.045, '#262932', -Math.PI, Math.PI, 36, 1.014), aBand(0.95, 0.04, s.suit, -Math.PI, Math.PI, 30, 1.014)];
-    for (const z of [-1, 1]) {
-      o.push({ g: xf(cyl(0.032, 0.034, 0.03, 10), onShell(E(z * 0.32, 0.72), 1.06), [Math.PI / 2 - 0.3, 0, 0]), c: '#262932' });
-      o.push({ g: xf(cyl(0.024, 0.024, 0.032, 10), onShell(E(z * 0.32, 0.72), 1.075), [Math.PI / 2 - 0.3, 0, 0]), c: '#48c6ea' });
-    }
-    return o;
-  },
-  eyeBumps(s) {
-    const o = [];
-    const spec = [[-1, 0.036, 0.62], [1, 0.044, 0.72]];
-    for (const [z, r, th] of spec) {
-      o.push(aBall(onShell(E(z * 0.34, th), 1.0), r, s.shell, [1, 1, 1], 9, 6));
-      o.push(aDisc(z * 0.34 + z * 0.05, th + 0.02, r * 0.55, '#fffdf4', 1.13, 1, 9));
-      o.push(aDisc(z * 0.34 + z * 0.05, th + 0.02, r * 0.28, '#18141d', 1.2, 1, 7));
-    }
-    return o;
-  },
+
+
+
+
+
+
   fluff(s) {
     const o = [];
     for (const z of [-1, 1]) o.push(aBall(onShell(E(z * 1.0, 0.95), 1.0), 0.04, s.shell, [1, 1.1, 0.7], 8, 6));
@@ -518,21 +688,7 @@ function buildShell(spec, { lite, withDecals, frameColor }) {
     const ux = p.getX(i);
     const uy = p.getY(i);
     const uz = p.getZ(i);
-    let x = HR.x * ux;
-    let y = HR.y * uy;
-    let z = HR.z * uz;
-    // chin guard: pushed forward and down, narrowed
-    const w = sstep(0.1, 0.75, ux) * sstep(-0.3, -0.8, uy);
-    x += 0.075 * w;
-    y -= 0.05 * w;
-    z *= 1 - 0.25 * w;
-    // rear lengthening, flat neck opening
-    x -= 0.018 * sstep(0.4, 1, -ux);
-    if (y < -HR.y * 0.8) {
-      y = -HR.y * 0.8 - (y + HR.y * 0.8) * 0.2;
-      x *= 0.92;
-      z *= 0.92;
-    }
+    const [x, y, z] = deformShell(ux, uy, uz, spec.id);
     p.setXYZ(i, x, y, z);
   }
   g.deleteAttribute('uv');
@@ -581,7 +737,7 @@ function weld(g) {
   const src = g.index;
   for (let i = 0; i < (src ? src.count : pos.count); i++) {
     const vi = src ? src.getX(i) : i;
-    const key = `${pos.getX(vi).toFixed(5)}|${pos.getY(vi).toFixed(5)}|${pos.getZ(vi).toFixed(5)}`;
+    const key = `${Math.round(pos.getX(vi) * 1e5) + 0}|${Math.round(pos.getY(vi) * 1e5) + 0}|${Math.round(pos.getZ(vi) * 1e5) + 0}`; // +0: no "-0" keys at the sphere seam
     let id = map.get(key);
     if (id === undefined) {
       id = out.length / 3;
@@ -650,7 +806,24 @@ const FE = FORE + 0.025; // elbow to glove centre
 const NECK = [-0.105, 0.54, 0];
 const HEAD_OFF = [0.01, 0.125, 0];
 
+// frogs + cats: explicit suit palettes (hard-edged panels, no toon-darkened body colour)
+const SUIT_REAL = {
+  pepe: { main: '#3f9d38', panel: '#ff6f91', pipe: '#f6e27a', pad: '#2c7a2a' },
+  fwog: { main: '#8fcf5a', panel: '#ff7fa8', pipe: '#f4fbd8', pad: '#6aa83e' },
+  turbo: { main: '#5a8f26', panel: '#ff3b3b', pipe: '#ffd21f', pad: '#36581a' },
+  brett: { main: '#2f78e0', panel: '#ff9f1c', pipe: '#ffd08a', pad: '#1f4fa8' },
+  popcat: { main: '#f0c488', panel: '#ff4d6d', pipe: '#fff6e8', pad: '#b9834a' },
+  mog: { main: '#8d9aa8', panel: '#61f3ff', pipe: '#e6ffff', pad: '#5c6874' },
+  mew: { main: '#ffc6dc', panel: '#7cc7ff', pipe: '#ffffff', pad: '#d98fb0' },
+};
 function suitColors(hero, spec) {
+  const ov = SUIT_REAL[hero.id];
+  if (ov) {
+    return {
+      main: new THREE.Color(ov.main), panel: new THREE.Color(ov.panel), pipe: new THREE.Color(ov.pipe), pad: new THREE.Color(ov.pad),
+      dark: new THREE.Color('#1c1d22'), glove: new THREE.Color('#202228'), boot: new THREE.Color('#23242a'), hard: true,
+    };
+  }
   const main = new THREE.Color(hero.colors.main).multiplyScalar(0.55);
   // very bright heroes (white / cream) would glare: tone them down a touch
   const l = lum(main);
@@ -663,6 +836,58 @@ function suitColors(hero, spec) {
     glove: new THREE.Color('#202228'),
     boot: new THREE.Color('#23242a'),
   };
+}
+
+/** hard-edged side panel + piping laid on the torso loft (separate geometry: no vertex colour blending) */
+function torsoPanels(secs, sc, lite) {
+  const out = [];
+  const e = 2 / 2.5;
+  const at = (y, a, lift) => {
+    let i = 0;
+    while (i < secs.length - 2 && y > secs[i + 1].y) i++;
+    const t = (y - secs[i].y) / (secs[i + 1].y - secs[i].y);
+    const L = (k) => secs[i][k] + ((secs[i + 1][k]) - secs[i][k]) * t;
+    const xc = (secs[i].xc || 0) + ((secs[i + 1].xc || 0) - (secs[i].xc || 0)) * t;
+    const c = Math.cos(a);
+    const sn = Math.sin(a);
+    const rx = L('rx');
+    const rz = L('rz');
+    const x = rx * Math.sign(c) * Math.pow(Math.abs(c), e);
+    const z = rz * Math.sign(sn) * Math.pow(Math.abs(sn), e);
+    const n = new THREE.Vector2(x / (rx * rx), z / (rz * rz)).normalize();
+    return [xc + x + n.x * lift, y, z + n.y * lift];
+  };
+  const strip = (side, a0, a1, y0, y1, lift, col, nu = 4, nv = 6) => {
+    const pos = [];
+    const idx = [];
+    for (let j = 0; j <= nv; j++) {
+      for (let i = 0; i <= nu; i++) {
+        const a = side > 0 ? Math.PI / 2 + a0 + ((a1 - a0) * i) / nu : -Math.PI / 2 - a0 - ((a1 - a0) * i) / nu;
+        pos.push(...at(y0 + ((y1 - y0) * j) / nv, a, lift));
+      }
+    }
+    for (let j = 0; j < nv; j++) {
+      for (let i = 0; i < nu; i++) {
+        const a = j * (nu + 1) + i;
+        const b = a + 1;
+        const c = a + nu + 1;
+        const d = c + 1;
+        idx.push(a, b, c, b, d, c);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    return { g: doubleSide(g), c: col };
+  };
+  const nv = lite ? 4 : 7;
+  for (const side of [-1, 1]) {
+    out.push(strip(side, -0.55, 0.55, 0.06, 0.45, 0.007, sc.panel, 3, nv));
+    out.push(strip(side, -0.66, -0.55, 0.05, 0.46, 0.0095, sc.pipe, 1, nv));
+    out.push(strip(side, 0.55, 0.66, 0.05, 0.46, 0.0095, sc.pipe, 1, nv));
+  }
+  return out;
 }
 
 function buildSuit(hero, spec, { lite, withTag, collar }) {
@@ -680,11 +905,13 @@ function buildSuit(hero, spec, { lite, withTag, collar }) {
     g: loftY(secs, { radial: ra(16) }),
     c: (x, y, z, nx, ny, nz) => {
       const az = Math.abs(nz);
+      if (sc.hard) return sc.main;
       if (y > 0.04 && y < 0.46 && az > 0.62) return sc.panel;
       if (y > 0.04 && y < 0.46 && az > 0.5) return sc.pipe;
       return tmp.copy(sc.main);
     },
   });
+  if (sc.hard) for (const pp of torsoPanels(secs, sc, lite)) parts.push(pp);
   // pelvis, thighs, shins, knees
   parts.push({ g: xf(sphere(0.15, ra(12), ra(8)), [0.0, 0.0, 0], [0, 0, 0], [0.78, 0.6, 1.08]), c: sc.main });
   const legSide = [];
@@ -709,7 +936,7 @@ function buildSuit(hero, spec, { lite, withTag, collar }) {
   parts.push({ g: xf(cyl(0.064, 0.078, 0.07, ra(12)), [NECK[0], 0.545, 0]), c: collar || sc.dark });
   parts.push({ g: xf(cyl(0.067, 0.067, 0.014, ra(12)), [NECK[0], 0.585, 0]), c: sc.pipe });
   // shoulder pads / epaulettes
-  for (const s of [-1, 1]) parts.push({ g: dotAt([SHOULDER(s)[0], SHOULDER(s)[1] + 0.012, SHOULDER(s)[2] + s * 0.006], 0.054, ra(8)), c: sc.dark });
+  for (const s of [-1, 1]) parts.push({ g: dotAt([SHOULDER(s)[0], SHOULDER(s)[1] + 0.012, SHOULDER(s)[2] + s * 0.006], 0.054, ra(8)), c: sc.pad || sc.dark });
   // chest belt + buckle
   if (withTag) {
     // number plate on the back, brand tag on the chest
@@ -997,6 +1224,125 @@ function paintFace(ctx, hero, expr, skin) {
 }
 
 // ---------------------------------------------------------------------------------------
+// painted visors (frogs + cats): the resting visor-down state carries the hero's face.
+// canvas 256x128 maps to the visor patch (u: phi -1.04..1.04, v: th -0.31..0.54). null without a DOM.
+function paintVisorArt(id) {
+  const cv = realCanvas(256, 128);
+  const ctx = cv && cv.getContext && cv.getContext('2d');
+  if (!ctx) return null;
+  const W = 256;
+  const H = 128;
+  const EX = [78, 178];
+  const EY = 64;
+  const base = { pepe: ['#16301a', '#0b140c'], fwog: ['#1d3a24', '#0e1a12'], turbo: ['#2b2a14', '#0f0f08'], brett: ['#10264f', '#070d1c'], popcat: ['#33202a', '#150d12'], mew: ['#8d7fe0', '#5a4fb0'] }[id] || ['#10131c', '#07080c'];
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, base[0]);
+  g.addColorStop(1, base[1]);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+  ctx.lineCap = 'round';
+  const ell = (x, y, rx, ry, col) => {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  const glint = (x, y, r) => ell(x, y, r, r, '#ffffff');
+  if (id === 'pepe') {
+    // heavy half-lidded sad-smug stare
+    for (const x of EX) {
+      ell(x, EY + 4, 30, 19, '#f7f7ee');
+      ell(x + 2, EY + 8, 9.5, 9.5, '#07070a');
+      glint(x - 1, EY + 5, 2.6);
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(x, EY + 4, 30, 19, 0, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.fillStyle = '#3f9d38';
+      ctx.fillRect(x - 34, EY - 20, 68, 25); // heavy lid
+      ctx.restore();
+      ctx.strokeStyle = '#13270f';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(x - 32, EY + 5);
+      ctx.lineTo(x + 32, EY + 5);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(19,39,15,0.7)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(x, EY + 12, 24, 0.25, Math.PI - 0.25);
+      ctx.stroke();
+    }
+  } else if (id === 'fwog') {
+    // blushing cheeks + a tiny derp dot-nose: the googly eyes are on the helmet bumps
+    for (const x of [58, 198]) ell(x, EY + 16, 17, 9, 'rgba(255,127,168,0.8)');
+    for (const x of [118, 138]) ell(x, EY + 6, 2.6, 2.6, '#ffb8d0');
+  } else if (id === 'turbo') {
+    // narrow determined eyes under hard brows
+    for (const [i, x] of EX.entries()) {
+      const sg = i === 0 ? 1 : -1;
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(x, EY + 4, 27, 12, sg * 0.12, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.fillStyle = '#fbf5d8';
+      ctx.fillRect(x - 30, EY - 10, 60, 30);
+      ell(x, EY + 4, 8.5, 8.5, '#0a0a0c');
+      glint(x - 2, EY + 1, 2.4);
+      ctx.restore();
+      ctx.strokeStyle = '#ffd21f';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(x - sg * 30, EY - 13 - sg * 4);
+      ctx.lineTo(x + sg * 30, EY - 13 + sg * 6);
+      ctx.stroke();
+    }
+  } else if (id === 'brett') {
+    // big oval white eyes, relaxed lids, reflections
+    for (const x of EX) {
+      ell(x, EY + 2, 25, 24, '#f3f8ff');
+      ell(x + 2, EY + 8, 11, 12, '#0a1530');
+      glint(x - 4, EY + 2, 4.2);
+      ctx.fillStyle = '#10264f';
+      ctx.fillRect(x - 28, EY - 24, 56, 15); // relaxed lid
+      ctx.strokeStyle = '#3f95ff';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(x - 26, EY - 9);
+      ctx.lineTo(x + 26, EY - 9);
+      ctx.stroke();
+    }
+  } else if (id === 'popcat') {
+    // big shiny round eyes
+    for (const x of EX) {
+      ell(x, EY + 2, 19, 21, '#f7f1e6');
+      ell(x, EY + 4, 12, 14, '#14090d');
+      glint(x - 4, EY - 2, 4.5);
+      glint(x + 4, EY + 8, 2);
+    }
+  } else if (id === 'mew') {
+    // huge blue eyes with highlights
+    for (const x of EX) {
+      ell(x, EY + 2, 26, 27, '#fdfbff');
+      ell(x, EY + 4, 19, 21, '#2f6fd8');
+      ell(x, EY + 5, 9.5, 12, '#0b1a3d');
+      glint(x - 7, EY - 6, 5.5);
+      glint(x + 6, EY + 12, 2.6);
+    }
+  }
+  // glassy sheen on the upper edge
+  const sh = ctx.createLinearGradient(0, 0, 0, H * 0.5);
+  sh.addColorStop(0, 'rgba(255,255,255,0.20)');
+  sh.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = sh;
+  ctx.fillRect(0, 0, W, H * 0.5);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+// ---------------------------------------------------------------------------------------
 let heroCache = new Map(); // lite geometry cache per hero (shared between karts)
 
 /**
@@ -1088,8 +1434,41 @@ export function makeCharacterReal(id, o = {}) {
         ctx.lineTo(128, y);
         ctx.stroke();
       }
+      // MOG: bright glowing slit across the mid-line + lit pixels (also fed to the emissive map)
+      const cv2 = realCanvas(128, 64);
+      const c2 = cv2.getContext('2d');
+      c2.fillStyle = '#000';
+      c2.fillRect(0, 0, 128, 64);
+      for (const cx of [c2, ctx]) {
+        cx.fillStyle = '#61f3ff';
+        cx.fillRect(0, 26, 128, 10);
+        cx.fillStyle = '#e6ffff';
+        cx.fillRect(0, 29, 128, 4);
+        cx.fillStyle = '#2f9fb0';
+        for (const [px, py] of [[16, 8], [40, 48], [72, 12], [96, 52], [112, 16], [24, 44]]) cx.fillRect(px, py, 8, 8);
+      }
+      c2.strokeStyle = '#2f8da0';
+      c2.lineWidth = 1;
+      for (let x = 0; x <= 128; x += 8) {
+        c2.beginPath();
+        c2.moveTo(x, 0);
+        c2.lineTo(x, 64);
+        c2.stroke();
+      }
+      const emTex = new THREE.CanvasTexture(cv2);
+      emTex.colorSpace = THREE.SRGBColorSpace;
+      visorMat.emissive = new THREE.Color(0x61f3ff);
+      visorMat.emissiveMap = emTex;
+      visorMat.emissiveIntensity = 0.7;
       pixelTex = new THREE.CanvasTexture(cv);
       pixelTex.colorSpace = THREE.SRGBColorSpace;
+      visorMat.map = pixelTex;
+      visorMat.color.set(0xffffff);
+    }
+  }
+  if (spec.acc !== 'pixelVisor' && SUIT_REAL[spec.id]) {
+    pixelTex = paintVisorArt(spec.id);
+    if (pixelTex) {
       visorMat.map = pixelTex;
       visorMat.color.set(0xffffff);
     }
@@ -1378,6 +1757,7 @@ export function makeCharacterReal(id, o = {}) {
       atlas?.dispose();
       faceTex?.dispose();
       pixelTex?.dispose();
+      visorMat.emissiveMap?.dispose();
     },
   };
   return root;
