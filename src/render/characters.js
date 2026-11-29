@@ -50,12 +50,12 @@ export const CHARACTERS = [
   { id: 'fwog', ticker: 'FWOG', name: 'Fwoggy', species: 'frog', colors: { main: '#9ad977', second: '#eaf8cf', accent: '#ffb3c7', eye: '#1b1030' }, prop: 'none', personality: 'Tiny derpy frog, eyes pointing two ways, somehow always on the racing line.', taunt: 'wat.', cues: ['small pale-green frog', 'eyes pointing two ways', 'tiny smile with tongue tip', 'pink blush'] },
   { id: 'neiro', ticker: 'NEIRO', name: 'Mochi', species: 'shiba-pup', colors: { main: '#f4c27a', second: '#fffaf0', accent: '#ff8fab', eye: '#2a1a10' }, prop: 'fluff', personality: 'Fluffy pup, all cheeks, wags so hard the kart wobbles.', taunt: 'Smol but speedy!', cues: ['fluffy cream shiba pup', 'huge round cheeks', 'fluff tufts', 'pink collar with heart tag'] },
   { id: 'pnut', ticker: 'PNUT', name: 'Nutty', species: 'squirrel', colors: { main: '#c8743a', second: '#f6dcc0', accent: '#e8c07a', eye: '#1e120c' }, prop: 'peanut', personality: 'Twitchy, protective of its peanut, chatters non-stop.', taunt: 'Hands off my peanut!', cues: ['russet squirrel', 'giant tail arc behind the seat', 'peanut hugged to the chest', 'buck teeth', 'ear tufts'] },
-  { id: 'moodeng', ticker: 'MOODENG', name: 'Boing', species: 'pygmy-hippo', colors: { main: '#8f7f9a', second: '#f2b8c6', accent: '#ffd21f', eye: '#1b1030' }, prop: 'none', personality: 'Chubby baby hippo, sassy and bitey, bounces in the seat.', taunt: 'Splash zone, coming through!', cues: ['round baby pygmy hippo', 'wet glossy grey-violet skin', 'pink cheeks', 'open-mouth sass', 'yellow swim ring'] },
+  { id: 'moodeng', ticker: 'MOODENG', name: 'Boing', species: 'pygmy-hippo', colors: { main: '#9a86b4', second: '#f2b8c6', accent: '#ffd21f', eye: '#1b1030' }, prop: 'none', personality: 'Chubby baby hippo, sassy and bitey, bounces in the seat.', taunt: 'Splash zone, coming through!', cues: ['round baby pygmy hippo', 'wet glossy grey-violet skin', 'pink cheeks', 'open-mouth sass', 'yellow swim ring'] },
   { id: 'pengu', ticker: 'PENGU', name: 'Waddles', species: 'penguin', colors: { main: '#26324a', second: '#ffffff', accent: '#ff9f1c', eye: '#111111' }, prop: 'scarf', personality: 'Round, cheerful slider who flaps its flippers on jumps.', taunt: 'Slide left, slide right, slide past you!', cues: ['round navy penguin', 'white face and belly', 'orange beak and feet', 'striped scarf'] },
   { id: 'goat', ticker: 'GOAT', name: 'Sir Gruff', species: 'goat', colors: { main: '#f1eee6', second: '#c9b79a', accent: '#ffc83d', eye: '#3a2a10' }, prop: 'tiny-crown', personality: 'Self-declared greatest of all time, tiny crown always crooked.', taunt: 'Greatest. Of. All. Track.', cues: ['white goat', 'curled golden horns', 'tiny crooked crown', 'goatee', 'royal red cape'] },
   { id: 'not', ticker: 'NOT', name: 'Coinboy', species: 'coin', colors: { main: '#ffc83d', second: '#fff1a8', accent: '#3a8bff', eye: '#1b1030' }, prop: 'arms-legs', personality: 'A grinning gold coin with noodle arms; tap-tap-taps the wheel.', taunt: 'Not even close!', cues: ['gold coin body', 'embossed face', 'blue edge ring', 'noodle arms and legs', 'blue sneakers'] },
   { id: 'dogs', ticker: 'DOGS', name: 'Sketch', species: 'dog', colors: { main: '#ffffff', second: '#1b1b1f', accent: '#38b6ff', eye: '#1b1b1f' }, prop: 'ink-patch', personality: 'Hand-drawn doodle dog, wobbly ink lines, loyal to the pack.', taunt: 'Woof. Drawn to win.', cues: ['white doodle dog', 'thick wobbly ink lines', 'one black ear and eye patch', 'blue collar'] },
-  { id: 'fart', ticker: 'FART', name: 'Puff', species: 'gas-cloud', colors: { main: '#9be15d', second: '#d8f7a8', accent: '#6a3dff', eye: '#1b1030' }, prop: 'none', personality: 'Friendly green cloud buddy, giggles, leaves a harmless trail.', taunt: 'Smell ya later!', cues: ['green puffy cloud', 'swirl cheeks', 'trailing puffs', 'giggly face'] },
+  { id: 'fart', ticker: 'FART', name: 'Puff', species: 'gas-cloud', colors: { main: '#b5e84f', second: '#d8f7a8', accent: '#6a3dff', eye: '#1b1030' }, prop: 'none', personality: 'Friendly green cloud buddy, giggles, leaves a harmless trail.', taunt: 'Smell ya later!', cues: ['green puffy cloud', 'swirl cheeks', 'trailing puffs', 'giggly face'] },
 ];
 
 export const CHARACTER_IDS = CHARACTERS.map((c) => c.id);
@@ -329,6 +329,27 @@ const earPaint = (outer, inner, w, h) => (x, y, z, nx) => {
   const k = Math.pow(Math.max(0, 1 - t), 0.85) * 0.96 + 0.04;
   return nx > 0.25 && t > 0.06 && t < 0.86 && Math.abs(z) < w * k * 0.62 ? inner : outer;
 };
+/** t (0..1) along a curve for a point near it: stripes / tips on tails, horns, scarves (hard colour seams) */
+function curveT(curve, n = 48) {
+  const pts = curve.getSpacedPoints(n);
+  return (x, y, z) => {
+    let best = 0;
+    let bd = Infinity;
+    for (let i = 0; i <= n; i++) {
+      const q = pts[i];
+      const dd = (q.x - x) ** 2 + (q.y - y) ** 2 + (q.z - z) ** 2;
+      if (dd < bd) { bd = dd; best = i; }
+    }
+    return best / n;
+  };
+}
+/** hard-edged spherical cap patch around the direction (az, el) of a unit sphere (angular radius `ang`) */
+function capGeo(az, el, ang, seg = 20, rings = 4) {
+  const g = new THREE.SphereGeometry(1, sg(seg, 8), Math.max(2, Math.round(rings * Math.min(1, SEG + 0.2))), 0, 2 * PI, 0, ang);
+  const d = V(Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az));
+  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(V(0, 1, 0), d));
+  return g;
+}
 const tris = (g) => (g ? (g.index ? g.index.count : g.getAttribute('position').count) / 3 : 0);
 
 // ---------------------------------------------------------------------------------------
@@ -348,12 +369,12 @@ const LOOKS = {
   fwog: { fam: 'frog', size: 0.84, look: [[0.15, -0.42], [-0.2, 0.42]], iris: '#3a5a2a', mouth: 'frog', mouthW: 0.55, tongueTip: true, blush: '#ffb3c7', arm: 0.85, feet: 'frog', belly: true },
   neiro: { fam: 'dog', mask: 'pup', cheek: 0.34, fluff: true, ears: 'pointy', earH: 0.5, size: 0.88, iris: '#9a5a2a', eyeScale: 1.1, blush: '#ffb3c7', mouth: 'dog', mouthOpen: 0.6, tail: 'curl', collar: '#ff8fab', tag: 'heart', feet: 'paw' },
   pnut: { fam: 'squirrel', iris: '#8a4a1a', mouth: 'squirrel', acc: ['peanut'], tail: 'squirrel', feet: 'paw' },
-  moodeng: { fam: 'hippo', iris: '#3a2a40', blush: '#f7a1b8', mouth: 'hippo', tail: 'stub', ring: true, body: 1.14, feet: 'hoof', gloss: true },
+  moodeng: { fam: 'hippo', iris: '#3a2a40', blush: '#ff8fae', mouth: 'hippo', tail: 'stub', ring: true, body: 1.26, feet: 'hoof', gloss: true },
   pengu: { fam: 'penguin', iris: '#1b1030', blush: '#ff9bb5', mouth: 'beak', acc: ['scarf'], feet: 'flipper', tail: 'none' },
   goat: { fam: 'goat', iris: '#e8b53a', goatPupil: true, mouth: 'goat', acc: ['crown', 'goatee', 'horns', 'cape'], tail: 'stub', feet: 'hoof' },
-  not: { fam: 'coin', iris: '#1b1030', mouth: 'coin', arm: 0.5, feet: 'sneaker', sneaker: '#3a8bff' },
+  not: { fam: 'coin', iris: '#1b1030', mouth: 'coin', mouthW: 1.35, blush: '#ff9bb5', arm: 0.72, feet: 'sneaker', sneaker: '#3a8bff' },
   dogs: { fam: 'dog', mask: 'none', cream: '#f4f2f8', tilt: -0.1, ears: 'floppy', skull: [0.95, 0.88, 0.98], snout: [1.3, 1.0, 0.86], patch: true, brows: 'ink', browCol: '#1b1b1f', iris: '#1b1b1f', mouth: 'dog', mouthOpen: 0.5, outlineMul: 1.5, ink: true, tail: 'stub', collar: '#38b6ff', feet: 'paw' },
-  fart: { fam: 'cloud', iris: '#6a3dff', mouth: 'cloud', arm: 1.2, tail: 'puffs', feet: 'none' },
+  fart: { fam: 'cloud', iris: '#6a3dff', mouth: 'cloud', arm: 0.96, tail: 'puffs', feet: 'none' },
 };
 
 // ---------------------------------------------------------------------------------------
@@ -556,25 +577,26 @@ const FAMILY_HEAD = {
     ctx.hr = hr;
     const main = col.main;
     const cream = col.second;
+    const ringCol = '#fff1da';
     const warp = (v) => { const low = sm(0.1, -0.6, v.y); v.z *= 1 + 0.26 * low; v.x += 0.08 * low; };
-    B.add(ball(22, 15, warp, BIGW(), BIGH()), (x, y) => mix(main, cream, sm(-0.03, 0.04, -y + 0.45 * x - 0.3)), { p: C, s: hr });
-    // chubby cheek pouches
-    for (const s of [-1, 1]) B.add(ball(14, 10), cream, { p: [C[0] + 0.42 * R, C[1] - 0.36 * R, s * 0.5 * R], s: [0.34 * R, 0.3 * R, 0.32 * R] });
+    // flat russet skull: the cream face parts are separate ellipsoids so every colour edge is a crisp geometric seam
+    B.add(ball(22, 15, warp, BIGW(), BIGH()), main, { p: C, s: hr });
+    for (const s of [-1, 1]) B.add(ball(14, 10), cream, { p: [C[0] + 0.4 * R, C[1] - 0.4 * R, s * 0.5 * R], s: [0.32 * R, 0.28 * R, 0.3 * R] });
     const S = [C[0] + 0.78 * R, C[1] - 0.22 * R, 0];
-    const Sr = [0.26 * R, 0.22 * R, 0.3 * R];
+    const Sr = [0.3 * R, 0.25 * R, 0.34 * R];
     B.add(ball(14, 10), cream, { p: S, s: Sr });
-    B.add(ball(10, 8), '#5a2a1a', { p: [S[0] + 0.24 * R, S[1] + 0.08 * R, 0], s: [0.07 * R, 0.06 * R, 0.1 * R] });
-    // tufted ears
+    B.add(ball(10, 8), '#5a2a1a', { p: [S[0] + 0.28 * R, S[1] + 0.1 * R, 0], s: [0.08 * R, 0.065 * R, 0.11 * R] });
+    // tufted ears: wide base, cream inner cap, short fur tuft
     for (const s of [-1, 1]) {
-      const p = [C[0] - 0.12 * R, C[1] + 0.86 * R, s * 0.52 * R];
-      B.add(earGeo(0.22 * R, 0.5 * R, 0.4), earPaint(main, '#ffc2a8', 0.22 * R, 0.5 * R), { p, r: [s * 0.3, 0, -0.1] });
-      B.add(cone(0.08 * R, 0.34 * R, 7), shade(main, 0.62), { p: [p[0] - 0.02 * R, p[1] + 0.36 * R, p[2] + s * 0.08 * R], r: [s * 0.45, 0, -0.15] });
+      const p = [C[0] - 0.12 * R, C[1] + 0.84 * R, s * 0.58 * R];
+      B.add(earGeo(0.31 * R, 0.5 * R, 0.45), earPaint(main, ringCol, 0.31 * R, 0.5 * R), { p, r: [s * 0.3, 0, -0.1] });
+      B.add(cone(0.09 * R, 0.2 * R, 6), shade(main, 0.62), { p: [p[0] - 0.02 * R, p[1] + 0.34 * R, p[2] + s * 0.1 * R], r: [s * 0.45, 0, -0.15] });
       ctx.top = Math.max(ctx.top, p[1] + 0.52 * R);
     }
     f.eyes = [-1, 1].map((s) => anchor(C, hr, s * 0.38, 0.16));
     f.e = 0.3 * R;
-    // pale eye rings (squirrel cue)
-    for (const a of f.eyes) B.face(dome(f.e * 1.32, 16, 2), cream, a, { out: -0.012 * R, s: [0.14, 1, 1] });
+    // pale eye rings (squirrel cue): smaller, lighter than the muzzle so they never fuse with it
+    for (const a of f.eyes) B.face(dome(f.e * 1.22, 14, 2), ringCol, a, { out: -0.017 * R, s: [0.1, 1, 1] });
     f.mouthAt = anchor(S, Sr, 0, -0.62);
   },
 
@@ -583,28 +605,31 @@ const FAMILY_HEAD = {
     const hr = [R * 1.0, R * 0.9, R * 1.08];
     ctx.hr = hr;
     const main = col.main;
-    const light = shade(main, 1.22);
-    B.add(ball(22, 15, null, BIGW(), BIGH()), (x, y) => mix(main, shade(main, 1.12), sm(0.2, 1, y)), { p: C, s: hr });
+    const pink = col.second;
+    const pinkDk = '#e596b0';
+    B.add(ball(22, 15, null, BIGW(), BIGH()), (x, y) => mix(main, shade(main, 1.1), sm(0.2, 1, y)), { p: C, s: hr });
     const M = [C[0] + 0.62 * R, C[1] - 0.36 * R, 0];
     const Mr = [0.6 * R, 0.52 * R, 0.98 * R];
     const mw = (v) => { v.y *= 1 + 0.12 * sm(0.2, 1, v.y); };
-    B.add(ball(18, 12, mw), (x, y, z) => mix(light, '#d9b3c8', sm(0.2, 0.9, Math.abs(z)) * 0.6), { p: M, s: Mr });
+    // wide flat snout: pale pink upper muzzle + deeper pink lower band (hard two-band toon step, geometric seam)
+    B.add(ball(18, 12, mw), pink, { p: M, s: Mr });
+    B.add(ball(16, 10), pinkDk, { p: [M[0] + 0.05 * R, M[1] - 0.2 * R, 0], s: [0.55 * R, 0.34 * R, 0.9 * R] });
+    // nose bridge / brow ridge over the nostrils
+    B.add(ball(10, 7), shade(pink, 0.94), { p: [M[0] + 0.12 * R, M[1] + 0.47 * R, 0], s: [0.3 * R, 0.1 * R, 0.62 * R] });
     for (const s of [-1, 1]) {
-      // nostrils on top of the muzzle
-      B.face(dome(0.08 * R, 10, 2), '#3a2a40', anchor(M, Mr, s * 0.22, 0.62), { out: -0.004 * R, s: [0.3, 0.7, 1] });
-      // tiny round ears with pink inside
-      const ep = [C[0] - 0.25 * R, C[1] + 0.82 * R, s * 0.6 * R];
-      B.add(ball(12, 9), main, { p: ep, s: [0.12 * R, 0.17 * R, 0.13 * R], r: [s * 0.4, 0, 0] });
-      B.add(ball(8, 6), '#e08aa6', { p: [ep[0] + 0.07 * R, ep[1] - 0.01 * R, ep[2]], s: [0.04 * R, 0.1 * R, 0.08 * R], r: [s * 0.4, 0, 0], decal: true });
-    }
-    // wet glossy shine (sharp white highlights)
-    for (const z of [-1, 1]) for (const [p, s] of [[[C[0] + 0.05 * R, C[1] + 0.86 * R, z * 0.3 * R], [0.06, 0.05, 0.16]], [[C[0] + 0.42 * R, C[1] + 0.58 * R, z * 0.55 * R], [0.06, 0.05, 0.07]], [[M[0] + 0.25 * R, M[1] + 0.47 * R, z * 0.5 * R], [0.06, 0.06, 0.18]]]) {
-      B.add(ball(8, 4), PURE, { p, s: [s[0] * R, s[1] * R, s[2] * R], r: [z * 0.5, 0, -0.4], decal: true });
+      // big oval nostrils on top of the muzzle
+      B.face(dome(0.17 * R, 12, 2), '#3a2a40', anchor(M, Mr, s * 0.26, 0.68), { out: -0.004 * R, s: [0.3, 0.8, 1] });
+      // ears: bigger, set outward so they break the head silhouette, pink inside
+      const ep = [C[0] - 0.28 * R, C[1] + 0.8 * R, s * 0.76 * R];
+      B.add(ball(12, 9), main, { p: ep, s: [0.17 * R, 0.24 * R, 0.19 * R], r: [s * 0.5, 0, 0] });
+      B.add(ball(8, 6), pinkDk, { p: [ep[0] + 0.1 * R, ep[1] - 0.01 * R, ep[2] - s * 0.01 * R], s: [0.06 * R, 0.15 * R, 0.12 * R], r: [s * 0.5, 0, 0], decal: true });
+      // small crisp wet speculars (on the skull / muzzle surface)
+      B.face(dome(0.05 * R, 8, 1), PURE, anchor(M, Mr, s * 0.55, 0.66), { out: -0.002 * R, s: [0.2, 1, 1.4], roll: -s * 0.3 });
     }
     f.eyes = [-1, 1].map((s) => anchor(C, hr, s * 0.42, 0.38));
     f.e = 0.27 * R;
     f.mouthAt = anchor(M, Mr, 0, -0.38);
-    f.blushAt = (s) => anchor(M, Mr, s * 0.72, 0.0);
+    f.blushAt = (s) => anchor(M, Mr, s * 0.74, 0.0);
     f.wide = true;
     void L;
   },
@@ -614,23 +639,18 @@ const FAMILY_HEAD = {
     const hr = [R * 1.0, R * 0.96, R * 1.04];
     ctx.hr = hr;
     const navy = col.main;
-    const eyeDirs = [-1, 1].map((s) => V(Math.cos(0.12) * Math.cos(s * 0.36), Math.sin(0.12), Math.cos(0.12) * Math.sin(s * 0.36)));
-    const _d = V(0, 0, 0);
-    B.add(ball(22, 15, null, BIGW(), BIGH()), (x, y, z) => {
-      _d.set(x, y, z).normalize();
-      let w = 0;
-      for (const ed of eyeDirs) w = Math.max(w, sm(0.8, 0.86, _d.dot(ed)));
-      w = Math.max(w, sm(0.18, 0.26, x) * sm(0.15, 0.05, y));
-      return mix(navy, col.second, w);
-    }, { p: C, s: hr });
-    // crest tuft
-    for (const [dz, rz] of [[-0.06, -0.5], [0.06, -0.3]]) B.add(cone(0.07 * R, 0.3 * R, 7), navy, { p: [C[0] + 0.05 * R, C[1] + 1.02 * R, dz * R], r: [0, 0, rz] });
+    const maskCol = '#fffdf4';
+    // navy head (cap + sides + back); the white heart-shaped face mask is made of crisp spherical-cap patches
+    B.add(ball(22, 15, null, BIGW(), BIGH()), (x, y) => mix(navy, '#3a4a6c', sm(0.25, 1, y) * 0.55), { p: C, s: hr });
+    for (const [az, el, ang, k] of [[-0.3, 0.16, 0.6, 1.004], [0.3, 0.16, 0.6, 1.005], [0, -0.3, 0.74, 1.006]]) {
+      B.add(capGeo(az, el, ang, 26, 5), maskCol, { p: C, s: [hr[0] * k, hr[1] * k, hr[2] * k], decal: true });
+    }
     f.eyes = [-1, 1].map((s) => anchor(C, hr, s * 0.36, 0.12));
     f.e = 0.27 * R;
-    f.lid = col.second;
+    f.lid = maskCol;
     f.mouthAt = anchor(C, hr, 0, -0.12);
     f.blushAt = (s) => anchor(C, hr, s * 0.62, -0.18);
-    ctx.top = C[1] + 1.18 * R;
+    ctx.top = C[1] + 1.04 * R;
   },
 
   goat(ctx) {
@@ -639,20 +659,20 @@ const FAMILY_HEAD = {
     ctx.hr = hr;
     const main = col.main;
     B.add(ball(22, 15, null, BIGW(), BIGH()), (x, y) => mix(main, shade(main, 0.9), sm(-0.2, -0.9, y)), { p: C, s: hr });
-    // long snout angled down
-    const S = [C[0] + 0.66 * R, C[1] - 0.42 * R, 0];
-    const Sr = [0.5 * R, 0.4 * R, 0.42 * R];
-    B.add(ball(14, 10), main, { p: S, s: Sr, r: [0, 0, -0.35] });
-    const nose = [S[0] + 0.42 * R, S[1] - 0.02 * R, 0];
-    B.add(ball(12, 9), '#e9b8b0', { p: nose, s: [0.14 * R, 0.17 * R, 0.24 * R], r: [0, 0, -0.35] });
+    // long narrow muzzle (a tall oval seen face-on): small dark two-nostril nose up top, smile below, chin bump
+    const S = [C[0] + 0.62 * R, C[1] - 0.5 * R, 0];
+    const Sr = [0.5 * R, 0.42 * R, 0.27 * R];
+    B.add(ball(14, 10), main, { p: S, s: Sr });
+    B.add(ball(10, 8), shade(main, 0.94), { p: [S[0] + 0.28 * R, S[1] - 0.36 * R, 0], s: [0.24 * R, 0.14 * R, 0.2 * R] });
+    const nose = [S[0] + Sr[0] * 0.9, S[1] + 0.2 * R, 0];
+    B.add(ball(10, 8), '#8e4a5c', { p: nose, s: [0.09 * R, 0.075 * R, 0.17 * R] });
     for (const s of [-1, 1]) {
-      B.add(ball(6, 5), '#5a3a3a', { p: [nose[0] + 0.1 * R, nose[1] + 0.03 * R, s * 0.08 * R], s: [0.03 * R, 0.04 * R, 0.03 * R], decal: true });
-      // floppy side ears
-      B.add(ball(12, 9, (v) => { v.z *= 1 + 0.3 * sm(0, 1, v.z * Math.sign(s)); }), main, { p: [C[0] - 0.05 * R, C[1] + 0.18 * R, s * 1.0 * R], s: [0.18 * R, 0.1 * R, 0.34 * R], r: [s * -0.45, 0, 0] });
-      B.add(ball(8, 6), '#f2c6c0', { p: [C[0] + 0.0 * R, C[1] + 0.17 * R, s * 1.05 * R], s: [0.1 * R, 0.04 * R, 0.22 * R], r: [s * -0.45, 0, 0], decal: true });
+      B.add(ball(6, 5), '#3a1a24', { p: [nose[0] + 0.075 * R, nose[1] + 0.0 * R, s * 0.085 * R], s: [0.03 * R, 0.04 * R, 0.04 * R], decal: true });
+      // floppy side ears hanging down and out, tan-pink inside
+      B.add(ball(12, 9, (v) => { v.z *= 1 + 0.3 * sm(0, 1, v.z * Math.sign(s)); }), (x, y, z) => (x > 0.4 ? col.second : main), { p: [C[0] - 0.04 * R, C[1] + 0.12 * R, s * 0.98 * R], s: [0.17 * R, 0.1 * R, 0.26 * R], r: [s * 0.8, 0, 0] });
     }
-    f.mouthAt = anchor(S, Sr, 0, -0.72);
-    f.eyes = [-1, 1].map((s) => anchor(C, hr, s * 0.44, 0.2));
+    f.mouthAt = anchor(S, [Sr[0] * 1.07, Sr[1] * 1.07, Sr[2] * 1.07], 0, -0.1);
+    f.eyes = [-1, 1].map((s) => anchor(C, hr, s * 0.42, 0.2));
     f.e = 0.27 * R;
   },
 
@@ -661,31 +681,48 @@ const FAMILY_HEAD = {
     const Rc = R * 1.28;
     const Cc = [0, Rc * 0.98, 0];
     ctx.C = Cc;
-    const th = 0.3 * Rc;
-    // bevelled coin: lathe around x (profile [x, r])
-    const prof = [[-th / 2, 0], [-th / 2, Rc * 0.8], [-th / 2 - 0.012, Rc * 0.84], [-th / 2, Rc * 0.9], [-th * 0.42, Rc * 0.98], [-th * 0.3, Rc], [th * 0.3, Rc], [th * 0.42, Rc * 0.98], [th / 2, Rc * 0.9], [th / 2 + 0.012, Rc * 0.84], [th / 2, Rc * 0.8], [th / 2, 0]];
-    const lathe = new THREE.LatheGeometry(prof.map(([x, r]) => new THREE.Vector2(Math.max(0.0005, r), x)), sg(36, 16));
+    const th = 0.46 * Rc;
+    // bevelled, chunky coin: lathe around x (profile [x, r])
+    const prof = [[-th / 2, 0], [-th / 2, Rc * 0.8], [-th / 2 - 0.012, Rc * 0.84], [-th / 2, Rc * 0.9], [-th * 0.44, Rc * 0.98], [-th * 0.34, Rc], [th * 0.34, Rc], [th * 0.44, Rc * 0.98], [th / 2, Rc * 0.9], [th / 2 + 0.012, Rc * 0.84], [th / 2, Rc * 0.8], [th / 2, 0]];
+    const LS = SEG >= FULL_SEG ? 36 : 24;
+    const lathe = new THREE.LatheGeometry(prof.map(([x, r]) => new THREE.Vector2(Math.max(0.0005, r), x)), LS);
     lathe.rotateZ(-PI / 2);
     const gold = col.main;
     const goldDk = shade(col.main, 0.78);
+    const reed = '#d49a1c';
     B.add(lathe, (x, y, z) => {
       const r = Math.hypot(y, z);
-      if (r > Rc * 0.97) { // reeded edge: alternating stripes + blue band in the middle
-        if (Math.abs(x) < th * 0.14) return col.accent;
-        return Math.sin(Math.atan2(z, y) * 36) > 0 ? gold : goldDk;
+      if (r > Rc * 0.97) { // reeded edge band: alternating stripes in a darker gold
+        const k = Math.floor(((Math.atan2(z, y) / (2 * PI) + 1) % 1) * LS + 0.02);
+        return k % 2 ? gold : reed;
       }
       if (r > Rc * 0.82 && r < Rc * 0.86) return goldDk; // engraved ring
       if (r > Rc * 0.86) return shade(gold, 1.1);
       return mix(gold, shade(gold, 1.12), sm(-0.3, 0.6, y / Rc));
     }, { p: Cc });
-    // blue inset ring on the face + sheen
-    B.add(new THREE.TorusGeometry(0.74 * Rc, 0.025 * Rc, 6, sg(36, 12)), col.accent, { p: [Cc[0] + th / 2 + 0.004, Cc[1], 0], r: [0, PI / 2, 0], decal: true });
+    // concentric blue inset ring + white pinstripe, front and back
+    const emboss = '#b77a0a';
+    for (const sx of [1, -1]) {
+      const xs = Cc[0] + sx * (th / 2 + 0.004);
+      B.add(new THREE.RingGeometry(0.68 * Rc, 0.76 * Rc, sg(44, 24)), col.accent, { p: [xs, Cc[1], 0], r: [0, sx * PI / 2, 0], decal: true });
+      B.add(new THREE.RingGeometry(0.625 * Rc, 0.65 * Rc, sg(44, 24)), PURE, { p: [xs + sx * 0.002, Cc[1], 0], r: [0, sx * PI / 2, 0], decal: true });
+      // bold stamped "N" (plain letter shape, our own): two stems + a diagonal, darker gold
+      const H = 0.27 * Rc;
+      const W = 0.25 * Rc;
+      const t = 0.085 * Rc;
+      const yN = Cc[1] + (sx > 0 ? 0.46 : 0.0) * Rc;
+      const xN = xs + sx * 0.004;
+      B.add(new THREE.BoxGeometry(0.02 * Rc, H, t), emboss, { p: [xN, yN, -sx * (W / 2 - t / 2)], decal: true });
+      B.add(new THREE.BoxGeometry(0.02 * Rc, H, t), emboss, { p: [xN, yN, sx * (W / 2 - t / 2)], decal: true });
+      const dl = Math.hypot(H * 0.92, W - t);
+      B.add(new THREE.BoxGeometry(0.02 * Rc, dl, t * 0.95), emboss, { p: [xN, yN, 0], r: [Math.atan2(W - t, H * 0.92) * sx, 0, 0], decal: true });
+    }
     const fa = { c: [Cc[0] + th / 2 - 0.03 * Rc, Cc[1], 0], r: [0.03 * Rc, Rc, Rc] };
-    f.eyes = [-1, 1].map((s) => anchor(fa.c, fa.r, s * 0.3, 0.2));
-    f.mouthAt = anchor(fa.c, fa.r, 0, -0.32);
-    f.e = 0.25 * Rc;
+    f.eyes = [-1, 1].map((s) => anchor(fa.c, fa.r, s * 0.34, -0.02));
+    f.mouthAt = anchor(fa.c, fa.r, 0, -0.4);
+    f.e = 0.21 * Rc;
     f.lid = col.second;
-    f.blushAt = (s) => anchor(fa.c, fa.r, s * 0.52, -0.12);
+    f.blushAt = (s) => anchor(fa.c, fa.r, s * 0.62, -0.22);
     ctx.top = Cc[1] + Rc;
     ctx.coinR = Rc;
     void L;
@@ -694,24 +731,35 @@ const FAMILY_HEAD = {
   cloud(ctx) {
     const { B, R, C, f, col } = ctx;
     const main = col.main;
-    const lightTop = (x, y) => mix(main, col.second, sm(0.1, 0.95, y));
+    const shadowC = '#4aa63a';
+    const toonCol = (x, y) => mix(mix(shadowC, main, sm(-0.7, -0.1, y)), col.second, sm(0.15, 0.85, y) * 0.95);
+    // a clear scalloped cloud crown: big overlapping blobs of varied size, smooth normals
     const puffs = [
-      [0, 0, 0, 1.0], [-0.15, 0.62, 0.42, 0.56], [-0.15, 0.64, -0.42, 0.56], [-0.3, 0.1, 0.8, 0.52], [-0.3, 0.1, -0.8, 0.52],
-      [-0.45, 0.7, 0, 0.62], [0.12, 0.72, 0, 0.42], [0.1, -0.45, 0.6, 0.42], [0.1, -0.45, -0.6, 0.42],
+      [0, 0, 0, 1.0],
+      [-0.2, 0.74, 0, 0.62], [0.0, 0.6, 0.66, 0.56], [0.0, 0.6, -0.66, 0.56],
+      [-0.15, 0.05, 1.0, 0.58], [-0.15, 0.05, -1.0, 0.58], [-0.75, 0.25, 0, 0.75],
+      [0.05, -0.62, 0.72, 0.5], [0.05, -0.62, -0.72, 0.5],
     ];
-    for (const [x, y, z, r] of puffs) B.add(ball(r > 0.9 ? 22 : 12, r > 0.9 ? 15 : 9, null, r > 0.9 ? BIGW() : 6, r > 0.9 ? BIGH() : 4), lightTop, { p: [C[0] + x * R, C[1] + y * R, z * R], s: [r * R, r * R, r * R] });
+    for (const [x, y, z, r] of puffs) {
+      const big = r > 0.9;
+      B.add(ball(big ? 22 : 13, big ? 15 : 9, null, big ? BIGW() : 7, big ? BIGH() : 5), toonCol, { p: [C[0] + x * R, C[1] + y * R, z * R], s: [r * R, r * R, r * R] });
+    }
     const fa = [C[0], C[1], 0];
     const fr = [R, R, R];
     f.eyes = [-1, 1].map((s) => anchor(fa, fr, s * 0.32, 0.14));
     f.mouthAt = anchor(fa, fr, 0, -0.3);
     f.e = 0.29 * R;
-    // swirl cheeks
+    // swirl cheeks: pink blush disc + a thick, big violet spiral
     for (const s of [-1, 1]) {
+      const a = anchor(fa, fr, s * 0.72, -0.2);
+      B.face(dome(0.21 * R, 14, 2), '#ff9bb5', a, { out: -0.012 * R, s: [0.12, 1, 0.9] });
       const pts = [];
-      for (let j = 0; j <= 14; j++) { const t = j / 14; const a = t * 3.6 * PI * s; const rr = 0.13 * R * t; pts.push(V(0.004, rr * Math.sin(a), rr * Math.cos(a))); }
-      B.face(tube(pts, 0.016 * R, 16, 4), col.accent, anchor(fa, fr, s * 0.66, -0.2), { out: -0.004 * R });
+      for (let j = 0; j <= 16; j++) { const t = j / 16; const ang = t * 3.2 * PI * s; const rr = 0.19 * R * t; pts.push(V(0.012 * R, rr * Math.sin(ang), rr * Math.cos(ang))); }
+      B.face(tube(pts, 0.036 * R, 18, 4), col.accent, a, { out: 0.002 * R });
     }
-    ctx.top = C[1] + 1.32 * R;
+    // a tiny glint on the upper blob
+    B.face(dome(0.07 * R, 8, 1), PURE, anchor([C[0] - 0.2 * R, C[1] + 0.74 * R, 0], [0.62 * R, 0.62 * R, 0.62 * R], 0.5, 0.75), { out: -0.004 * R, s: [0.2, 1.3, 0.8] });
+    ctx.top = C[1] + 1.36 * R;
   },
 };
 
@@ -837,43 +885,50 @@ const HEAD_ACC = {
   },
   crown(ctx) {
     const { B, R, C, hr, col } = ctx;
-    const cp = [C[0] - 0.08 * R, C[1] + hr[1] * 0.96, 0.12 * R];
-    const cr = [0.25, 0, 0.32];
+    const cp = [C[0] - 0.08 * R, C[1] + hr[1] * 0.93, 0.0];
+    const cr = [0.2, 0, 0.12]; // ~12 degree crooked tilt
     const gold = col.accent;
-    const band = new THREE.CylinderGeometry(0.3 * R, 0.27 * R, 0.2 * R, sg(18, 8), 1, true);
+    const band = new THREE.CylinderGeometry(0.42 * R, 0.37 * R, 0.3 * R, sg(18, 8), 1, true);
     B.add(band, (x, y) => mix(shade(gold, 0.85), gold, sm(-0.1 * R, 0.1 * R, y)), { p: cp, r: cr });
     const _eul = new THREE.Euler(...cr);
-    for (let i = 0; i < 5; i++) {
-      const a = (i / 5) * 2 * PI;
-      const lp = V(Math.cos(a) * 0.285 * R, 0.17 * R, Math.sin(a) * 0.285 * R).applyEuler(_eul);
-      B.add(cone(0.07 * R, 0.2 * R, 6), gold, { p: [cp[0] + lp.x, cp[1] + lp.y, cp[2] + lp.z], r: cr });
-      const tp = V(Math.cos(a) * 0.285 * R, 0.29 * R, Math.sin(a) * 0.285 * R).applyEuler(_eul);
-      B.add(ball(5, 3, null, 5, 3), shade(gold, 1.25), { p: [cp[0] + tp.x, cp[1] + tp.y, cp[2] + tp.z], s: [0.035 * R, 0.035 * R, 0.035 * R] });
+    // three big points; tips are decals so the outline hull does not spike around them
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * 2 * PI + 0.5;
+      const lp = V(Math.cos(a) * 0.4 * R, 0.33 * R, Math.sin(a) * 0.4 * R).applyEuler(_eul);
+      B.add(cone(0.15 * R, 0.38 * R, 6), gold, { p: [cp[0] + lp.x, cp[1] + lp.y, cp[2] + lp.z], r: cr, decal: true });
+      const tp = V(Math.cos(a) * 0.4 * R, 0.54 * R, Math.sin(a) * 0.4 * R).applyEuler(_eul);
+      B.add(ball(5, 3, null, 5, 3), shade(gold, 1.25), { p: [cp[0] + tp.x, cp[1] + tp.y, cp[2] + tp.z], s: [0.06 * R, 0.06 * R, 0.06 * R], decal: true });
     }
-    const gp = V(0.3 * R, 0, 0).applyEuler(_eul);
-    B.add(new THREE.OctahedronGeometry(0.07 * R, 0), '#ff3864', { p: [cp[0] + gp.x, cp[1] + gp.y, cp[2] + gp.z], s: [0.6, 1, 1] });
-    ctx.top = Math.max(ctx.top, cp[1] + 0.34 * R);
+    const gp = V(0.42 * R, 0, 0).applyEuler(_eul);
+    B.add(new THREE.OctahedronGeometry(0.09 * R, 0), '#ff3864', { p: [cp[0] + gp.x, cp[1] + gp.y, cp[2] + gp.z], s: [0.6, 1, 1] });
+    ctx.top = Math.max(ctx.top, cp[1] + 0.58 * R);
   },
   horns({ B, R, C, hr, col }) {
+    // thick swept-back curls in the vertical plane (mirrored exactly), tips pointing back and down
     for (const s of [-1, 1]) {
-      const O = [C[0] - 0.12 * R, C[1] + 0.58 * R, s * 0.78 * R];
-      const pts = [];
-      for (let i = 0; i <= 14; i++) {
-        const t = i / 14;
-        const th = 0.35 + t * 1.8 * PI;
-        const rr = 0.5 * R * (1 - 0.55 * t);
-        pts.push(V(O[0] - rr * Math.cos(th) * 0.85, O[1] + rr * Math.sin(th), O[2] + s * (0.05 * R + 0.36 * R * t)));
-      }
-      B.add(taper(pts, (t) => 0.16 * R * (1 - 0.7 * t), 18, 7), (x, y, z) => {
-        const ring = Math.sin((x * 3 + y * 5 + z * 2) * 70) > 0.6;
-        return ring ? shade(col.accent, 0.8) : mix(col.accent, '#fff0b8', 0.25);
+      const b = [C[0] - 0.02 * R, C[1] + 0.58 * R, s * 0.62 * R];
+      const pts = [
+        V(b[0], b[1] - 0.05 * R, b[2] - s * 0.04 * R),
+        V(b[0] - 0.04 * R, b[1] + 0.3 * R, b[2] + s * 0.12 * R),
+        V(b[0] - 0.24 * R, b[1] + 0.54 * R, b[2] + s * 0.3 * R),
+        V(b[0] - 0.55 * R, b[1] + 0.5 * R, b[2] + s * 0.46 * R),
+        V(b[0] - 0.78 * R, b[1] + 0.24 * R, b[2] + s * 0.52 * R),
+      ];
+      const tOf = curveT(new THREE.CatmullRomCurve3(pts), 40);
+      B.add(taper(pts, (t) => 0.2 * R * (1 - 0.75 * t) + 0.04 * R, 14, 6), (x, y, z) => {
+        const t = tOf(x, y, z);
+        const ring = t > 0.1 && t < 0.82 && Math.floor(t * 9) % 2 === 0;
+        return ring ? shade(col.accent, 0.84) : mix(col.accent, '#fff0b8', 0.25);
       }, {});
     }
     void hr;
   },
   goatee({ B, R, C, col }) {
-    const p = [C[0] + 0.7 * R, C[1] - 0.92 * R, 0];
-    B.add(cone(0.13 * R, 0.42 * R, 10), (x, y) => mix(col.second, shade(col.second, 1.15), sm(-0.2 * R, 0.2 * R, y)), { p, r: [PI, 0, 0.3] });
+    // chunky beard under the chin: rounded teardrop + a tuft at the front (no sharp tips -> clean outline)
+    const x0 = C[0] + 0.76 * R;
+    const y0 = C[1] - 1.08 * R;
+    B.add(ball(10, 8), (x, y) => mix(shade(col.second, 0.88), shade(col.second, 1.1), sm(-0.8, 0.6, y)), { p: [x0, y0, 0], s: [0.2 * R, 0.3 * R, 0.17 * R] });
+    B.add(ball(8, 6), shade(col.second, 0.78), { p: [x0 + 0.1 * R, y0 - 0.26 * R, 0], s: [0.1 * R, 0.14 * R, 0.09 * R] });
   },
   bandage({ B, R, C }) {
     // white plaster cross on the left ear base
@@ -928,7 +983,7 @@ function eye(F, f, a, i, st, hero) {
   const iris = C(f.iris);
   const irisDk = shade(f.iris, 0.45);
   F.face(dome(pr, 12, 2, 0, 2 * PI, ES - 4), (x, y) => mix(iris, irisDk, sm(-0.5 * pr, 0.6 * pr, y)), a, { out, off: [px, py, pz], s: [0.3, 1, 1] });
-  if (f.goatPupil) F.face(rbox(0.02 * e, pr * 0.42, pr * 1.3, 0.5), INK, a, { out, off: [px + 0.3 * pr, py, pz] });
+  if (f.goatPupil) F.face(rbox(0.02 * e, pr * 0.7, pr * 1.7, 0.5), INK, a, { out, off: [px + 0.3 * pr, py, pz] });
   else F.face(dome(pr * 0.56, 10, 1), INK, a, { out, off: [px + 0.3 * pr, py, pz], s: [0.3, 1, 1] });
   // glossy highlights: big soft one up-left, small dot down-right
   const hx = px + 0.5 * pr;
@@ -1020,7 +1075,9 @@ function buildMouth(F, f, st, hero) {
     } else if (style === 'frog' || style === 'hippo' || style === 'cloud' || style === 'coin') {
       const sw = style === 'frog' ? 1.9 * w : style === 'hippo' ? 1.4 : 1.1;
       if (style === 'hippo' || expr === 'cheer' || style === 'cloud' || style === 'coin') {
-        open(style === 'hippo' ? 1.1 : 0.85, sw * 0.75, true, style === 'hippo');
+        open(style === 'hippo' ? 1.1 : 0.85, sw * 0.75, true, false);
+        // MOODENG: two small square lower tusks instead of dog teeth
+        if (style === 'hippo') for (const z of [-0.62, 0.62]) F.face(rbox(0.1 * u, 0.24 * u, 0.2 * u, 0.3), WHITE, a, { out: out + 0.004, off: [0.05 * u, -0.8 * u, z * u] });
       } else {
         line(arcPts(sw * u, -PI / 2 - 0.62, -PI / 2 + 0.62, sw * u * 0.92, 0, 0.02 * u, 12), 0.1);
         for (const s of [-1, 1]) line(arcPts(0.16 * u, PI * 0.2, PI * 0.8, sw * u * 0.92 * 0.0 + 0.2 * u, s * sw * u * Math.sin(0.62), 0.02 * u, 4).map((p) => p.setY(p.y - 0.15 * u)), 0.08);
@@ -1030,7 +1087,7 @@ function buildMouth(F, f, st, hero) {
       open(0.6, 0.8, false);
       for (const z of [-0.11, 0.11]) F.face(rbox(0.04 * u, 0.45 * u, 0.2 * u, 0.4), WHITE, a, { out: out + 0.01 * u, off: [0.02 * u, -0.18 * u, z * u] });
     } else if (style === 'goat') {
-      line(arcPts(0.5 * u, -PI / 2 - 0.7, -PI / 2 + 0.7, 0.45 * u, 0, 0.02 * u, 10), 0.09);
+      line(arcPts(0.7 * u, -PI / 2 - 0.7, -PI / 2 + 0.7, 0.5 * u, 0, 0.02 * u, 10), 0.16);
     } else {
       open(f.mouthOpen, 1, true);
       if (f.tongueOut) F.face(capsule(0.3 * u, 0.5 * u, 8, 2), (x, y) => mix(TONGUE, '#e8506e', sm(0, 0.3 * u, Math.abs(x) * 0 + Math.abs(y + 0.2 * u))), a, { out: out + 0.25 * u, off: [0.12 * u, -0.95 * u, 0.12 * u], r: [0.25, 0, 0], s: [0.5, 1, 1.1] });
@@ -1099,8 +1156,9 @@ function beakMouth(F, a, u, out, expr, hero) {
   const or = hero.colors.accent;
   const open = { happy: 0.45, cheer: 0.8, shocked: 0.9, pop: 0.9, angry: 0.05, dizzy: 0.5, smug: 0.0, focused: 0.1 }[expr] ?? 0.3;
   const tilt = expr === 'angry' ? -0.2 : expr === 'smug' ? 0.15 : 0;
-  F.face(cone(0.62 * u, 1.3 * u, 12), (x, y) => mix(or, shade(or, 1.2), sm(-0.3 * u, 0.4 * u, y)), a, { out: out + 0.5 * u, off: [0, 0.2 * u, 0], r: [0, 0, -PI / 2 + tilt], s: [0.62, 1, 1] });
-  F.face(cone(0.5 * u, 0.95 * u, 12), shade(or, 0.82), a, { out: out + 0.38 * u, off: [0, -0.15 * u - open * 0.35 * u, expr === 'dizzy' ? 0.2 * u : 0], r: [0, 0, -PI / 2 - open * 0.55], s: [0.5, 1, 1] });
+  const k = 1.4; // big, easy-to-read beak
+  F.face(cone(0.62 * u * k, 1.3 * u * k, 12), (x, y) => mix(or, shade(or, 1.28), sm(-0.3 * u, 0.4 * u, y)), a, { out: out + 0.72 * u + 0.02, off: [0, 0.2 * u, 0], r: [0, 0, -PI / 2 + tilt], s: [0.62, 1, 1] });
+  F.face(cone(0.5 * u * 1.3, 0.95 * u * 1.3, 12), shade(or, 0.82), a, { out: out + 0.55 * u + 0.02, off: [0, -0.15 * u - open * 0.35 * u, expr === 'dizzy' ? 0.2 * u : 0], r: [0, 0, -PI / 2 - open * 0.55], s: [0.5, 1, 1] });
   if (open > 0.1) {
     F.face(dome(0.42 * u, 12, 2), MOUTH, a, { out, off: [0, -0.1 * u, 0], s: [0.3, 0.6 + open * 0.5, 1] });
     F.face(dome(0.2 * u, 8, 1), TONGUE, a, { out: out + 0.003, off: [0.02 * u, -0.22 * u - open * 0.1 * u, 0], s: [0.3, 0.6, 1] });
@@ -1120,12 +1178,14 @@ function buildBody(hero, L, sz) {
   const main = col.main;
   const torsoCol = L.top === 'hoodie' ? L.hoodie : L.top === 'tank' ? col.accent : main;
   const creamC = L.cream || col.second;
-  const mittCol = fam === 'dog' || fam === 'cat' || fam === 'squirrel' ? creamC : fam === 'coin' ? WHITE : fam === 'penguin' ? main : fam === 'goat' ? main : shade(main, 1.08);
+  const mittCol = fam === 'dog' || fam === 'cat' || fam === 'squirrel' ? creamC : fam === 'coin' ? WHITE : fam === 'penguin' ? '#3a4a6c' : fam === 'goat' ? '#4a3a48' : fam === 'cloud' ? col.second : shade(main, 1.08);
   const arm = { sleeve: torsoCol, mitt: mittCol, thick: L.arm || 1, cuff: null };
   if (L.top === 'tank') arm.sleeve = main;
   if (L.top === 'hoodie') arm.cuff = shade(L.hoodie, 0.82);
   if (L.wristbands) arm.cuff = col.accent;
-  if (fam === 'coin') arm.sleeve = '#2a2140';
+  if (fam === 'coin') arm.sleeve = '#3a8bff';
+  if (fam === 'goat') arm.sleeve = '#d9cfb8';
+  if (fam === 'cloud') arm.lumps = true;
   if (fam === 'penguin') arm.flipper = true;
 
   if (L.cushion) {
@@ -1135,16 +1195,20 @@ function buildBody(hero, L, sz) {
   }
   const bellyFn = (c1, c2, k = 0.38) => (x, y, z) => mix(c1, c2, sm(k - 0.04, k + 0.04, x - 0.15 * Math.abs(z)) * sm(0.95, 0.6, y));
   if (fam === 'coin') {
-    ell('#2a2140', [0, 0.1, 0], [0.08, 0.07, 0.1], [10, 8]);
-    neckY = 0.12;
+    ell('#3a8bff', [0, 0.14, 0], [0.075, 0.12, 0.1], [12, 9]);
+    ell('#2a2140', [0, 0.04, 0], [0.085, 0.045, 0.1], [10, 7]);
+    neckY = 0.25;
   } else if (fam === 'cloud') {
-    const lt = (x, y) => mix(main, col.second, sm(0.2, 1, y));
-    ell(lt, [0, 0.2 * sz, 0], [0.2 * sz, 0.2 * sz, 0.22 * sz], [18, 14]);
-    ell(lt, [0.06, 0.1 * sz, 0.13], [0.13, 0.12, 0.13], [12, 9]);
-    ell(lt, [0.06, 0.1 * sz, -0.13], [0.13, 0.12, 0.13], [12, 9]);
+    const lt = (x, y) => mix(mix('#4aa63a', main, sm(-0.7, -0.05, y)), col.second, sm(0.5, 0.95, y) * 0.9);
+    ell(lt, [0, 0.2 * sz, 0], [0.2 * sz, 0.2 * sz, 0.22 * sz], [16, 12]);
+    ell(lt, [0.06, 0.1 * sz, 0.13], [0.13, 0.12, 0.13], [11, 8]);
+    ell(lt, [0.06, 0.1 * sz, -0.13], [0.13, 0.12, 0.13], [11, 8]);
     neckY = 0.34 * sz;
   } else if (fam === 'penguin') {
-    ell(bellyFn(main, col.second, 0.2), [0, 0.22 * sz, 0], [0.22 * sz, 0.27 * sz, 0.22 * sz], [18, 12], [0, 0, 0], false, null, true);
+    const pr = [0.25 * sz, 0.28 * sz, 0.25 * sz];
+    ell(main, [0, 0.22 * sz, 0], pr, [18, 12], [0, 0, 0], false, null, true);
+    // white belly: a crisp cap patch that reaches up under the scarf
+    B.add(capGeo(0, 0.12, 1.02, 22, 5), '#fffdf4', { p: [0, 0.22 * sz + lift, 0], s: [pr[0] * 1.022, pr[1] * 1.022, pr[2] * 1.022], decal: true });
     neckY = 0.43 * sz;
   } else {
     const tr = [0.155 * sz * bm, 0.22 * sz, 0.165 * sz * bm];
@@ -1153,6 +1217,8 @@ function buildBody(hero, L, sz) {
     if (!L.top && fam !== 'frog') tc = bellyFn(main, col.second);
     if (fam === 'frog' && !L.top) tc = L.belly ? bellyFn(main, col.second, 0.3) : main;
     if (fam === 'hippo') tc = bellyFn(main, shade(main, 1.25), 0.3);
+    if (fam === 'squirrel') tc = bellyFn(main, '#f6dcc0', 0.14);
+    if (fam === 'goat') tc = bellyFn('#d9cfb8', '#f0e9d6', 0.3);
     if (L.top === 'hoodie') tc = (x, y) => mix(L.hoodie, shade(L.hoodie, 1.12), sm(0.2, 1, y));
     ell(tc, [0, 0.22 * sz, 0], tr, [18, 12], [0, 0, 0], false, eggW, true);
     if (L.top === 'tank') {
@@ -1174,7 +1240,7 @@ function buildBody(hero, L, sz) {
   // legs (thighs forward, shins down to the pedals) + feet
   const coinLeg = fam === 'coin';
   const lr = 0.05 * sz * (coinLeg ? 0.42 : 1) * (fam === 'penguin' ? 0.75 : 1) * (fam === 'hippo' ? 1.2 : 1);
-  const legCol = coinLeg ? '#2a2140' : fam === 'penguin' ? col.accent : L.top === 'hoodie' ? shade(L.hoodie, 0.75) : main;
+  const legCol = coinLeg ? '#f4f1ea' : fam === 'penguin' ? col.accent : L.top === 'hoodie' ? shade(L.hoodie, 0.75) : main;
   const feet = L.feet || 'paw';
   for (const s of [-1, 1]) {
     const z = s * 0.088 * sz;
@@ -1215,15 +1281,23 @@ function buildBody(hero, L, sz) {
     const pts = [[-0.13, 0.05, 0], [-0.26, 0.08, 0.02], [-0.32, 0.22, 0.03], [-0.27, 0.37, 0.04], [-0.2, 0.42, 0.04]].map(([x, y, zz]) => V(x * sz, y * sz + lift, zz));
     B.add(taper(pts, (t) => 0.03 * sz * (1 - 0.2 * t), 10, 6), (x, y) => (L.mask === 'tabby' && Math.sin(y * 70) > 0.4 ? shade(main, 0.65) : y > 0.38 * sz + lift ? (hero.id === 'popcat' ? col.second : main) : main), {});
   } else if (tail === 'squirrel') {
-    const pts = [[-0.17, 0.08, 0], [-0.33, 0.25, 0], [-0.36, 0.55, 0], [-0.26, 0.8, 0], [-0.08, 0.9, 0], [0.02, 0.8, 0]].map(([x, y, zz]) => V(x * sz, y * sz + lift, zz));
-    B.add(taper(pts, (t) => (0.07 + 0.11 * Math.sin(PI * Math.min(1, t * 1.15))) * sz, 22, 10), (x, y) => {
-      const k = Math.sin(y * 40 + x * 30) > 0.75 ? 0.88 : 1;
-      return mix(shade(main, k), col.second, sm(0.82, 0.95, y / sz));
+    // curled bushy tail: two dark stripe rings, cream tip band, tighter curl
+    const pts = [[-0.17, 0.08, 0], [-0.3, 0.2, 0], [-0.34, 0.46, 0], [-0.27, 0.7, 0], [-0.12, 0.8, 0], [0.0, 0.7, 0]].map(([x, y, zz]) => V(x * sz, y * sz + lift, zz));
+    const tOf = curveT(new THREE.CatmullRomCurve3(pts), 48);
+    B.add(taper(pts, (t) => (0.055 + 0.088 * Math.sin(PI * Math.min(1, t * 1.15))) * sz, 18, 9), (x, y, z) => {
+      const t = tOf(x, y, z);
+      if (t > 0.86) return '#f6dcc0';
+      if ((t > 0.3 && t < 0.38) || (t > 0.52 && t < 0.6)) return '#9a5328';
+      return main;
     }, {});
   } else if (tail === 'stub') {
     ell(L.ink ? WHITE : main, [-0.17 * sz, 0.09 * sz, 0], [0.05, 0.045, 0.045], [10, 8]);
   } else if (tail === 'puffs') {
-    for (const [x, y, r] of [[-0.24, 0.14, 0.09], [-0.36, 0.2, 0.065], [-0.45, 0.27, 0.045]]) ell((xx, yy) => mix(main, col.second, sm(0, 1, yy)), [x * sz, y * sz, 0], [r, r, r], [12, 9]);
+    // three big puffs, shrinking and fading, trailing out to the side of the seat
+    [[-0.24, 0.15, 0.1, 0.115], [-0.37, 0.24, 0.19, 0.085], [-0.47, 0.34, 0.27, 0.058]].forEach(([x, y, zz, r], i) => {
+      const cc = mix(main, '#e9fbcb', i * 0.4);
+      ell((xx, yy) => mix(mix('#4aa63a', cc, sm(-0.7, -0.05, yy)), '#ffffff', sm(0.55, 0.95, yy) * 0.35), [x * sz, y * sz, zz], [r, r, r], [14, 10]);
+    });
   }
   // collar / tag / chain / bow
   if (L.collar) {
@@ -1265,18 +1339,30 @@ function buildBody(hero, L, sz) {
     B.add(tube([a0.clone().lerp(a1, 0.2), a0.clone().lerp(a1, 0.26)], 0.024, 3, 8), '#e23b3b'); // red grip tape
   }
   if (acc.includes('peanut')) {
-    // big peanut hugged to the chest
+    // big two-lobe peanut hugged to the chest, in front of the wheel hub
     const pc = col.accent;
-    const shell = (x, y, z) => (Math.sin(y * 260) * Math.sin(z * 260) > 0.5 ? shade(pc, 0.86) : pc);
-    ell(shell, [0.17 * sz, 0.17 * sz, 0], [0.07, 0.08, 0.068], [14, 10]);
-    ell(shell, [0.18 * sz, 0.3 * sz, 0.0], [0.062, 0.07, 0.06], [14, 10]);
-    ell(shade(pc, 0.82), [0.18 * sz, 0.235 * sz, 0], [0.052, 0.03, 0.052], [10, 6]);
+    const seam = '#a8742c';
+    const px = 0.22 * sz;
+    const lobes = [[0.2 * sz, [0.105, 0.12, 0.1]], [0.37 * sz, [0.09, 0.105, 0.09]]];
+    for (const [py, r] of lobes) ell((x, y) => mix(shade(pc, 0.94), shade(pc, 1.08), sm(-0.4, 0.8, y)), [px, py, 0], r, [13, 9]);
+    ell(seam, [px, 0.285 * sz, 0], [0.088, 0.02, 0.088], [14, 6]); // dark waist seam
+    for (const [py, r] of lobes) {
+      for (const [az, el] of [[-0.3, 0.3], [0.3, -0.25]]) {
+        const dx = Math.cos(el) * Math.cos(az);
+        ell(seam, [px + r[0] * dx, py + r[1] * Math.sin(el), r[2] * Math.cos(el) * Math.sin(az)], [0.012, 0.014, 0.014], [6, 4], [0, 0, 0], true);
+      }
+    }
   }
   if (acc.includes('scarf')) {
-    const stripes = (x, y, z) => (Math.sin(Math.atan2(y, x) * 7) > 0 ? col.accent : WHITE);
-    B.add(new THREE.TorusGeometry(0.17 * sz, 0.05 * sz, 8, sg(26, 12)), stripes, { p: [0, neckY - 0.03, 0], r: [PI / 2, 0, -0.1] });
-    const tail = [V(0.04, neckY - 0.05, 0.13), V(0.0, neckY - 0.14, 0.2), V(-0.08, neckY - 0.22, 0.22), V(-0.18, neckY - 0.24, 0.24)];
-    B.add(taper(tail, (t) => 0.038 * (1 - 0.15 * t), 14, 6), (x, y) => (Math.sin(y * 70) > 0 ? col.accent : WHITE), { s: [1, 1, 1] });
+    // chunky scarf: 12 high-contrast orange / red stripes, short thick tail blowing sideways
+    const TUB = SEG >= FULL_SEG ? 24 : 12;
+    const nb = TUB / 2;
+    const A1 = col.accent;
+    const A2 = '#e23b3b';
+    const stripes = (x, y, z) => (Math.floor(((Math.atan2(y, x) / (2 * PI) + 1) % 1) * nb + 0.02) % 2 ? A2 : A1);
+    B.add(new THREE.TorusGeometry(0.175 * sz, 0.0625 * sz, 8, TUB), stripes, { p: [0, neckY - 0.03, 0], r: [PI / 2, 0, -0.1] });
+    const tl = [V(0.03, neckY - 0.05, 0.14), V(-0.02, neckY - 0.1, 0.23), V(-0.11, neckY - 0.1, 0.3), V(-0.2, neckY - 0.06, 0.34)];
+    B.add(taper(tl, (t) => 0.05 * (1 - 0.1 * t), 12, 6), (x, y) => (Math.floor(x * 38 + 20) % 2 ? A1 : A2), {});
   }
   if (acc.includes('bowtie')) {
     for (const s of [-1, 1]) B.add(cone(0.045, 0.075, 10), col.accent, { p: [0.15 * sz, neckY - 0.035, s * 0.04], r: [s * PI / 2, 0, 0], s: [0.55, 1, 1] });
@@ -1292,7 +1378,30 @@ function buildBody(hero, L, sz) {
     }, { p: sp, r: [0, 0, PI / 2 + 0.15] });
     B.add(ball(12, 8), '#ffc83d', { p: [sp[0] - 0.03, sp[1] - 0.005, 0], s: [0.035, 0.06, 0.06] });
   }
-  if (acc.includes('cape')) {
+  if (acc.includes('cape') && hero.id === 'goat') {
+    // royal cape: flat two-tone red, white trim, wraps over both shoulders, gold clasp
+    const red = '#d6283e';
+    const redDk = '#a81c30';
+    const rBot = 0.29 * sz;
+    const rTop = 0.175 * sz;
+    const hh = 0.38 * sz;
+    const len = PI * 1.34;
+    const piece = (y0, y1, colr, k = 1, flip = false, dec = false) => {
+      const ra = rBot + (rTop - rBot) * y0;
+      const rb = rBot + (rTop - rBot) * y1;
+      const g = new THREE.CylinderGeometry(rb * k, ra * k, (y1 - y0) * hh, sg(24, 10), 1, true, -PI / 2 - len / 2, len);
+      g.translate(0, ((y0 + y1) / 2) * hh - hh / 2, 0);
+      if (flip) { const ix = g.index; for (let i = 0; i < ix.count; i += 3) { const t = ix.getX(i + 1); ix.setX(i + 1, ix.getX(i + 2)); ix.setX(i + 2, t); } const n = g.getAttribute('normal'); for (let i = 0; i < n.count; i++) n.setXYZ(i, -n.getX(i), -n.getY(i), -n.getZ(i)); }
+      B.add(g, colr, { p: [-0.02, 0.27 * sz + lift, 0], r: [0, 0, -0.12], decal: dec });
+    };
+    piece(0, 0.14, redDk);
+    piece(0.14, 0.86, red);
+    piece(0.86, 1, WHITE, 1.012);
+    piece(0, 1, '#8c1426', 0.985, true, true); // inner lining so the cape is solid from the front
+    B.add(new THREE.TorusGeometry(0.15 * sz, 0.035 * sz, 4, sg(20, 10)), WHITE, { p: [0, neckY - 0.03, 0], r: [PI / 2, 0, -0.1] });
+    ell('#ffc83d', [0.152 * sz, neckY - 0.04 - lift, 0], [0.03, 0.03, 0.03], [10, 7]);
+  }
+  if (acc.includes('cape') && hero.id !== 'goat') {
     const capeCol = hero.id === 'goat' ? '#d6283e' : '#7a4a2a';
     const trim = hero.id === 'goat' ? WHITE : '#e8dcc8';
     const g = new THREE.CylinderGeometry(0.17 * sz, 0.27 * sz, 0.36 * sz, sg(22, 10), 2, true, PI * 0.62, PI * 0.76);
@@ -1301,11 +1410,12 @@ function buildBody(hero, L, sz) {
   }
   if (L.ring) {
     // MOODENG: yellow rubber swim ring around the waist (stripes, our own design)
-    B.add(new THREE.TorusGeometry(0.2 * sz, 0.06 * sz, 8, sg(26, 14)), (x, y, z) => (Math.sin(Math.atan2(z, x) * 4) > 0.55 ? WHITE : col.accent), { p: [0.01, 0.12 * sz + lift, 0], r: [PI / 2, 0, -0.08] });
+    const TUB = SEG >= FULL_SEG ? 32 : 16;
+    B.add(new THREE.TorusGeometry(0.255 * sz, 0.08 * sz, 8, TUB), (x, y, z) => (Math.floor(((Math.atan2(y, x) / (2 * PI) + 1) % 1) * 8 + 0.02) % 2 ? WHITE : col.accent), { p: [0.01, 0.12 * sz + lift, 0], r: [PI / 2, 0, -0.08] });
   }
   const sh = fam === 'coin' ? 0.62 : fam === 'penguin' ? 0.2 : 0.15;
-  const shY = fam === 'coin' ? 0.3 : 0.36 * sz;
-  return { B, neckY, lift, shoulders: [-1, 1].map((s) => V(0.03 * sz, shY + lift, s * sh * sz * (fam === 'coin' ? 0.55 : 1))), arm };
+  const shY = fam === 'coin' ? 0.4 : 0.36 * sz;
+  return { B, neckY, lift, shoulders: [-1, 1].map((s) => V(0.03 * sz, shY + lift, s * sh * sz * (fam === 'coin' ? 0.4 : 1))), arm };
 }
 
 function buildArm(arm, L0, sz) {
@@ -1314,6 +1424,7 @@ function buildArm(arm, L0, sz) {
   const mr = Math.max(0.05, 0.062 * Math.sqrt(arm.thick)) * Math.max(0.85, sz);
   if (arm.flipper) {
     B.add(ball(14, 10), arm.mitt, { p: [L0 * 0.55, 0, 0], s: [L0 * 0.6, 0.035, 0.06] });
+    B.add(ball(12, 6), '#e6eeff', { p: [L0 * 0.55, 0.03, 0], s: [L0 * 0.5, 0.012, 0.04], decal: true }); // pale ridge so the flipper reads against the wheel
     B.add(ball(12, 8), arm.mitt, { p: [L0 - 0.02, 0, 0], s: [0.06, 0.05, 0.06] });
     return B.build();
   }
@@ -1322,6 +1433,7 @@ function buildArm(arm, L0, sz) {
   if (arm.cuff) B.add(capsule(r * 1.25, r * 0.5, 9, 1), arm.cuff, { p: [L0 - mr - 0.01, 0, 0], r: [0, 0, PI / 2] });
   B.add(ball(11, 8), arm.mitt, { p: [L0, 0, 0], s: [mr, mr * 0.92, mr * 1.05] });
   B.add(ball(7, 5), arm.mitt, { p: [L0 - 0.012, mr * 0.72, 0.012], s: [mr * 0.4, mr * 0.42, mr * 0.4] }); // thumb
+  if (arm.lumps) for (const z of [-0.5, 0.5]) B.add(ball(9, 7), arm.mitt, { p: [L0 + mr * 0.6, -mr * 0.12, z * mr], s: [mr * 0.58, mr * 0.55, mr * 0.5] }); // cartoon finger lumps
   return B.build();
 }
 
