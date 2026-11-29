@@ -465,7 +465,9 @@ export function createSkillFx(scene, { quality = 'medium', getKartObject = null,
   };
 
   // ---- spawners
+  let realMode = false; // realistic mode: no comic words (setMode)
   const word = (text, at, up = 2.4, life = 1.1, scale = 0.62) => {
+    if (realMode) return;
     const uv = atlas.uvs.get(text);
     if (!uv || !atlas.tex) return;
     const p = words.spawn();
@@ -828,6 +830,10 @@ export function createSkillFx(scene, { quality = 'medium', getKartObject = null,
 
   // ---- public API
   const api = {
+    /** 'realistic' | 'cartoon': realistic drops the comic words (BOOM / LICK! ...). */
+    setMode(m) {
+      realMode = m === 'realistic';
+    },
     event(e, snap) {
       if (!e || !e.type) return;
       const s = snap || lastSnap;

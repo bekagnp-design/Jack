@@ -13,7 +13,7 @@
 //   lobby.confirm(textKey, yesKey) -> Promise<boolean>
 //   lobby.applyLang()
 //   handlers: onBack, onCreate, onJoin(code), onName(name), onHero(step), onReady(on),
-//             onTrack(id), onLaps(n), onStart(), onShare(kind 'share'|'tg'|'copy'),
+//             onTrack(id), onLaps(n), onPhysics('arcade'|'real'), onStart(), onShare(kind 'share'|'tg'|'copy'),
 //             onRetry(), onLeave()
 
 // styles: ./lobby.css (imported by ui/index.js: the title button / online HUD need them early)
@@ -111,6 +111,8 @@ const TEMPLATE = /* html */ `
     </div>
     <div class="be-lb-cfg" data-lr="cfg">
       <div class="be-lb-tracks" data-lr="tracks"></div>
+      <div class="be-lb-phys" data-lr="phys" role="group"><span data-t="net_physics"></span>
+        <button class="be-lb-physbtn" data-l="physics" data-v="arcade" data-lr="physArcade"><span></span></button><button class="be-lb-physbtn" data-l="physics" data-v="real" data-lr="physReal"><span></span></button></div>
       <div class="be-lb-laps"><span data-t="net_laps"></span>
         <button class="be-step" data-l="laps" data-v="-1" aria-label="-1">−</button><b data-lr="laps">3</b>
         <button class="be-step" data-l="laps" data-v="1" aria-label="+1">+</button></div>
@@ -213,6 +215,7 @@ export function createLobby(ui, handlers = {}) {
     ready: () => handlers.onReady?.(!(last && last.meReady)),
     track: (b) => last?.isHost && handlers.onTrack?.(b.dataset.v),
     laps: (b) => last?.isHost && handlers.onLaps?.(Math.max(1, Math.min(5, (last.cfg?.laps || 3) + (Number(b.dataset.v) || 0)))),
+    physics: (b) => last?.isHost && handlers.onPhysics?.(b.dataset.v === 'real' ? 'real' : 'arcade'),
     start: () => handlers.onStart?.(),
     yes: () => closeConfirm(true),
     no: () => closeConfirm(false),
@@ -284,7 +287,7 @@ export function createLobby(ui, handlers = {}) {
 
   // ------------------------------------------------------------------- lobby
   /**
-   * view = {code, isHost, cfg:{track, laps}, players:[{id, name, hero, color, ready, isHost,
+   * view = {code, isHost, cfg:{track, laps, physics ('arcade'|'real', default arcade)}, players:[{id, name, hero, color, ready, isHost,
    *   isMe, lag ('good'|'ok'|'bad'|'')}], meReady, myName, myHero, allReady, waiting,
    *   bigRoom, humans}
    */
@@ -320,6 +323,20 @@ export function createLobby(ui, handlers = {}) {
       }).join('')
     );
     setText($('laps'), v.cfg.laps);
+    {
+      // REALISM.md 1.5: the host picks the physics, guests see it as a chip ("REAL PHYSICS" / "ARCADE PHYSICS")
+      const phys = v.cfg.physics === 'real' ? 'real' : 'arcade';
+      const box = $('phys');
+      box.dataset.phys = phys;
+      box.classList.toggle('is-guest', !v.isHost);
+      for (const b of [$('physArcade'), $('physReal')]) {
+        b.classList.toggle('is-on', b.dataset.v === phys);
+        b.disabled = !v.isHost;
+      }
+      $('physReal').title = $('physArcade').title = tr(phys === 'real' ? 'physics_real' : 'physics_arcade');
+      setText($('physArcade').firstChild, tr(v.isHost ? 'phys_arcade_s' : 'physics_arcade'));
+      setText($('physReal').firstChild, tr(v.isHost ? 'phys_real_s' : 'physics_real'));
+    }
     $('cfg').classList.toggle('is-guest', !v.isHost);
     // ready / start
     const rb = $('readyBtn');

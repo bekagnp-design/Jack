@@ -261,6 +261,10 @@ export function createForest(track, heightAt, quality = 'medium', { exclude = []
   const dir = new THREE.Vector3();
   let frames = 0;
 
+  function copyN(dst, d, src, o, n) {
+    for (let j = 0; j < n; j++) dst[d + j] = src[o + j];
+  }
+
   function update(camera, force = false) {
     frames++;
     camera.getWorldDirection(dir);
@@ -295,12 +299,13 @@ export function createForest(track, heightAt, quality = 'medium', { exclude = []
       if (d2 < near2 && !t.far) {
         const v = t.v;
         const i = counts[v]++;
-        nm[v].set(mats.subarray(k * 16, k * 16 + 16), i * 16);
-        nc[v].set(cols.subarray(k * 3, k * 3 + 3), i * 3);
+        // plain copies: a subarray view per tree allocated hundreds of objects per update
+        copyN(nm[v], i * 16, mats, k * 16, 16);
+        copyN(nc[v], i * 3, cols, k * 3, 3);
       } else {
         const i = farCount++;
-        fm.set(mats.subarray(k * 16, k * 16 + 16), i * 16);
-        fc.set(cols.subarray(k * 3, k * 3 + 3), i * 3);
+        copyN(fm, i * 16, mats, k * 16, 16);
+        copyN(fc, i * 3, cols, k * 3, 3);
         // far blob: rescale to match the variant height
         const f = heights[t.v] / farHeight;
         const w = Math.sqrt(f) * (t.v === 0 ? 0.9 : 1.15);

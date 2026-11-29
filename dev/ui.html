@@ -64,7 +64,14 @@
       // the first-race coach card shows only with ?coach=1 (it is stored as seen otherwise)
       if (new URLSearchParams(location.search).get('coach') === '1') localStorage.removeItem('be.coach');
       else localStorage.setItem('be.coach', '1');
+      if (new URLSearchParams(location.search).get('telemetry')) localStorage.setItem('be.telemetry', 'true');
+      const REAL = new URLSearchParams(location.search).get('mode') === 'realistic';
       const track = buildTrack(lakeForest);
+      // ?preseed=1: a stored best-lap profile (20 m/s pace) so the lap delta pill shows
+      if (new URLSearchParams(location.search).get('preseed')) {
+        const n = Math.ceil(track.length / 10) + 1;
+        localStorage.setItem('be.lapprof.lake.real', JSON.stringify({ ticks: Math.round(track.length * 3), p: Array.from({ length: n }, (_, i) => i * 30) }));
+      }
       const log = (m) => (document.getElementById('log').textContent = m);
       const ui = createUI(document.getElementById('ui'), {
         onStart: (l) => { log('onStart ' + JSON.stringify(l)); scenario('countdown'); },
@@ -75,6 +82,7 @@
         onQuality: (q) => log('quality ' + q),
         onLanguage: (l) => log('lang ' + l),
         onPause: (p) => { log('pause ' + p); paused = p; },
+        onMode: (m) => { log('mode ' + m); },
         onLiveryChange: (l) => log('livery ' + JSON.stringify(l)),
         onToggleAutoGas: (on) => log('autoGas ' + on),
         track,
@@ -135,7 +143,13 @@
             place: 0, finished: mode === 'finish' && me && rt > 40, finishTick: mode === 'finish' && me && rt > 40 ? COUNTDOWN_TICKS + 7300 : -1,
             item: me && racing && mode !== 'empty' ? (mode === 'ready' ? 'ball' : ['rocket', 'oil', 'turbo', 'shield', 'bomb', 'ball'][Math.floor(rt / 240) % 6]) : null,
             shieldTicks: 0, spinTicks: 0, boostTicks: mode === 'race' && rt % 600 < 90 ? 10 : 0, slowTicks: 0,
-            isPlayer: id === 0, livery: liv };
+            isPlayer: id === 0, livery: liv,
+            // REALISTIC mode fields (rpm, g-forces, grip, draft, surface): synthetic for the HUD preview
+            physics: REAL ? 'real' : 'arcade', rpmMax: 12600,
+            rpm: me ? Math.min(12600, 2400 + speed * 430 + 1200 * Math.sin(rt / 40) ** 2 + (mode === 'redline' ? 3000 : 0)) : 4000,
+            throttle: me ? 1 : 0.6, latG: me ? 1.1 * Math.sin(rt / 70) : 0, longG: me ? 0.55 * Math.cos(rt / 45) : 0,
+            gripUse: me ? Math.min(1, Math.abs(Math.sin(rt / 70)) * 1.05) : 0, lock: me && mode === 'lock' ? 0.8 : 0,
+            draft: me && rt % 300 > 150 ? 0.7 : 0, surface: me && rt % 500 > 400 ? 'wet' : 'road' };
         });
         const order = karts.slice().sort((a, b) => b.progress - a.progress || a.id - b.id);
         order.forEach((k, i) => (k.place = i + 1));
@@ -169,7 +183,7 @@
           finishTick: i === 6 ? 9900 : 7200 + i * 140 + COUNTDOWN_TICKS, bestLapTicks: 2300 + i * 40, estimated: i === 6 }));
         [table[0], table[2]] = [table[2], table[0]];
         table.forEach((r, i) => (r.rank = i + 1));
-        return { seed: 1, ticks: 9000, order: table.map((r) => r.id), finishTicks: [], playerRank: 3,
+        return { seed: 1, ticks: 9000, physics: REAL ? 'real' : 'arcade', order: table.map((r) => r.id), finishTicks: [], playerRank: 3,
           playerFinishTick: table[2].finishTick, table, hash: 'deadbeef' };
       }
       function scenario(s) {
@@ -193,6 +207,17 @@
           case 'coach': location.search = '?coach=1&s=countdown'; break;
           case 'pause': mode = 'race'; run(COUNTDOWN_TICKS + 30 * 60); ui.pause(true); break;
           case 'autogas': document.querySelector('[data-a="toggle"][data-k="autoGas"]').click(); break;
+          case 'lobby': case 'lobbyguest': {
+            stop();
+            import('../src/ui/lobby.js').then(({ createLobby }) => {
+              const host = s === 'lobby';
+              const lobby = window.__lobby || (window.__lobby = createLobby(ui, { onPhysics: (p) => { log('physics ' + p); window.__phys = p; lobby.update(view()); } }));
+              const view = () => ({ code: 'K7M2QD', isHost: host, cfg: { track: 'lake', laps: 3, physics: window.__phys || 'real' }, meReady: false, myName: 'Gio', myHero: 'frogo', allReady: false, waiting: false, bigRoom: false, humans: 2,
+                players: [{ id: 'a', name: 'Gio', hero: 'frogo', color: '#e8304a', ready: false, isHost: host, isMe: host, lag: 'good' }, { id: 'b', name: 'Nino', hero: 'shib', color: '#2fae4a', ready: true, isHost: !host, isMe: !host, lag: 'ok' }] });
+              lobby.showLobby(view());
+            });
+            break;
+          }
           case 'results': stop(); ui.showResults(fakeResult()); break;
           case 'lang': ui.setLanguage(ui.getLanguage() === 'ka' ? 'en' : 'ka'); break;
         }
@@ -208,6 +233,8 @@
       if (q.get('hero')) ui.setLivery({ ...ui.getLivery(), character: q.get('hero') });
       if (q.get('nodev')) for (const id of ['dev', 'log']) document.getElementById(id).style.display = 'none';
       scenario(q.get('s') || 'menu');
+      if (q.get('click')) for (const sel of q.get('click').split('|')) document.querySelector(sel)?.click();
+      if (q.get('dbg')) setTimeout(() => { const c = document.querySelector('[data-r=rev]'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i]) n++; const r = c.getBoundingClientRect(), sp = c.parentElement.getBoundingClientRect(); const msg = JSON.stringify([r.x,r.y,r.width,r.height,sp.x,sp.y,sp.width,sp.height,innerWidth,innerHeight]) + ' rev px ' + n + ' ' + c.width + 'x' + c.height + ' disp ' + getComputedStyle(c).display; document.title = msg; const dv = document.createElement('div'); dv.style.cssText = 'position:fixed;left:0;top:200px;z-index:9999;background:#fff;color:#000;font:12px monospace'; dv.textContent = msg; document.body.append(dv); }, 4500);
     </script>
   </body>
 </html>

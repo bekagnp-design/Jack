@@ -33,3 +33,7 @@
   - Graphics: realistic look (PBR-ish materials from procedural canvas textures, normal-mapped asphalt, baked AO, env map reflections, filmic tone mapping + bloom, wind-swaying instanced trees, realistic tyres/kart model, skid marks, smoke, speed lines, motion blur on high tier), phone quality tiers + auto governor.
   - Heroes: in REALISTIC mode the meme-coin heroes are the same characters shown as stylised-realistic driver figures in racing suits with helmets, keeping each hero's signature colour/accessory/ticker (no copied logos).
 - Research and audit reports from this round: realism ceiling is "premium mobile arcade-sim", not console realism; be honest about it with the founder.
+
+## Round 4 integration (realistic mode)
+- Mode switch is a hot swap inside one renderer (no reload); only allowed outside races.
+- Offline physics follows the mode; online physics follows the room. Realistic bests are stored separately.

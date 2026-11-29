@@ -294,7 +294,7 @@ test('rooms over SupabaseTransport: host election, ready, config and GO', async 
   await guest.join('k7qx-2m');
   await wait(40);
   assert.equal(guest.state().hostId, 'aaaaaa');
-  assert.deepEqual(guest.state().cfg, { track: 'moon', laps: 2 });
+  assert.deepEqual(guest.state().cfg, { track: 'moon', laps: 2, physics: 'arcade' });
   for (let i = 0; i < 9; i++) guest.setReady(i % 2 === 0);
   await wait(60);
   assert.equal(host.state().players.find((p) => p.id === 'bbbbbb').ready, true);

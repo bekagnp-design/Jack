@@ -382,10 +382,10 @@ export function trackArt(theme, cls = 'be-trackart') {
 }
 
 /** Flat kart + hero (garage preview fallback when no 3D preview is available). */
-export function garageFallback(sel, hero) {
+export function garageFallback(sel, hero, real = null) {
   return `<div class="be-fb">
-    <div class="be-fb-hero">${heroFace(hero, 'be-face')}</div>
-    <div class="be-fb-kart">${bodyIcon(sel.body, sel.color, 'be-bodyicon')}</div>
+    <div class="be-fb-hero">${real ? real.portrait : heroFace(hero, 'be-face')}</div>
+    <div class="be-fb-kart">${real ? real.icon : bodyIcon(sel.body, sel.color, 'be-bodyicon')}</div>
     <div class="be-fb-num">${Math.max(1, Math.min(99, Math.round(sel.number) || 1))}</div>
   </div>`;
 }
@@ -437,13 +437,11 @@ export function helmetFace(h, cls = 'be-face') {
   const m = hex(h?.colors?.main, '#888888');
   const a = hex(h?.colors?.accent, '#ffffff');
   const dk = shade(m, -0.4);
-  const tk = String(h?.ticker || '').slice(0, 5).toUpperCase();
   const body = `<defs><linearGradient id="beHelm${h?.id || 'x'}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${shade(m, 0.28)}"/><stop offset="0.55" stop-color="${m}"/><stop offset="1" stop-color="${dk}"/></linearGradient></defs>
     <path d="M14 64 C10 30 30 8 54 8 C80 8 94 28 90 58 L88 82 H30 C22 82 16 76 14 64 Z" fill="url(#beHelm${h?.id || 'x'})" stroke="${STEEL}" stroke-width="3" stroke-linejoin="round"/>
     <path d="M44 8 L56 8 L60 50 L40 50 Z" fill="${a}" opacity=".9"/>
     <path d="M30 40 H92 L90 60 Q88 68 76 68 H34 Q26 66 28 54 Z" fill="#161b22" stroke="${STEEL}" stroke-width="2.5" stroke-linejoin="round"/>
     <path d="M36 44 H80" stroke="#9fb4c8" stroke-width="3" stroke-linecap="round" opacity=".55"/>
-    <path d="M18 82 H88 L86 94 H22 Z" fill="${dk}" stroke="${STEEL}" stroke-width="2.5" stroke-linejoin="round"/>
-    <text x="53" y="90.5" text-anchor="middle" font-size="9" font-weight="900" font-family="system-ui,sans-serif" fill="#fff">${tk}</text>`;
+    <path d="M18 82 H88 L86 94 H22 Z" fill="${dk}" stroke="${STEEL}" stroke-width="2.5" stroke-linejoin="round"/>`;
   return svg('0 0 104 100', body, cls);
 }

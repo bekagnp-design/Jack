@@ -364,3 +364,10 @@ All six points below are wired (round 3 online integration):
    lobby" -> `room.backToLobby()`; others follow on `room.on('lobby')`; `net.dispose()`.
 6. `transport.on('status')` -> "Reconnecting..." / "Connection lost" banner;
    `room.leave()` on exit / page hide.
+
+## Addendum: physics in the room config (round 4)
+Room config is `{track, laps, physics}`; `physics` is `'arcade'` (default) or `'real'`, host only, un-readies
+guests like track / laps. GO carries it as `px: 1` (omitted = arcade; short key to stay inside the message
+budget); `createNetRace` passes it to `createRace`, so every client runs the host's profile regardless of its
+own graphics mode. Gap: no protocol-version refusal yet, an old client ignores `px` and would desync in a
+real room.

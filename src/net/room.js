@@ -27,7 +27,8 @@ export const START_LEAD_MS = 2500; // GO message -> sim tick 0 (covers slow mobi
 export const PING_COUNT = 5;
 export const PING_GAP_MS = 150;
 export const PING_REFRESH_MS = 10000;
-export const DEFAULT_CFG = Object.freeze({ track: 'lake', laps: 3 });
+export const DEFAULT_CFG = Object.freeze({ track: 'lake', laps: 3, physics: 'arcade' });
+const normPhys = (v) => (v === 'real' ? 'real' : 'arcade');
 /** GO and LOBBY are re-sent at these delays (ms) so one lost broadcast cannot strand a guest. */
 export const REPEAT_MS = Object.freeze([350, 900]);
 
@@ -60,11 +61,12 @@ export function roomCodeFromUrl(search = typeof location !== 'undefined' ? locat
   return code;
 }
 
-/** Share link for a room: same page with ?room=CODE (other params kept, except net/test). */
+/** Share link for a room: same page with ?room=CODE (other params kept, except test/mode). */
 export function roomLink(code, href = typeof location !== 'undefined' ? location.href : 'https://example.invalid/') {
   const u = new URL(href);
   u.hash = '';
   u.searchParams.delete('test');
+  u.searchParams.delete('mode'); // graphics mode is personal: a shared link must not force the host's
   u.searchParams.set('room', code);
   return u.toString();
 }
@@ -258,8 +260,8 @@ export function createRoom(opts) {
     } else if (host) {
       if (prevHost !== hostId) cfgSeen = false;
       if (host.cfg && typeof host.cfg.track === 'string') {
-        const next = { track: host.cfg.track, laps: host.cfg.laps | 0 || DEFAULT_CFG.laps };
-        const changed = next.track !== cfg.track || next.laps !== cfg.laps;
+        const next = { track: host.cfg.track, laps: host.cfg.laps | 0 || DEFAULT_CFG.laps, physics: normPhys(host.cfg.physics) };
+        const changed = next.track !== cfg.track || next.laps !== cfg.laps || next.physics !== cfg.physics;
         cfg = next;
         // the host changed track / laps after I said ready: ready again for the new race
         if (changed && cfgSeen && me.ready && phase === 'lobby') {
@@ -338,6 +340,7 @@ export function createRoom(opts) {
       seed: d.seed >>> 0,
       track: typeof d.track === 'string' ? d.track : cfg.track,
       laps: d.laps | 0 || cfg.laps,
+      physics: d.px === 1 ? 'real' : d.px === 0 ? 'arcade' : normPhys(d.physics ?? cfg.physics),
       grid: { ...d.grid },
       hz: d.hz | 0 || 0,
       mySlot,
@@ -414,7 +417,7 @@ export function createRoom(opts) {
     /** Host only: track id and laps (1..9). */
     setConfig(next) {
       if (hostId !== id) return false;
-      cfg = { track: next.track ?? cfg.track, laps: Math.max(1, Math.min(9, next.laps ?? cfg.laps)) };
+      cfg = { track: next.track ?? cfg.track, laps: Math.max(1, Math.min(9, next.laps ?? cfg.laps)), physics: normPhys(next.physics ?? cfg.physics) };
       transport.track({ cfg });
       emit('change', state());
       return true;
@@ -430,12 +433,13 @@ export function createRoom(opts) {
       const seed = Math.floor(rand() * 0x100000000) >>> 0;
       const hz = opts.hz | 0;
       const d = { at, seed, track: cfg.track, laps: cfg.laps, grid };
+      if (cfg.physics === 'real') d.px = 1; // short key: GO must stay inside MAX_MESSAGE_BYTES
       if (hz) d.hz = hz;
       phase = 'racing';
       me.ready = false;
       transport.track({ phase: 'racing', ready: false });
       sendRepeated(MSG.GO, d);
-      lastGo = { startAtLocal: at, startAtHost: at, seed, track: cfg.track, laps: cfg.laps, grid: { ...grid }, hz, mySlot: grid[id], hostId: id, players: state().players };
+      lastGo = { startAtLocal: at, startAtHost: at, seed, track: cfg.track, laps: cfg.laps, physics: cfg.physics, grid: { ...grid }, hz, mySlot: grid[id], hostId: id, players: state().players };
       emit('start', { ...lastGo });
       emit('change', state());
       return { ...lastGo };

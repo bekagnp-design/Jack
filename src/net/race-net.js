@@ -156,7 +156,7 @@ export function createNetRace(opts) {
     name: myProfile.name,
     livery: { character: myProfile.hero, body: myProfile.body, color: myProfile.color, number: myProfile.number },
   };
-  const race = createRace({ seed: go.seed, track, player, botCount: 7, laps: go.laps, playerGridSlot: mySlot });
+  const race = createRace({ seed: go.seed, track, player, botCount: 7, laps: go.laps, physics: go.physics === 'real' ? 'real' : 'arcade', playerGridSlot: mySlot });
   const slotToKart = new Array(8).fill(-1);
   for (const k of race.karts) slotToKart[k.gridSlot] = k.id;
   const kartOf = (slot) => (slot >= 0 && slot < 8 ? slotToKart[slot] : -1);

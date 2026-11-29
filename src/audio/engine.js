@@ -36,7 +36,174 @@ export function engineLevel({ speed = 0, throttle = 0, rpm = IDLE_RPM, boost = 0
   return 0.45 * (0.012 + moving * 0.05 + throttle * 0.08 + k * 0.05 + boost * 0.03) * (resetting ? 0.5 : 1);
 }
 
-export function createPlayerEngine(ctx, dest, noiseSrc) {
+// ---------------------------------------------------------------- REALISTIC voices (REALISM.md 6.1)
+export const REAL_IDLE_RPM = 2200;
+export const REAL_MAX_RPM = 12600;
+/** firing frequency (Hz) of the combustion voice: 2200-12600 rpm = 37-210 Hz */
+export const realFiringHz = (rpm) => Math.max(20, rpm) / 60;
+/** combustion lowpass cutoff (Hz): 900 -> 3200 with rpm */
+export function realCutoff(rpm, rpmMax = REAL_MAX_RPM) {
+  const k = Math.max(0, Math.min(1, (rpm - REAL_IDLE_RPM) / (rpmMax - REAL_IDLE_RPM)));
+  return 900 + k * 2300;
+}
+/** electric whine (Hz): 300 -> 2400 with speed (m/s, ~0-30) */
+export const electricWhineHz = (speed) => 300 + Math.max(0, Math.min(1, Math.abs(speed) / 30)) * 2100;
+/** clutch slip 0..1: the rpm leaves the wheel speed (rpm > speed * 430 + 300) */
+export function clutchSlip(rpm, speed) {
+  const over = rpm - (Math.abs(speed) * RPM_PER_MS + 300);
+  return Math.max(0, Math.min(1, over / 2500));
+}
+
+/** One mutable params object per engine voice: set() writes into it (no per-frame allocation). */
+export function realEngineParams(out, rpm, throttle, speed, rpmMax = REAL_MAX_RPM) {
+  const k = Math.max(0, Math.min(1, (rpm - REAL_IDLE_RPM) / (rpmMax - REAL_IDLE_RPM)));
+  const slip = clutchSlip(rpm, speed);
+  out.hz = realFiringHz(rpm);
+  out.cutoff = realCutoff(rpm, rpmMax) * (1 + 0.25 * slip);
+  out.formant = (0.25 + 0.75 * throttle) * (0.8 + 0.4 * slip);
+  out.intake = throttle * (0.25 + 0.75 * k);
+  out.limiter = rpm > 0.985 * rpmMax && throttle > 0.3 ? 1 : 0;
+  out.whine = electricWhineHz(speed);
+  out.slip = slip;
+  return out;
+}
+
+function createRealEngine(ctx, dest, noiseSrc, kind) {
+  const electric = kind === 'electric';
+  const out = gainNode(ctx, 0);
+  const gate = gainNode(ctx, 1); // limiter chatter
+  const P = realEngineParams({}, REAL_IDLE_RPM, 0, 0);
+  gate.connect(out).connect(dest);
+  const oscs = [];
+  const parts = {};
+
+  if (electric) {
+    // sine whine + a quiet 3x gear-whine partial, no pops
+    const w1 = oscNode(ctx, 'sine', 300);
+    const w3 = oscNode(ctx, 'sine', 900);
+    const g1 = gainNode(ctx, 0.5);
+    const g3 = gainNode(ctx, 0.12);
+    const lp = filterNode(ctx, 'lowpass', 3200, 0.6);
+    w1.connect(g1).connect(lp);
+    w3.connect(g3).connect(lp);
+    lp.connect(gate);
+    oscs.push(w1, w3);
+    Object.assign(parts, { w1, w3, g1, g3 });
+  } else {
+    // sawtooth fundamental (allowed in this voice only) -> waveshaper (2nd / 3rd harmonics) -> exhaust formants
+    const saw = oscNode(ctx, 'sawtooth', 37);
+    const sub = oscNode(ctx, 'sine', 18.5);
+    const pre = gainNode(ctx, 0.45);
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = makeDriveCurve(2.5);
+    const lp = filterNode(ctx, 'lowpass', 900, 0.8);
+    const bus = gainNode(ctx, 1);
+    saw.connect(pre).connect(shaper).connect(lp).connect(bus);
+    const gSub = gainNode(ctx, 0.18);
+    sub.connect(gSub).connect(lp);
+    const f1 = filterNode(ctx, 'bandpass', 900, 2);
+    const f2 = filterNode(ctx, 'bandpass', 2200, 1.5);
+    const gF1 = gainNode(ctx, 0.3);
+    const gF2 = gainNode(ctx, 0.15);
+    shaper.connect(f1).connect(gF1).connect(bus);
+    shaper.connect(f2).connect(gF2).connect(bus);
+    bus.connect(gate);
+    // intake noise on throttle
+    const inBp = filterNode(ctx, 'bandpass', 1200, 1);
+    const gIn = gainNode(ctx, 0);
+    noiseSrc.connect(inBp).connect(gIn).connect(gate);
+    // limiter chatter: a 14 Hz square gate (depth 0 until the limiter bites)
+    const lfo = oscNode(ctx, 'square', 14);
+    const lfoAmt = gainNode(ctx, 0);
+    lfo.connect(lfoAmt).connect(gate.gain);
+    oscs.push(saw, sub, lfo);
+    Object.assign(parts, { saw, sub, lp, gF1, gF2, gIn, lfoAmt, pre });
+  }
+  // lift-off crackle (combustion only)
+  const popBp = filterNode(ctx, 'bandpass', 900, 1.4);
+  const popLp = filterNode(ctx, 'lowpass', 1800, 0.7);
+  const popG = gainNode(ctx, 0);
+  if (!electric) noiseSrc.connect(popBp).connect(popLp).connect(popG).connect(dest);
+  // reverse beep (soft sine)
+  const beepO = oscNode(ctx, 'sine', 880);
+  const beepG = gainNode(ctx, 0);
+  beepO.connect(beepG).connect(dest);
+  oscs.push(beepO);
+  const t0 = ctx.currentTime;
+  for (const o of oscs) o.start(t0);
+
+  return {
+    kind: electric ? 'electric' : 'combustion',
+    params: P,
+    /** same signature as the cartoon voice + speed / rpmMax: rpm, throttle, load, boost, level, t, rev */
+    set(rpm, throttle, load, boost, level, t, rev = false, speed = 0, rpmMax = REAL_MAX_RPM) {
+      realEngineParams(P, rpm, throttle, speed, rpmMax);
+      const tc = 0.04;
+      if (electric) {
+        glide(parts.w1.frequency, P.whine * (1 + 0.04 * boost) * (rev ? 0.8 : 1), t, tc);
+        glide(parts.w3.frequency, P.whine * 3, t, tc);
+        glide(parts.g1.gain, 0.35 + 0.35 * throttle, t, 0.08);
+        glide(parts.g3.gain, 0.05 + 0.1 * Math.min(1, Math.abs(speed) / 25), t, 0.1);
+        glide(out.gain, level * 0.9, t, 0.07);
+        return;
+      }
+      glide(parts.saw.frequency, P.hz, t, tc);
+      glide(parts.sub.frequency, P.hz / 2, t, tc);
+      glide(parts.lp.frequency, P.cutoff + boost * 200, t, 0.08);
+      glide(parts.pre.gain, 0.4 + throttle * 0.3 + load * 0.05, t, 0.08);
+      glide(parts.gF1.gain, 0.12 + 0.35 * P.formant, t, 0.08);
+      glide(parts.gF2.gain, 0.06 + 0.2 * P.formant, t, 0.08);
+      glide(parts.gIn.gain, P.intake * 0.12, t, 0.08);
+      // limiter chatter gate between (1 - depth) and 1
+      const depth = P.limiter * 0.6;
+      glide(parts.lfoAmt.gain, depth * 0.5, t, 0.05);
+      glide(gate.gain, 1 - depth * 0.5, t, 0.05);
+      glide(out.gain, level, t, 0.07);
+    },
+    crackle(t, n = 3) {
+      if (electric) return;
+      const g = popG.gain;
+      g.cancelScheduledValues(t);
+      let at = t + 0.03;
+      for (let i = 0; i < n; i++) {
+        const v = 0.05 + Math.random() * 0.05;
+        g.setValueAtTime(0.0001, at);
+        g.linearRampToValueAtTime(v, at + 0.004);
+        g.setTargetAtTime(0.0001, at + 0.004, 0.012);
+        at += 0.05 + Math.random() * 0.11;
+      }
+      glide(popBp.frequency, 700 + Math.random() * 500, t, 0.01);
+    },
+    beep(t, vol = 0.07) {
+      const g = beepG.gain;
+      g.cancelScheduledValues(t);
+      g.setValueAtTime(0.0001, t);
+      g.linearRampToValueAtTime(vol, t + 0.01);
+      g.setValueAtTime(vol, t + 0.16);
+      g.linearRampToValueAtTime(0.0001, t + 0.2);
+    },
+    silence(t) {
+      glide(out.gain, 0, t, 0.15);
+    },
+    stop() {
+      for (const o of oscs) {
+        try {
+          o.stop();
+        } catch {}
+      }
+      out.disconnect();
+      popG.disconnect();
+      beepG.disconnect();
+    },
+  };
+}
+
+/**
+ * Player engine voice. Default: the soft cartoon voice. `opts.kind`: 'combustion' | 'electric'
+ * builds the REALISTIC voice (REALISM.md 6.1) with the same interface.
+ */
+export function createPlayerEngine(ctx, dest, noiseSrc, opts) {
+  if (opts && (opts.kind === 'combustion' || opts.kind === 'electric')) return createRealEngine(ctx, dest, noiseSrc, opts.kind);
   const out = gainNode(ctx, 0);
   const putt = gainNode(ctx, 1);
   const lp2 = filterNode(ctx, 'lowpass', 1500, 0.5);

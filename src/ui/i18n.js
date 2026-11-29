@@ -422,7 +422,7 @@ export const STRINGS = {
     delta_vs_best: 'საუკეთესო წრესთან',
     res_vs_best: 'შენს საუკეთესო წრესთან',
     real_open: 'ღია კარტი',
-    real_rental: 'გაქირავებადი',
+    real_rental: 'ქირაობის',
     real_sprint: 'სპრინტი',
     real_electric: 'ელექტრო',
     real_open_d: 'ღია ბორბლების რბოლის კარტი, ცხვირის კონუსით. ყველაზე განიერი საბურავები.',

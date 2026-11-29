@@ -484,6 +484,12 @@ export function createRealKit({ theme = 'lake', quality = 'medium', anisotropy =
   const windU = { value: 0 };
   let normalMapsOn = quality !== 'low';
   let envMap = null;
+  // low tier: scenery (terrain, verge, foliage, props) goes without the PMREM lookups (the single
+  // biggest per-pixel cost of a PBR fragment, ~45 percent of the frame on software GL); the
+  // hemisphere light carries the ambient there. Road, paint, water, rails keep their reflections.
+  let sceneryEnv = quality !== 'low';
+  const SCENERY = new Set(['terrain', 'verge', 'foliage', 'other', 'rubber']);
+  const envFor = (real) => (envMap && (sceneryEnv || !SCENERY.has(real.userData.realRole)) ? envMap : null);
 
   const matMap = new Map(); // source toon material -> real material
   const touched = new Map(); // mesh -> original material (or array)
@@ -614,7 +620,7 @@ export function createRealKit({ theme = 'lake', quality = 'medium', anisotropy =
         real.envMapIntensity = 1.2;
       }
     }
-    if (envMap) real.envMap = envMap;
+    real.envMap = envFor(real);
     prepare(real, src, role);
     (roleMats[role] || roleMats.other).push(real);
     applyTextures(real);
@@ -925,13 +931,18 @@ export function createRealKit({ theme = 'lake', quality = 'medium', anisotropy =
   function setEnvMap(t) {
     envMap = t;
     for (const real of matMap.values()) {
-      real.envMap = t;
+      real.envMap = envFor(real);
       real.needsUpdate = true;
     }
     if (waterMat) {
       waterMat.envMap = t;
       waterMat.needsUpdate = true;
     }
+  }
+  function setSceneryEnv(on) {
+    if (sceneryEnv === !!on) return;
+    sceneryEnv = !!on;
+    if (envMap) setEnvMap(envMap);
   }
   function setNormalMaps(on) {
     normalMapsOn = !!on;
@@ -971,6 +982,7 @@ export function createRealKit({ theme = 'lake', quality = 'medium', anisotropy =
     convertWater,
     restore,
     setEnvMap,
+    setSceneryEnv,
     setNormalMaps,
     setGrade,
     update,

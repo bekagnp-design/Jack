@@ -8,6 +8,7 @@
 // exposed as `cues` for the UI caption). Only the body / paint changing keeps the hero calm.
 
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { makeKart } from './kart-model.js';
 import { makeToonMaterial, addOutline } from './toon.js';
 import { characterById } from './characters.js';
@@ -23,7 +24,8 @@ const SHOW = [
   ['focused', 1.4],
 ];
 
-export function createKartPreview(host, livery) {
+export function createKartPreview(host, livery, opts = {}) {
+  const REAL = opts.mode === 'realistic';
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:100%;height:100%;display:block';
   host.appendChild(canvas);
@@ -31,23 +33,40 @@ export function createKartPreview(host, livery) {
   renderer.setPixelRatio(Math.min(1.5, window.devicePixelRatio || 1));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   // Neutral keeps the toon colours saturated (ACES washed the paint into "plastic")
-  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.toneMapping = REAL ? THREE.ACESFilmicToneMapping : THREE.NeutralToneMapping;
 
   const scene = new THREE.Scene();
-  scene.add(new THREE.HemisphereLight(0xcfeaff, 0x7a4cc8, 1.25));
-  const sun = new THREE.DirectionalLight(0xfff3c4, 2.4);
-  sun.position.set(3, 5, 2);
-  scene.add(sun);
+  let envRT = null;
+  if (REAL) {
+    // realistic showroom: baked studio environment (reflections on the PBR paint) + one sun
+    const pm = new THREE.PMREMGenerator(renderer);
+    envRT = pm.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envRT.texture;
+    pm.dispose();
+    const sunL = new THREE.DirectionalLight(0xfff1d6, 2.2);
+    sunL.position.set(3, 5, 2);
+    scene.add(sunL, new THREE.HemisphereLight(0xcfe2ff, 0x6b6a4c, 0.3));
+  } else {
+    scene.add(new THREE.HemisphereLight(0xcfeaff, 0x7a4cc8, 1.25));
+    const sun = new THREE.DirectionalLight(0xfff3c4, 2.4);
+    sun.position.set(3, 5, 2);
+    scene.add(sun);
+  }
   // cartoon turntable: chunky sunny-yellow plate with a pink rim and ink outline
   const disc = new THREE.Group();
-  const discParts = [
-    new THREE.Mesh(new THREE.CylinderGeometry(1.62, 1.7, 0.14, 48), makeToonMaterial({ color: 0xff4d6d, rim: 0 })),
-    new THREE.Mesh(new THREE.CylinderGeometry(1.42, 1.42, 0.03, 48), makeToonMaterial({ color: 0xffd21f, rim: 0 })),
-  ];
+  const discParts = REAL
+    ? [
+        new THREE.Mesh(new THREE.CylinderGeometry(1.62, 1.7, 0.14, 48), new THREE.MeshStandardMaterial({ color: 0x2a2f36, roughness: 0.55, metalness: 0.6 })),
+        new THREE.Mesh(new THREE.CylinderGeometry(1.42, 1.42, 0.03, 48), new THREE.MeshStandardMaterial({ color: 0x14171b, roughness: 0.85, metalness: 0.1 })),
+      ]
+    : [
+        new THREE.Mesh(new THREE.CylinderGeometry(1.62, 1.7, 0.14, 48), makeToonMaterial({ color: 0xff4d6d, rim: 0 })),
+        new THREE.Mesh(new THREE.CylinderGeometry(1.42, 1.42, 0.03, 48), makeToonMaterial({ color: 0xffd21f, rim: 0 })),
+      ];
   discParts[0].position.y = -0.07;
   discParts[1].position.y = 0.005;
   disc.add(...discParts);
-  addOutline(discParts[0], { thickness: 0.035 });
+  if (!REAL) addOutline(discParts[0], { thickness: 0.035 });
   scene.add(disc);
   const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 50);
   // frame the kart by the card's aspect: as close as possible (big hero) without cropping
@@ -78,7 +97,7 @@ export function createKartPreview(host, livery) {
       scene.remove(kart);
       kart.userData.dispose?.();
     }
-    kart = makeKart(l || {}, { hero: 'full' });
+    kart = makeKart(l || {}, { hero: 'full', mode: REAL ? 'realistic' : 'cartoon' });
     scene.add(kart);
     const id = kart.userData.character || l?.character || null;
     // a new hero introduces itself with its skill pose; paint / body changes stay calm
@@ -141,7 +160,11 @@ export function createKartPreview(host, livery) {
       cancelAnimationFrame(raf);
       ro?.disconnect();
       if (kart) kart.userData.dispose?.();
-      disc.traverse((o) => o.geometry?.dispose());
+      disc.traverse((o) => {
+        o.geometry?.dispose();
+        if (REAL) o.material?.dispose?.();
+      });
+      envRT?.dispose();
       renderer.dispose();
       renderer.forceContextLoss?.();
       canvas.remove();

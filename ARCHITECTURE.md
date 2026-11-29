@@ -364,3 +364,29 @@ directory argument). Sim modules must stay importable in Node (no DOM).
   canvas sprites of constant screen size that fade out from 26 m to 42 m and skip tags that
   would overlap a nearer one; only in the chase camera, never for the player.
 
+
+## Realistic mode wiring (round 4, integrator)
+- `src/mode.js`: `getMode/setMode/onModeChange/physicsForMode/modeParam`. `be.mode` (JSON string) is the
+  setting; `?mode=realistic|cartoon` overrides for one page load. Graphics, HUD, audio and hero look follow
+  the mode and are per player; the sim only sees `physics` ('arcade' | 'real').
+- `main.js`: `curMode` at boot -> `createRenderer({mode})`, `createUI({mode, onMode})`, `audio.setMode`.
+  `applyMode(m)` (menus only; the HUD greys the switch) hot-switches: `renderer.setMode(m)` swaps materials,
+  lights, post and drops the kart pool (karts are rebuilt per style via `makeKart(..., {mode})`),
+  `audio.setMode`, `ui.setMode`; the garage 3D preview is recreated with `{mode}`.
+- Offline `startRace` uses `physics = physicsForMode(curMode)`; it is stored in the replay header
+  (`lastReplay.physics`) and best times use `be.best.<track>[.real]` (realistic physics is ranked separately).
+  Online races take `physics` from the room (`go.physics`), whatever the local mode.
+- QA hook (`?test=1`): `__game.state()` has `mode`, `rendererMode`, `physics`. In software GL the realistic
+  textures stream one slice per frame: `__game.render(false)` then `await __BE.renderer.ready`.
+
+## Round 4 final check (Nov 2026, `shots-kart/real-final-*.png`)
+- Offline 3-lap Lake Forest races through the hook (`?test=1&mode=realistic|cartoon`, autopilot, `tick(200)` loops)
+  finished in both modes (realistic: `physics:'real'`, REAL PHYSICS chip on results; cartoon: arcade).
+- Two `?net=local` pages (host realistic graphics + REAL physics, guest cartoon graphics) raced 1 lap in the
+  real profile; both clients saw `cfg.physics === 'real'`, `race.physics === 'real'` and identical standings.
+- Fixed in the final pass: `roomLink()` now drops `mode` as well as `test`, so a shared link no longer forces
+  the host's graphics mode on the guest.
+- Perf notes: draw calls fit the REALISM.md budgets; triangles on lake/moon low exceed 150k (shared scenery);
+  the realistic code ships in the main bundle (not lazy); governor is on in realistic mode only.
+- Known limits: stylised low-poly world, fat helmet-cam arms, no real-device profiling, no protocol version
+  bump (an old client in a real room would desync instead of being refused).

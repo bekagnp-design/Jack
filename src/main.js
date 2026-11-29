@@ -21,6 +21,7 @@ import { createAudio } from './audio/index.js';
 import { applyLineup } from './lineup.js';
 import { netAvailable } from './net/config.js';
 import { roomCodeFromUrl } from './net/room.js';
+import { getMode, setMode as storeMode, modeParam, physicsForMode } from './mode.js';
 
 const MAX_STEPS_PER_FRAME = 5; // avoid a spiral of death on slow phones
 const PLAYER_ID = 0;
@@ -28,9 +29,11 @@ const PLAYER_ID = 0;
 // quality auto-detect: drop to low if the average frame time is above this over a window
 const AUTO_Q_WINDOW_MS = 2000;
 const AUTO_Q_LIMIT_MS = 22;
+const AUTO_Q_LIMIT_REAL_MS = 32; // realistic + governor: only a severe overrun skips the graded steps
 const AUTO_Q_WARMUP_MS = 1000; // ignore shader-compile hiccups right after GO
 
-const K_BEST = (trackId) => `be.best.${trackId}`;
+// arcade bests keep the old key; realistic-physics times are ranked separately (REALISM.md 1.3)
+const K_BEST = (trackId, physics = 'arcade') => (physics === 'real' ? `be.best.${trackId}.real` : `be.best.${trackId}`);
 const loadJSON = (k) => {
   try {
     return JSON.parse(localStorage.getItem(k) || 'null');
@@ -56,8 +59,10 @@ let canvas = document.getElementById('game');
 const uiRoot = document.getElementById('ui');
 // garage track select persists 'be.track' (ui/index.js); unknown ids -> Lake Forest
 let track = buildTrack(trackById(loadJSON('be.track')));
-const RENDER_OPTS = { maxDpr: 1.75, playerId: PLAYER_ID };
-let renderer = createRenderer(canvas, track, { quality: 'medium', ...RENDER_OPTS });
+const RENDER_OPTS = { maxDpr: 1.75, playerId: PLAYER_ID, governor: true }; // governor: realistic-mode stepwise auto quality (REALISM.md 3.10)
+// graphics / HUD / audio style (REALISM.md 1): ?mode= wins for this page load, else be.mode
+let curMode = modeParam(location.search) ?? getMode();
+let renderer = createRenderer(canvas, track, { quality: 'medium', mode: curMode, ...RENDER_OPTS });
 const audio = createAudio();
 const URLP = new URLSearchParams(location.search);
 const TEST_MODE = URLP.get('test') === '1';
@@ -72,6 +77,7 @@ let running = false; // sim ticking
 let paused = false;
 let resultShown = false;
 let lastReplay = null;
+let raceOpts = { physics: 'arcade' }; // option of the race on screen (replay header)
 
 // quality state
 let quality = 'medium';
@@ -94,6 +100,8 @@ const NET_ON = netAvailable();
 
 const ui = createUI(uiRoot, {
   track,
+  mode: curMode,
+  onMode: (m) => applyMode(m),
   netAvailable: NET_ON,
   onFriends: () => openOnline(),
   onNetLobby: () => netBackToLobby(),
@@ -115,10 +123,13 @@ const ui = createUI(uiRoot, {
     applyQuality(level);
   },
   onPause: (on) => setPaused(on),
-  onCamera: (mode) => renderer?.setViewMode?.(mode), // render-only view (chase | close | helmet)
-  preview: (host, livery) => {
+  onCamera: (mode) => {
+    renderer?.setViewMode?.(mode);
+    audio.setCamera?.(mode);
+  }, // render-only view (chase | close | helmet)
+  preview: (host, livery, opts) => {
     try {
-      return createKartPreview(host, livery);
+      return createKartPreview(host, livery, { mode: opts?.mode ?? curMode });
     } catch (err) {
       console.warn('[main] 3D preview unavailable', err);
       return null;
@@ -153,6 +164,29 @@ uiRoot.addEventListener(
   true
 );
 
+audio.setMode?.(curMode);
+audio.setBody?.(ui.getLivery().body);
+
+/**
+ * The settings row / garage toggle (menus only: the HUD greys it). Hot switch: the renderer swaps
+ * materials / lights / post / karts in place, audio changes the engine voice. The sim physics of
+ * the NEXT offline race follows (physicsForMode); a race already created never changes.
+ */
+function applyMode(m) {
+  m = storeMode(m);
+  if (m === curMode) return;
+  curMode = m;
+  audio.setMode?.(m);
+  ui.setMode?.(m);
+  try {
+    const p = renderer.setMode?.(m);
+    p?.catch?.((err) => console.warn('[main] realistic textures failed', err));
+  } catch (err) {
+    console.warn('[main] mode switch failed in the renderer', err);
+  }
+  renderer.resize?.();
+}
+
 // UI settings are the source of truth for the music/sfx toggles (audio persists its own copy)
 {
   const s = ui.getSettings();
@@ -161,6 +195,18 @@ uiRoot.addEventListener(
 }
 queueMicrotask(() => {
   initDone = true;
+  // the governor's last stable tier from a previous session (REALISM.md 3.10); only downward,
+  // and only while the player has not picked a quality
+  try {
+    const g = localStorage.getItem('be.gov');
+    const rank = { low: 0, medium: 1, high: 2 };
+    if (curMode === 'realistic' && !userPickedQuality && g in rank && rank[g] < rank[quality]) {
+      applyQuality(g);
+      ui.setQuality?.(g);
+    }
+  } catch {
+    /* private mode */
+  }
 });
 
 function applyQuality(level) {
@@ -187,8 +233,11 @@ function sampleFrameTime(now, frameMs) {
   qWinTime += frameMs;
   if (now - qWinStart >= AUTO_Q_WINDOW_MS) {
     const avg = qWinTime / Math.max(1, qWinFrames);
-    if (avg > AUTO_Q_LIMIT_MS) {
-      console.info(`[main] avg frame ${avg.toFixed(1)} ms > ${AUTO_Q_LIMIT_MS} ms: quality -> low`);
+    // realistic mode: the stepwise governor (render/world/realism.js) owns the tier; this coarse
+    // drop stays only as the emergency brake for a really slow device
+    const limit = renderer.mode === 'realistic' && renderer.governor?.enabled ? AUTO_Q_LIMIT_REAL_MS : AUTO_Q_LIMIT_MS;
+    if (avg > limit) {
+      console.info(`[main] avg frame ${avg.toFixed(1)} ms > ${limit} ms: quality -> low`);
       applyQuality('low');
       ui.setQuality?.('low');
     }
@@ -199,7 +248,7 @@ function sampleFrameTime(now, frameMs) {
 // ------------------------------------------------------------------ flow
 function makeIdleScene() {
   const livery = ui.getLivery();
-  const idle = applyLineup(createRace({ seed: 1, track, player: { livery } }), livery);
+  const idle = applyLineup(createRace({ seed: 1, track, player: { livery }, physics: physicsForMode(curMode) }), livery);
   prevSnap = curSnap = snapshot(idle);
 }
 
@@ -232,7 +281,7 @@ function switchTrack(id) {
     fresh.className = canvas.className;
     canvas.replaceWith(fresh);
     canvas = fresh;
-    renderer = createRenderer(canvas, tk, { quality, ...RENDER_OPTS });
+    renderer = createRenderer(canvas, tk, { quality, mode: curMode, ...RENDER_OPTS });
     track = tk;
   };
   try {
@@ -250,7 +299,12 @@ function startRace(livery, trackId) {
   if (trackId) switchTrack(trackId);
   const seed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0; // future: server seed
   livery = livery || ui.getLivery();
-  race = createRace({ seed, track, player: { livery, name: tgUserName() || undefined }, botCount: 7 });
+  const physics = physicsForMode(curMode); // offline races follow the mode; carried in the replay header
+  race = createRace({ seed, track, player: { livery, name: tgUserName() || undefined }, botCount: 7, physics });
+  raceOpts = { physics };
+  ui.setRacePhysics?.(physics);
+  audio.setBody?.(livery.body);
+  audio.setCamera?.(ui.getCameraMode?.());
   // bots: 7 other heroes + varied kart bodies, picked from the seed (cosmetic only)
   applyLineup(race, livery);
   recorder = createRecorder();
@@ -294,10 +348,11 @@ function finishIfDone() {
     livery: race.karts[PLAYER_ID].livery,
     log: recorder.toBase64(),
     hash: result?.hash,
+    physics: raceOpts.physics,
   };
-  // best time per track (local)
+  // best time per track and physics (local)
   if (result && result.playerFinishTick >= 0) {
-    const best = loadJSON(K_BEST(track.id)) || {};
+    const best = loadJSON(K_BEST(track.id, raceOpts.physics)) || {};
     const me = result.table.find((r) => r.isPlayer);
     let changed = false;
     if (!(best.finishTick > 0) || result.playerFinishTick < best.finishTick) {
@@ -309,7 +364,7 @@ function finishIfDone() {
       best.lapTicks = me.bestLapTicks;
       changed = true;
     }
-    if (changed) saveJSON(K_BEST(track.id), best);
+    if (changed) saveJSON(K_BEST(track.id, raceOpts.physics), best);
   }
   running = false;
   ui.showResults(result);
@@ -375,6 +430,11 @@ function startOnlineRace(go, ctx) {
   netGo = go;
   netLog = [];
   race = net.race;
+  // the room's profile rules physics no matter my own mode; graphics stay mine
+  raceOpts = { physics: race.physics === 'real' ? 'real' : 'arcade' };
+  ui.setRacePhysics?.(raceOpts.physics);
+  audio.setBody?.(livery.body);
+  audio.setCamera?.(ui.getCameraMode?.());
   recorder = null;
   net.onEvent((type, data) => onNetEvent(type, data));
   ap.tick = -1;
@@ -665,12 +725,22 @@ window.__BE = {
   get lastReplay() {
     return lastReplay;
   },
-  bestTime: () => loadJSON(K_BEST(track.id)),
+  bestTime: () => loadJSON(K_BEST(track.id, raceOpts.physics)),
   /** Debug/QA only: what the bot brain would steer for the player right now (-1 left .. 1 right). */
   steerHint() {
     if (!race) return 0;
     const b = botInput(race, race.karts[PLAYER_ID]);
     return b.right ? 1 : b.left ? -1 : 0;
+  },
+  /** Debug/QA only: the bot brain's analog steer for the player (-1..1). */
+  steerAnalog() {
+    return race ? botInput(race, race.karts[PLAYER_ID]).steer ?? 0 : 0;
+  },
+  /** Debug/QA only: the bot brain's on/off buttons for the player (what a thumb would press). */
+  pedals() {
+    if (!race) return { gas: false, brake: false, left: false, right: false };
+    const i = botPlayerInput(false);
+    return { gas: i.gas, brake: i.brake, left: i.left, right: i.right };
   },
   /** Debug/QA only: let the bot brain drive the player and run the sim to the end now. */
   autoFinish(maxTicks = 40000) {
@@ -721,6 +791,9 @@ if (TEST_MODE) {
         laps: race?.laps ?? track.laps ?? null,
         finished: !!resultShown,
         quality,
+        mode: curMode,
+        rendererMode: renderer.mode,
+        physics: race?.physics ?? null,
         autoGas: autoGasOn,
         lang: ui.getLanguage?.() ?? null,
         hero: k?.hero ?? null,

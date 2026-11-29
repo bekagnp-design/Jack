@@ -343,9 +343,13 @@ export function createInstanceLod(root, { minCount = 40, outlinePx = 0.35, cell 
   function packInstances(en, list, n, target) {
     const M = target.instanceMatrix.array;
     const C = en.srcC && target.instanceColor ? target.instanceColor.array : null;
+    const S = en.srcM;
     for (let k = 0; k < n; k++) {
       const i = list[k];
-      M.set(en.srcM.subarray(i * 16, i * 16 + 16), k * 16);
+      // plain copy: a subarray view per instance allocated hundreds of objects per frame
+      const so = i * 16;
+      const to = k * 16;
+      for (let j = 0; j < 16; j++) M[to + j] = S[so + j];
       if (C) {
         C[k * 3] = en.srcC[i * 3];
         C[k * 3 + 1] = en.srcC[i * 3 + 1];

@@ -361,6 +361,28 @@ export function createMusic(ctx, out, noiseBuf) {
   delay.connect(echoLp).connect(fb).connect(delay);
   echoLp.connect(wet).connect(master);
 
+  // REALISTIC mode (REALISM.md 6.6): lead 25 percent quieter + a subtle low drone on the city song
+  let leadScale = 1;
+  let droneOn = false;
+  let drone = null; // {g, oscs} built on first use, then only re-levelled
+  function updateDrone(now) {
+    const want = droneOn && cur?.name === 'city';
+    if (!drone) {
+      if (!want) return;
+      const g = gainNode(ctx, 0);
+      g.connect(master);
+      const a = oscNode(ctx, 'sine', 55);
+      const b = oscNode(ctx, 'sine', 82.5);
+      const gb = gainNode(ctx, 0.5);
+      a.connect(g);
+      b.connect(gb).connect(g);
+      a.start();
+      b.start();
+      drone = { g, oscs: [a, b] };
+    }
+    drone.g.gain.setTargetAtTime(want ? 0.03 : 0, now, 0.4);
+  }
+
   let cur = null; // {name, song, bars, step, bus, send, next, stepIdx}
   let jingleEnd = 0;
   let afterJingle = undefined;
@@ -516,6 +538,7 @@ export function createMusic(ctx, out, noiseBuf) {
   }
 
   function leadNote(p, t, midi, lenSteps, style, vol = 1) {
+    vol *= leadScale;
     const f = midiHz(midi);
     const dur = lenSteps * p.step;
     const g = gainNode(ctx, 0);
@@ -691,6 +714,11 @@ export function createMusic(ctx, out, noiseBuf) {
   }
 
   return {
+    /** realistic: lead x0.75 and the city drone; cartoon: both off. */
+    setRealistic(on) {
+      leadScale = on ? 0.75 : 1;
+      droneOn = !!on;
+    },
     setSong,
     jingle,
     prime,
@@ -707,6 +735,7 @@ export function createMusic(ctx, out, noiseBuf) {
         afterJingle = undefined;
         if (next) setSong(next, { fadeIn: 0.6 });
       }
+      updateDrone(now);
       if (!cur) return;
       if (cur.next < now - 0.5) cur.next = now + 0.05; // resumed after a stall: don't burst
       prime(now + LOOKAHEAD);

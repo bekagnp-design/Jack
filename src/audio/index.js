@@ -15,6 +15,10 @@
 //   setScene('menu'|'race'|'results'|'pause', {restart?})  explicit music control (restart: new race); without it the music
 //                                follows update()/events (race loop at GO, jingle at the finish,
 //                                menu theme after 4 s without update()).
+//   setMode('cartoon'|'realistic')  REALISM.md 6: realistic engine voice (combustion / electric),
+//                                kerb rumble, gravel, wind, lock-up chirp, duller hits, no hero voices
+//                                (persisted by main via be.mode, not here). setBody(bodyId) picks the
+//                                electric voice (sofa / barrel / electric); setCamera('helmet'|...) wind x1.6.
 //   ui(name)                     'click' | 'select' | 'back' | 'toggle' | 'error' | 'coin'
 //   play(name, opts)             any SFX name (dev page), e.g. play('voice', {hero:'pepe'})
 //   playSong(name)               dev: 'lake' | 'moon' | 'city' | 'menu' | null
@@ -28,7 +32,7 @@
 
 import { loadSettings, saveSettings, clamp01 } from './settings.js';
 import { makeNoiseBuffer, gainNode, filterNode, oscNode, pannerNode, glide } from './synth.js';
-import { createPlayerEngine, createBotEngine, rpmFromSpeed, engineLevel, IDLE_RPM, MAX_RPM } from './engine.js';
+import { createPlayerEngine, createBotEngine, rpmFromSpeed, engineLevel, IDLE_RPM, MAX_RPM, REAL_MAX_RPM } from './engine.js';
 import { SFX, SFX_DUR } from './sfx.js';
 import { createMusic } from './music.js';
 import { SKILLS, HERO_SKILL } from '../sim/skills.js';
@@ -41,6 +45,8 @@ const WATCHDOG = 0.3; // s without update() -> fade the engine/tyres (menu, resu
 const MENU_AFTER = 4; // s without update() -> menu music (when setScene is not used)
 const MAX_SHOTS = 14; // concurrent one-shot sounds (phone CPU)
 const THEMES = { lake: 'lake', moon: 'moon', city: 'city' };
+const REAL_TOP_SPEED = 30; // m/s: wind scale in the realistic profile
+const ELECTRIC_BODIES = ['electric', 'sofa', 'barrel']; // realistic electric kart (and its cartoon aliases)
 const UI_SOUNDS = ['click', 'select', 'back', 'toggle', 'error', 'coin'];
 
 /** e.archetype/variant (or hero) -> one of the 8 skill behaviours */
@@ -95,6 +101,14 @@ export function createAudio() {
   let devSong; // playSong() override (undefined = none)
   let lastTick = -1;
 
+  // REALISTIC mode (setMode): voice kind, camera view, edge detectors
+  let mode = 'cartoon';
+  let bodyId = null;
+  let engineKind = null; // null = cartoon voice, else 'combustion' | 'electric'
+  let camera = 'chase';
+  let prevDraft = 0;
+  let prevSurf = 'road';
+
   // engine state
   let prevThr = 0;
   let wasRev = false;
@@ -148,7 +162,9 @@ export function createAudio() {
     kerbOsc.connect(kerbAmt).connect(rumble.gain);
     noiseSrc.connect(rlp).connect(rumble).connect(sfxBus);
 
-    const wind = mk('bandpass', 800, 0.4);
+    const wind = gainNode(ctx, 0);
+    const windBp = filterNode(ctx, 'bandpass', 800, 0.4);
+    noiseSrc.connect(windBp).connect(wind).connect(sfxBus);
     const roar = gainNode(ctx, 0); // turbo
     const roarBp = filterNode(ctx, 'bandpass', 700, 0.8);
     noiseSrc.connect(roarBp).connect(roar).connect(sfxBus);
@@ -175,9 +191,36 @@ export function createAudio() {
     trem.connect(tremAmt).connect(hum.gain);
     h1.connect(hum).connect(sfxBus);
 
+    // REALISTIC extras: gravel / grass scrub, lock-up chirp, slipstream whoosh (idle at gain 0 in cartoon)
+    const gravel = mk('bandpass', 1500, 0.7);
+    const lockc = mk('bandpass', 2400, 4);
+    const whoosh = mk('bandpass', 600, 0.9);
+
     const oscs = [kerbOsc, flLfo, h1, trem];
     for (const o of oscs) o.start();
-    return { squeal, sq1, rumble, rlp, kerbOsc, kerbAmt, wind, roar, roarBp, brakeSq, bsq, sizzle, szf, flutter, hum, tremAmt, oscs };
+    return { windBp, gravel, lockc, whoosh, squeal, sq1, rumble, rlp, kerbOsc, kerbAmt, wind, roar, roarBp, brakeSq, bsq, sizzle, szf, flutter, hum, tremAmt, oscs };
+  }
+
+  function makeEngine() {
+    return createPlayerEngine(ctx, engineBus, noiseSrc, mode === 'realistic' ? { kind: engineKind || 'combustion' } : undefined);
+  }
+  /** swap the player voice (mode change / body change); the old one fades out first */
+  function rebuildEngine() {
+    if (!ctx || !engine) return;
+    const old = engine;
+    old.silence(ctx.currentTime);
+    setTimeout(() => {
+      try {
+        old.stop();
+      } catch {}
+    }, 250);
+    engine = makeEngine();
+  }
+  const isElectric = (id) => ELECTRIC_BODIES.includes(id);
+  function wantKind(me) {
+    if (mode !== 'realistic') return null;
+    const id = me?.body ?? me?.livery?.body ?? bodyId;
+    return isElectric(id) ? 'electric' : 'combustion';
   }
 
   function init() {
@@ -203,12 +246,13 @@ export function createAudio() {
     noiseSrc.loop = true;
     noiseSrc.start();
 
-    engine = createPlayerEngine(ctx, engineBus, noiseSrc);
+    engine = makeEngine();
     const botBus = gainNode(ctx, 1);
     botBus.connect(engineBus);
     for (let i = 0; i < BOT_VOICES; i++) bots.push(createBotEngine(ctx, botBus));
     loops = buildLoops();
     music = createMusic(ctx, musicDuck, noiseBuf);
+    music.setRealistic(mode === 'realistic');
     timer = setInterval(tick, 40);
   }
 
@@ -232,7 +276,7 @@ export function createAudio() {
       b.silence(t);
       b.kartId = -1;
     }
-    for (const k of ['squeal', 'rumble', 'wind', 'roar', 'brakeSq', 'sizzle', 'flutter', 'hum', 'kerbAmt', 'tremAmt'])
+    for (const k of ['squeal', 'rumble', 'wind', 'roar', 'brakeSq', 'sizzle', 'flutter', 'hum', 'kerbAmt', 'tremAmt', 'gravel', 'lockc', 'whoosh'])
       glide(loops[k].gain, 0, t, 0.1);
     loops._quiet = true;
   }
@@ -384,7 +428,15 @@ export function createAudio() {
       const slide = Math.min(1, Math.max(0, (slip - 0.08) / 0.25)) * sv;
       const boost = (me.boostTicks || 0) > 0 ? 1 : 0;
       const load = Math.min(1, slide * 0.8 + offroad * 0.5 * sv + (spinning ? 0.6 : 0));
-      engine.set(smoothRpm, throttle, load, boost, level, t, rev);
+      const real = mode === 'realistic';
+      if (real) {
+        const kind = wantKind(me);
+        if (kind !== engineKind) {
+          engineKind = kind;
+          rebuildEngine();
+        }
+        engine.set(smoothRpm, throttle, load, boost, level, t, rev, speed, me.rpmMax || REAL_MAX_RPM);
+      } else engine.set(smoothRpm, throttle, load, boost, level, t, rev);
 
       // lift-off crackle (decel pops) at high revs
       if (prevThr > 0.6 && throttle < 0.3 && smoothRpm > 6500 && !rev && once('crackle', 0.5)) engine.crackle(t, 3 + Math.floor(k * 4));
@@ -418,12 +470,15 @@ export function createAudio() {
       glide(loops.flutter.gain, (me.resetTicks || 0) > 26 ? 0.14 : 0, t, 0.06);
       // rumble: grass = low noise; kerb = chattering pulses at speed
       const kerb = surf === 'kerb' ? 1 : 0;
-      glide(loops.rumble.gain, offroad * Math.min(1, speed / 12) * 0.4 + kerb * sv * 0.15, t, 0.06);
-      glide(loops.kerbAmt.gain, kerb * sv * 0.15, t, 0.06);
-      glide(loops.kerbOsc.frequency, 8 + speed * 2.2, t, 0.05);
-      glide(loops.rlp.frequency, 140 + speed * 6 + kerb * 220, t, 0.1);
-      const w = Math.min(1, speed / 32);
-      glide(loops.wind.gain, w * w * 0.08, t, 0.1);
+      if (real) updateRealLayers(me, t, speed, surf, offroad, kerb);
+      else {
+        glide(loops.rumble.gain, offroad * Math.min(1, speed / 12) * 0.4 + kerb * sv * 0.15, t, 0.06);
+        glide(loops.kerbAmt.gain, kerb * sv * 0.15, t, 0.06);
+        glide(loops.kerbOsc.frequency, 8 + speed * 2.2, t, 0.05);
+        glide(loops.rlp.frequency, 140 + speed * 6 + kerb * 220, t, 0.1);
+        const w = Math.min(1, speed / 32);
+        glide(loops.wind.gain, w * w * 0.08, t, 0.1);
+      }
       glide(loops.roar.gain, boost * 0.2, t, boost ? 0.04 : 0.25);
       glide(loops.roarBp.frequency, 500 + speed * 30, t, 0.1);
       const sh = (me.shieldTicks || 0) > 0 ? 1 : 0;
@@ -434,6 +489,38 @@ export function createAudio() {
     } catch {
       /* never break the game loop */
     }
+  }
+
+  /**
+   * REALISTIC layers (REALISM.md 6.2-6.4): kerb rumble (low-passed noise at 90 Hz, chopped at
+   * speed / 0.35 Hz), gravel / grass scrub with stone ticks, wind (x1.6 in helmet view), the
+   * slipstream whoosh on a draft rising edge and the lock-up chirp. Only glides, no new nodes.
+   */
+  function updateRealLayers(me, t, speed, surf, offroad, kerb) {
+    const sp = Math.min(1, speed / REAL_TOP_SPEED);
+    const spK = Math.min(1, speed / 20);
+    glide(loops.rumble.gain, offroad * Math.min(1, speed / 12) * 0.3 + kerb * spK * 0.18, t, kerb ? 0.08 : 0.06);
+    glide(loops.kerbAmt.gain, kerb * spK * 0.18, t, 0.08);
+    glide(loops.kerbOsc.frequency, Math.min(90, Math.max(2, speed / 0.35)), t, 0.05);
+    glide(loops.rlp.frequency, kerb ? 90 : 140 + speed * 6, t, 0.08);
+    if (kerb && prevSurf !== 'kerb' && speed > 4 && once('kerbbump', 0.25)) play('thump_real', { vol: 0.15 + 0.35 * sp });
+    const gravel = surf === 'gravel' ? 1 : offroad * 0.5;
+    glide(loops.gravel.gain, gravel * Math.min(1, speed / 15) * 0.11, t, 0.08);
+    if (surf === 'gravel' && speed > 6 && Math.random() < 0.06 * Math.min(1, speed / 20)) play('stone', { pitch: Math.random(), vol: 0.5 }); // render-time RNG only
+    glide(loops.wind.gain, 0.12 * sp * sp * (camera === 'helmet' ? 1.6 : 1), t, 0.1);
+    glide(loops.windBp.frequency, 400 + 1400 * sp, t, 0.1);
+    const lock = me.lock || 0;
+    glide(loops.lockc.gain, lock > 0.3 ? 0.1 * Math.min(1, lock) * Math.min(1, speed / 6) : 0, t, 0.04);
+    const dr = me.draft || 0;
+    if (dr > 0.3 && prevDraft <= 0.3 && speed > 8) {
+      const g = loops.whoosh.gain;
+      g.cancelScheduledValues(t);
+      g.setValueAtTime(0.0001, t);
+      g.linearRampToValueAtTime(0.1 * dr + 0.04, t + 0.1);
+      g.setTargetAtTime(0.0001, t + 0.1, 0.18);
+    }
+    prevDraft = dr;
+    prevSurf = surf;
   }
 
   function updateBots(snap, pid, me, t) {
@@ -524,6 +611,13 @@ export function createAudio() {
           break;
         case 'hit': {
           const sp = kartSpatial(e.kartId);
+          if (mode === 'realistic') {
+            // plastic crack + thud, no cartoon boom / spin whistle / hero voice
+            if (e.cause === 'trap') play('splat', {}, sp);
+            else if (e.cause === 'rocket' || e.cause == null) play('crack', { vol: 0.9, duckAmt: 0.35, prio: true }, sp);
+            if (me) play('thump_real', { vol: 0.7, delay: 0.05 });
+            break;
+          }
           // bombs emit bomb_explode, balls ball_hit, skills skill_hit on the same tick
           if (e.cause === 'rocket' || e.cause == null) play('explosion', { vol: 0.9, duckAmt: 0.35, prio: true }, sp);
           else if (e.cause === 'trap') play('splat', {}, sp);
@@ -535,7 +629,8 @@ export function createAudio() {
           break;
         }
         case 'bomb_explode':
-          play('explosion', { duckAmt: 0.3, prio: true }, spatial(e.x, e.z));
+          if (mode === 'realistic') play('crack', { duckAmt: 0.3, prio: true }, spatial(e.x, e.z));
+          else play('explosion', { duckAmt: 0.3, prio: true }, spatial(e.x, e.z));
           break;
         case 'oil_spin':
           play('spin', {}, kartSpatial(e.kartId));
@@ -547,7 +642,7 @@ export function createAudio() {
           }
           if (!once(`col:${e.a * 16 + e.b}`, 0.15)) break;
           const v = Math.min(1, (e.impulse || 1) / 6);
-          play('thump', { vol: 0.25 + 0.75 * v }, kartSpatial(e.a === pid ? pid : e.a));
+          play(mode === 'realistic' ? 'thump_real' : 'thump', { vol: 0.25 + 0.75 * v }, kartSpatial(e.a === pid ? pid : e.a));
           break;
         }
         case 'lap':
@@ -562,7 +657,7 @@ export function createAudio() {
             else play('finish', { rank: e.rank });
             play('cheer', { vol: win ? 1 : 0.6, prio: true });
             const h = heroOfKart(pid);
-            if (h) play('voice', { hero: h, vol: 0.8, delay: 0.5, pitch: win ? 1.1 : 0.9 });
+            if (h && mode !== 'realistic') play('voice', { hero: h, vol: 0.8, delay: 0.5, pitch: win ? 1.1 : 0.9 });
           } else {
             const sp = kartSpatial(e.kartId);
             if (sp && sp.vol > 0.2) play('cheer', { vol: 0.3 }, sp);
@@ -594,7 +689,7 @@ export function createAudio() {
           const sp = kartSpatial(e.kartId);
           play('skill', { kind, variant, prio: me, duckAmt: me ? 0.5 : 0 }, sp);
           const hero = e.hero || heroOfKart(e.kartId);
-          if (hero) play('voice', { hero, delay: 0.06, vol: me ? 0.9 : 0.7 }, sp);
+          if (hero && mode !== 'realistic') play('voice', { hero, delay: 0.06, vol: me ? 0.9 : 0.7 }, sp);
           break;
         }
         case 'skill_hit':
@@ -657,6 +752,36 @@ export function createAudio() {
     play: (name, opts) => play(name, opts),
     ui(name = 'click', opts = {}) {
       if (UI_SOUNDS.includes(name)) play(name, { ...opts, prio: true });
+    },
+    /** REALISM.md 6: 'cartoon' | 'realistic' (persisted by main via be.mode). */
+    setMode(m) {
+      const next = m === 'realistic' ? 'realistic' : 'cartoon';
+      if (next === mode) return mode;
+      mode = next;
+      engineKind = wantKind(last?.karts?.[lastPid]);
+      prevDraft = 0;
+      prevSurf = 'road';
+      if (ctx) {
+        rebuildEngine();
+        music?.setRealistic(mode === 'realistic');
+      }
+      return mode;
+    },
+    getMode: () => mode,
+    /** kart body id of the player (livery.body): electric / sofa / barrel pick the electric voice */
+    setBody(id) {
+      bodyId = id || null;
+      if (mode === 'realistic') {
+        const k = wantKind(last?.karts?.[lastPid]);
+        if (k !== engineKind) {
+          engineKind = k;
+          rebuildEngine();
+        }
+      }
+    },
+    /** camera view ('chase' | 'close' | 'helmet'): wind is louder in the helmet view */
+    setCamera(m) {
+      camera = m;
     },
     setTrack(x) {
       const th = THEMES[x] || THEMES[x?.theme] || THEMES[x?.id];

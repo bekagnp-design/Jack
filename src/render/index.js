@@ -221,7 +221,7 @@ export function createRenderer(canvas, track, opts = {}) {
   function kartFor(k) {
     let mesh = kartMeshes.get(k.id);
     const L = k.livery;
-    const livKey = L ? `${L.character}|${L.body}|${L.color}|${L.coin}|${L.number}|${k.isPlayer ? 'P' : ''}` : '';
+    const livKey = L ? `${L.character}|${L.body}|${L.color}|${L.coin}|${L.number}|${k.isPlayer ? 'P' : ''}|${realism?.mode === 'realistic' ? 'R' : 'C'}` : '';
     if (mesh && mesh.userData._livKey !== livKey) {
       // livery changed between races (garage): rebuild this kart
       scene.remove(mesh);
@@ -233,7 +233,7 @@ export function createRenderer(canvas, track, opts = {}) {
     if (!mesh) {
       // the player's kart seats the full characters.js hero (cheer / smug / dizzy stars);
       // bots use the merged 'lite' hero to stay inside the draw-call budget
-      mesh = makeKart(k.livery || {}, { hero: k.isPlayer ? 'full' : 'lite', outline: true });
+      mesh = makeKart(k.livery || {}, { hero: k.isPlayer ? 'full' : 'lite', outline: true, mode: realism?.mode === 'realistic' ? 'realistic' : 'cartoon' });
       mesh.userData.setOutlines?.(quality !== 'low');
       mesh.userData._livKey = livKey;
       mesh.rotation.order = 'YZX';
@@ -525,6 +525,11 @@ export function createRenderer(canvas, track, opts = {}) {
     if (!mesh) return;
     const head = mesh.userData.head;
     if (head && head.visible === on) head.visible = !on;
+    // realistic: the driver's torso sits right under the eye point and would hide the wheel / arms
+    if (mesh.userData.real && mesh.userData.hero?.userData?.body) {
+      const torso = mesh.userData.hero.userData.body;
+      if (torso.visible === on) torso.visible = !on;
+    }
   }
   function helmetCamera(me, pm, alpha, dt, x, y, z, h, rawSpeed, sp, resetting) {
     const mesh = kartMeshes.get(currentPlayer);
@@ -570,9 +575,12 @@ export function createRenderer(canvas, track, opts = {}) {
     const cy = Math.cos(yaw);
     const sy = Math.sin(yaw);
     _side.set(-sy, 0, cy); // right of the view
-    _eye.x += Math.cos(h) * HELMET.forward * (1 - lb);
-    _eye.z += Math.sin(h) * HELMET.forward * (1 - lb);
-    _eye.y += HELMET.up + HELMET.backUp * lb;
+    // realistic: the drivers' arms are real-sized tubes, so the eye sits a little higher / further forward
+    const realEye = realism?.mode === 'realistic';
+    const fwdOff = HELMET.forward + (realEye ? 0.07 : 0);
+    _eye.x += Math.cos(h) * fwdOff * (1 - lb);
+    _eye.z += Math.sin(h) * fwdOff * (1 - lb);
+    _eye.y += HELMET.up + (realEye ? 0.06 : 0) + HELMET.backUp * lb;
     _eye.addScaledVector(_side, helmLean * HELMET.leanSide);
     // subtle shake (speed based, deterministic time sines) + hit shake from events
     const sh = HELMET.shake + (HELMET.shakeFast - HELMET.shake) * sp;
@@ -993,6 +1001,13 @@ export function createRenderer(canvas, track, opts = {}) {
      * already drawable, textures stream in). Safe to call between races; call from menus.
      */
     setMode(m) {
+      // karts are built per style (kart-model.js opts.mode): drop the pool, kartFor rebuilds it
+      for (const [id, mesh] of kartMeshes) {
+        scene.remove(mesh);
+        realism.restoreKart(mesh);
+        mesh.userData.dispose?.();
+        kartMeshes.delete(id);
+      }
       const p = realism.setMode(m);
       resize();
       return p;

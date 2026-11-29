@@ -42,6 +42,29 @@ there are no downloaded assets, real coin logos or real people.
 8. After 3 laps the results table shows your place, total time and best lap. **Retry**
    races the same track again. Your best time per track is saved on the device.
 
+## Game modes: Cartoon and Realistic
+
+Settings -> **Mode** (also in the garage menu; only switchable outside a race). One codebase, two looks:
+
+- **Cartoon** (default): bright toon art, comic HUD, arcade physics.
+- **Realistic**: PBR-lit karts with helmeted drivers, filmic tone-mapping, bloom, wet-road
+  reflections at night, a quieter HUD, and a different engine sound. It is still procedural,
+  low-poly scenery (see limits in ARCHITECTURE.md), not console-level graphics.
+- **Realistic physics** is a separate sim profile (`physics: 'real'`): weight transfer,
+  tyre slip with understeer and lift-off oversteer, brake lock-up when trail-braking at full
+  steer, loose gravel / grass / wet patches, slipstream behind a kart ahead, lower top speed and
+  slower acceleration than arcade. Offline races use the profile of the selected mode; the choice is
+  written into the replay header (old replays without it stay arcade). Realistic best times are
+  kept apart from arcade ones. In an online room the **host** picks ARCADE or REAL for everybody
+  (changing it un-readies guests); guests keep their own graphics mode.
+- Add `?mode=realistic` or `?mode=cartoon` to the URL to force one for a page load. A shared room
+  link does not carry the mode.
+- In realistic mode an automatic quality governor lowers effects step by step (motion blur,
+  bloom, shadows, normal maps, resolution) if the phone is slow.
+
+**Camera modes**: CHASE, CLOSE and HELMET (first person, with the driver's arms and wheel) via the
+yellow camera button or **C**. **Reverse**: hold BRAKE at a standstill (or **S** / down arrow).
+
 ## Controls
 
 | Action | Phone (touch) | Keyboard |

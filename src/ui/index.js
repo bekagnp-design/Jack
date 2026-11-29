@@ -37,6 +37,7 @@
 
 import './ui.css';
 import './lobby.css';
+import './real.css';
 import { COINS } from '../sim/liveries.js';
 import { sampleAt } from '../sim/track.js';
 import { t, ordinal, detectLang } from './i18n.js';
@@ -53,6 +54,10 @@ import {
 } from './format.js';
 import { ITEM_ICONS, SKILL_ICONS, RESET_ICON, FLAME_LOGO, LOOKBACK_ICON, CAMERA_ICONS, coinSticker } from './icons.js';
 import { layoutRects, layoutK } from './layout.js';
+import {
+  normalizeMode, physicsForMode, normalizePhysics, REAL_BODY_CARDS, realBodyOf, RPM_MAX_DEFAULT,
+  drawRevArc, createGDot, createLapDelta, formatDelta, deltaClass, lapProfKey,
+} from './realhud.js';
 import { skillById, skillForHero, skillText } from './skills.js';
 import { ITEM_COOLDOWN_TICKS } from '../sim/constants.js';
 import { initTelegram, haptic as rawHaptic, tgLanguageCode, tgUserName } from './telegram.js';
@@ -61,11 +66,13 @@ import { createMinimap } from './minimap.js';
 import {
   HEROES, HERO_IDS, BODIES, TRACK_LIST, heroInfo, bodyInfo, trackInfo, sanitizeSelection, sanitizeTrackId, stepIndex,
 } from './roster.js';
-import { heroFace, bodyIcon, trackArt, garageFallback } from './art.js';
+import { heroFace, bodyIcon, trackArt, garageFallback, realBodyIcon, helmetFace } from './art.js';
 
 const K_LIVERY = 'be.livery';
 const K_SETTINGS = 'be.settings';
 const K_STATS = 'be.stats';
+const K_MODE = 'be.mode'; // REALISM.md 1.1: 'cartoon' | 'realistic' (single source of truth)
+const K_TELEMETRY = 'be.telemetry';
 const K_TRACK = 'be.track';
 const K_BEST = (id) => `be.best.${id}`; // written by main.js (best finish per track)
 const GARAGE_TABS = ['hero', 'kart', 'paint'];
@@ -90,9 +97,29 @@ const save = (k, v) => {
     localStorage.setItem(k, JSON.stringify(v));
   } catch {}
 };
+/** be.mode accepts both the JSON ("realistic") and a raw unquoted string; a ?mode= URL param wins for this load. */
+function loadMode() {
+  try {
+    const q = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('mode') : null;
+    if (q === 'realistic' || q === 'cartoon') return q;
+    const raw = localStorage.getItem(K_MODE);
+    if (raw == null) return 'cartoon';
+    try {
+      return normalizeMode(JSON.parse(raw));
+    } catch {
+      return normalizeMode(raw);
+    }
+  } catch {
+    return 'cartoon';
+  }
+}
 
 export function createUI(root, handlers = {}) {
   let settings = sanitizeSettings(load(K_SETTINGS));
+  let mode = normalizeMode(handlers.mode ?? loadMode()); // graphics / HUD / audio style (REALISM.md 1)
+  settings.mode = mode;
+  settings.telemetry = load(K_TELEMETRY) === true;
+  let racePhysics = null; // physics of the race on screen ('arcade'|'real'); null = follow the mode
   let livery = sanitizeSelection(load(K_LIVERY));
   let trackId = sanitizeTrackId(load(K_TRACK));
   let garageTab = 'hero';
@@ -132,6 +159,7 @@ export function createUI(root, handlers = {}) {
   };
   $('flame').innerHTML = FLAME_LOGO;
   wrap.classList.toggle('net-off', !handlers.netAvailable);
+  wrap.dataset.mode = mode;
 
   const textCache = new WeakMap();
   const setText = (node, v) => {
@@ -171,6 +199,7 @@ export function createUI(root, handlers = {}) {
     screen = name;
     for (const [k, el] of Object.entries(screens)) el.classList.toggle('is-on', k === name);
     wrap.dataset.screen = name || 'none';
+    renderMode();
     const back = extraBacks[name] || { garage: showMenu, tracks: () => tracksBackFn(), settings: showMenu, leaderboard: showMenu, results: () => handlers.onMenu ? handlers.onMenu() : showMenu() }[name];
     tgc.setBack(back || null);
     if (name !== 'hud') {
@@ -228,7 +257,12 @@ export function createUI(root, handlers = {}) {
     tab: (el) => setTab(el.dataset.v),
     hero: (el) => pickHero(el.dataset.v),
     heroStep: (el) => stepHero(Number(el.dataset.d) || 1),
-    body: (el) => updateLivery({ body: el.dataset.v }),
+    body: (el) => {
+      // REALISTIC mode shows 4 bodies: keep a stored cartoon body that already maps to the tapped one
+      if (mode === 'realistic' && realBodyOf(livery.body) === el.dataset.r) return renderGarage();
+      updateLivery({ body: el.dataset.v });
+    },
+    mode: (el) => setMode(el.dataset.v),
     settings: showSettings,
     leaderboard: showLeaderboard,
     back: showMenu,
@@ -240,6 +274,11 @@ export function createUI(root, handlers = {}) {
       const k = el.dataset.k;
       settings[k] = !settings[k];
       save(K_SETTINGS, settings);
+      if (k === 'telemetry') {
+        save(K_TELEMETRY, settings.telemetry);
+        applyHudLayout();
+        handlers.onTelemetry?.(settings.telemetry);
+      }
       if (k === 'music') handlers.onToggleMusic?.(settings.music);
       if (k === 'sfx') handlers.onToggleSfx?.(settings.sfx);
       if (k === 'haptics' && settings.haptics) rawHaptic('medium');
@@ -295,10 +334,15 @@ export function createUI(root, handlers = {}) {
     (c) => `<button class="be-coinbtn" data-a="coin" data-v="${c.id}" aria-label="${c.name}">${coinSticker(c.id)}</button>`
   ).join('');
   const heroStrip = $('heroStrip');
-  heroStrip.innerHTML = HEROES.map(
-    (h) => `<button class="be-chip" data-a="hero" data-v="${h.id}" style="--hc:${h.colors.main};--hc2:${h.colors.accent}"
-      aria-label="${escapeHtml(h.name)}">${heroFace(h, 'be-face')}</button>`
-  ).join('');
+  // driver portraits: cartoon faces, or flat helmets in REALISTIC mode (REALISM.md 5.2)
+  const portrait = (h) => (mode === 'realistic' ? helmetFace(h, 'be-face be-helm') : heroFace(h, 'be-face'));
+  function buildHeroStrip() {
+    heroStrip.innerHTML = HEROES.map(
+      (h) => `<button class="be-chip" data-a="hero" data-v="${h.id}" style="--hc:${h.colors.main};--hc2:${h.colors.accent}"
+        aria-label="${escapeHtml(h.name)}">${portrait(h)}</button>`
+    ).join('');
+  }
+  buildHeroStrip();
   const bodiesEl = $('bodies');
   const tracksEl = $('trackCards');
 
@@ -339,7 +383,7 @@ export function createUI(root, handlers = {}) {
     card.style.setProperty('--hc3', hero.colors.second);
     if (card.dataset.id !== hero.id) {
       card.dataset.id = hero.id;
-      $('heroFace').innerHTML = heroFace(heroRec, 'be-face');
+      $('heroFace').innerHTML = portrait(heroRec);
       if (prev) restartAnim(card, heroDir === 'l' ? 'is-in-l' : 'is-in-r');
       const chip = heroStrip.querySelector(`[data-v="${hero.id}"]`);
       if (chip && heroStrip.scrollTo) {
@@ -364,20 +408,27 @@ export function createUI(root, handlers = {}) {
     for (const b of heroStrip.children) b.classList.toggle('is-on', b.dataset.v === hero.id);
 
     // kart bodies (icons follow the paint colour)
-    if (bodiesEl.dataset.key !== livery.color + lang) {
-      bodiesEl.dataset.key = livery.color + lang;
-      bodiesEl.innerHTML = BODIES.map((b) => {
-        const info = bodyInfo(lang, b.id);
-        return `<button class="be-bodycard" data-a="body" data-v="${b.id}" title="${escapeHtml(info.description)}">
+    const realKart = mode === 'realistic';
+    if (bodiesEl.dataset.key !== livery.color + lang + mode) {
+      bodiesEl.dataset.key = livery.color + lang + mode;
+      bodiesEl.classList.toggle('is-real', realKart);
+      bodiesEl.innerHTML = realKart
+        ? REAL_BODY_CARDS.map(
+            (b) => `<button class="be-bodycard" data-a="body" data-v="${b.canon}" data-r="${b.id}" title="${escapeHtml(tr('real_' + b.id + '_d'))}">
+          ${realBodyIcon(b.id, livery.color)}<b>${escapeHtml(tr('real_' + b.id))}</b></button>`
+          ).join('')
+        : BODIES.map((b) => {
+            const info = bodyInfo(lang, b.id);
+            return `<button class="be-bodycard" data-a="body" data-v="${b.id}" title="${escapeHtml(info.description)}">
           ${bodyIcon(b.id, livery.color)}<b>${escapeHtml(info.name)}</b></button>`;
-      }).join('');
+          }).join('');
     }
     for (const b of bodiesEl.children) {
-      const on = b.dataset.v === livery.body;
+      const on = realKart ? realBodyOf(livery.body) === b.dataset.r : b.dataset.v === livery.body;
       if (on && prev && prev.body !== livery.body) restartAnim(b, 'is-pop');
       b.classList.toggle('is-on', on);
     }
-    setText($('bodyDesc'), body.description);
+    setText($('bodyDesc'), realKart ? tr('real_' + realBodyOf(livery.body) + '_d') : body.description);
 
     // paint
     for (const b of colorsEl.children) b.classList.toggle('is-on', b.dataset.v.toLowerCase() === livery.color.toLowerCase());
@@ -390,10 +441,11 @@ export function createUI(root, handlers = {}) {
     // preview
     setText($('pvName'), hero.name);
     setText($('pvTicker'), hero.ticker);
-    setText($('pvBody'), body.name);
+    setText($('pvBody'), realKart ? tr('real_' + realBodyOf(livery.body)) : body.name);
     $('preview').style.setProperty('--hc', hero.colors.main);
     if (previewInst) schedulePreview();
-    else $('previewCard').innerHTML = garageFallback(livery, heroRec);
+    else $('previewCard').innerHTML = garageFallback(livery, heroRec, realKart ? { portrait: portrait(heroRec), icon: realBodyIcon(realBodyOf(livery.body), livery.color) } : null);
+    renderMode();
   }
 
   // the 3D preview rebuilds the kart on update: coalesce fast carousel taps
@@ -421,7 +473,7 @@ export function createUI(root, handlers = {}) {
     closePreview();
     if (previewFn) {
       try {
-        previewInst = previewFn(host, previewLivery()) || null;
+        previewInst = previewFn(host, previewLivery(), { mode }) || null;
       } catch (err) {
         console.warn('[ui] preview failed', err);
         previewInst = null;
@@ -490,7 +542,7 @@ export function createUI(root, handlers = {}) {
       const on = b.dataset.v === trackId;
       if (on && bump) restartAnim(b, 'is-pop');
       b.classList.toggle('is-on', on);
-      const best = load(K_BEST(b.dataset.v));
+      const best = load(mode === 'realistic' ? `${K_BEST(b.dataset.v)}.real` : K_BEST(b.dataset.v));
       const ticks = best && best.finishTick > 0 ? finishToRaceTicks(best.finishTick) : -1;
       setText(b.querySelector('[data-best]'), ticks > 0 ? `${tr('best')} ${formatTime(ticks)}` : tr('no_best'));
     }
@@ -554,7 +606,52 @@ export function createUI(root, handlers = {}) {
       b.querySelector('.be-tog-label').textContent = on ? tr('on') : tr('off');
     }
     for (const b of wrap.querySelectorAll('[data-a="quality"]')) b.classList.toggle('is-on', b.dataset.v === settings.quality);
+    renderMode();
     renderVolumes();
+  }
+
+  // ----------------------------------------------- graphics style / physics (REALISM.md 1, 5)
+  /** Switch is blocked while a race (or the pause menu) is on screen: it applies to the next race. */
+  const modeLocked = () => screen === 'hud';
+  function renderMode() {
+    wrap.dataset.mode = mode;
+    wrap.classList.toggle('mode-locked', modeLocked());
+    for (const b of wrap.querySelectorAll('[data-a="mode"]')) {
+      b.classList.toggle('is-on', b.dataset.v === mode);
+      b.setAttribute('aria-pressed', String(b.dataset.v === mode));
+      b.disabled = modeLocked();
+    }
+    const phys = racePhysics || physicsForMode(mode);
+    setText($('physChipText'), tr(phys === 'real' ? 'physics_real' : 'physics_arcade'));
+    $('physChip').dataset.phys = phys;
+  }
+  function setMode(m, { silent = false, force = false } = {}) {
+    m = normalizeMode(m);
+    if (m === mode) return mode;
+    if (!force && modeLocked()) {
+      toast(tr('mode_next_race'));
+      return mode;
+    }
+    const prev = mode;
+    mode = m;
+    settings.mode = m;
+    save(K_MODE, m);
+    save(K_SETTINGS, settings);
+    haptic('select');
+    applyModeUi();
+    if (!silent) handlers.onMode?.(m, prev);
+    return mode;
+  }
+  function applyModeUi() {
+    renderMode();
+    hud.classList.toggle('is-real', mode === 'realistic');
+    buildHeroStrip();
+    $('heroCard').dataset.id = '';
+    bodiesEl.dataset.key = '';
+    if (screen === 'garage') openPreview(); // the 3D card follows the style (calls renderGarage)
+    else renderGarage();
+    applyHudLayout();
+    if (screen === 'results' && lastResult) renderResults(lastResult);
   }
 
   // ----------------------------------------------------- leaderboard
@@ -609,7 +706,12 @@ export function createUI(root, handlers = {}) {
     mini: $('mini'),
     pauseOv: $('pauseOv'),
     netNote: $('netNote'),
+    rev: $('rev'),
+    gdot: $('gdot'),
+    delta: $('delta'),
+    deltaText: $('deltaText'),
   };
+  hud.classList.toggle('is-real', mode === 'realistic');
   const controls = createControls({
     leftBtn: $('left'),
     rightBtn: $('right'),
@@ -662,6 +764,42 @@ export function createUI(root, handlers = {}) {
   const minimap = createMinimap(R.mini);
   if (track) minimap.setTrack(track);
 
+  let hs = null; // per-race HUD state
+  // ---- REALISTIC HUD: rev arc (inside the speedometer box), G-dot, lap delta pill (REALISM.md 5.3)
+  const revG = R.rev.getContext ? R.rev.getContext('2d') : null;
+  const gdotG = R.gdot.getContext ? R.gdot.getContext('2d') : null;
+  const gdot = createGDot();
+  const cvs = { rw: 0, rh: 0, gw: 0, gh: 0 };
+  function fitCanvas(c, g, w, h) {
+    if (!g || !(w > 0) || !(h > 0)) return;
+    const dpr = Math.min(2, (typeof devicePixelRatio === 'number' && devicePixelRatio) || 1);
+    c.width = Math.round(w * dpr);
+    c.height = Math.round(h * dpr);
+    c.style.width = w + 'px';
+    c.style.height = h + 'px';
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  function sizeRealCanvases(rects) {
+    const sp = rects.speedo;
+    const gd = rects.gdot;
+    if (sp && (cvs.rw !== sp.w || cvs.rh !== sp.h)) {
+      cvs.rw = sp.w;
+      cvs.rh = sp.h;
+      fitCanvas(R.rev, revG, sp.w, sp.h);
+      if (hs) {
+        hs.revKey = -1;
+        if (hs.rpm > 0 && revG) drawRevArc(revG, sp.w, sp.h, hs.rpm, hs.rpmMax); // a resize clears the canvas
+      }
+    }
+    if (gd && (cvs.gw !== gd.w || cvs.gh !== gd.h)) {
+      cvs.gw = gd.w;
+      cvs.gh = gd.h;
+      fitCanvas(R.gdot, gdotG, gd.w, gd.h);
+      if (hs && settings.telemetry) gdot.draw(gdotG, gd.w, gd.h, { gripUse: hs.grip, lock: hs.lock });
+    }
+  }
+  const approxRpm = (speed, thr) => Math.min(RPM_MAX_DEFAULT, Math.max(2200 + 3000 * thr, Math.abs(speed) * 430));
+
   // ---- HUD layout: every [data-h] box is placed from layout.js (ROUND3.md 6.1)
   const hboxes = [...hud.querySelectorAll('[data-h]')];
   const safeProbe = $('safe');
@@ -680,10 +818,11 @@ export function createUI(root, handlers = {}) {
   function applyHudLayout() {
     const sa = safeArea();
     if (!sa.w || !sa.h) return;
-    const rects = layoutRects(sa.w, sa.h, { autoGas: settings.autoGas });
+    const real = mode === 'realistic';
+    const rects = layoutRects(sa.w, sa.h, { autoGas: settings.autoGas, real });
     for (const el of hboxes) {
       const q = rects[el.dataset.h];
-      el.hidden = !q;
+      el.hidden = !q || (el.dataset.h === 'gdot' && !settings.telemetry);
       if (!q) continue;
       el.style.left = sa.l + q.x + 'px';
       el.style.top = sa.t + q.y + 'px';
@@ -691,6 +830,7 @@ export function createUI(root, handlers = {}) {
       el.style.height = q.h + 'px';
     }
     hud.style.setProperty('--k', layoutK(sa.h).toFixed(3));
+    if (real) sizeRealCanvases(rects);
     // coach card: the free strip between the steer pair and the right-thumb cluster
     const x0 = rects.right.x + rects.right.w + 10;
     const x1 = Math.min(rects.skill.x, rects.brake.x) - 10;
@@ -720,7 +860,6 @@ export function createUI(root, handlers = {}) {
     hud.classList.remove('is-coach');
   }
 
-  let hs = null; // per-race HUD state
   let curItem = null;
   let lookedBack = false; // the player has used look back at least once (no more hints)
   let rearHintShown = false; // "kart behind" hint: once per session
@@ -754,7 +893,25 @@ export function createUI(root, handlers = {}) {
       stillTicks: -1,
       revHinted: false,
       status: '',
+      // realistic extras
+      revKey: -1,
+      rpm: 0,
+      grip: 0,
+      lock: 0,
+      rpmMax: RPM_MAX_DEFAULT,
+      gTick: -1,
+      ld: null,
+      ldKey: '',
+      ldClosed: -1,
+      draft: false,
+      surf: 'road',
+      surfAt: -9999,
+      deltaTxt: '',
+      prevBestTicks: 0,
     };
+    gdot.reset();
+    R.delta.className = 'be-hbox be-delta';
+    setText(R.deltaText, '');
     hud.classList.remove('is-lookback', 'is-resetting', 'is-reverse');
     applyCamera(false);
     R.skill.classList.remove('is-ready', 'is-active');
@@ -805,10 +962,96 @@ export function createUI(root, handlers = {}) {
     setText(R.brakeLabel, rev ? 'R' : tr('brake'));
     R.brake.classList.toggle('is-reverse', rev);
     const look = hud.classList.contains('is-lookback');
-    const st = look ? 'looking_back' : rev ? 'reverse' : '';
+    let st = look ? 'looking_back' : rev ? 'reverse' : '';
+    let cls = look ? 'look' : 'rev';
+    if (!st && mode === 'realistic' && hs && hs.draft) {
+      st = 'draft_chip'; // slipstream cue (REALISM.md 5.3)
+      cls = 'draft';
+    }
     setText(R.statusText, st ? tr(st) : '');
-    R.status.className = 'be-hbox be-status' + (st ? ' is-on ' + (look ? 'look' : 'rev') : '');
+    R.status.className = 'be-hbox be-status' + (st ? ' is-on ' + cls : '');
     if (hs) setText(R.resetWhy, hs.resetWhy ? tr(hs.resetWhy) : '');
+  }
+  // ---- REALISTIC extras per HUD frame (<= 30 Hz, no allocations)
+  function ensureLd(snap) {
+    const tk = getTrack();
+    if (!tk || !(tk.length > 0)) return null;
+    const phys = normalizePhysics(snap.physics ?? racePhysics ?? physicsForMode(mode));
+    const key = lapProfKey(tk.id ?? trackId, phys);
+    if (hs.ld && hs.ldKey === key) return hs.ld;
+    hs.ld = createLapDelta({ length: tk.length, best: load(key) });
+    hs.ldKey = key;
+    hs.prevBestTicks = hs.ld.bestTicks;
+    hs.ld.startLap();
+    return hs.ld;
+  }
+  function closeLapReal(snap, lapNo, ticks) {
+    if (hs.ldClosed === lapNo) return;
+    hs.ldClosed = lapNo;
+    const ld = ensureLd(snap);
+    const rec = ld && ld.finishLap(ticks);
+    if (rec) save(hs.ldKey, rec);
+  }
+  function updateReal(snap, me) {
+    const rpmMax = me.rpmMax > 0 ? me.rpmMax : RPM_MAX_DEFAULT;
+    const rpm = me.rpm > 0 ? me.rpm : approxRpm(me.speed || 0, me.throttle ?? (me.gas ? 1 : 0));
+    hs.rpm = rpm;
+    hs.rpmMax = rpmMax;
+    const key = Math.round(rpm / 60) + rpmMax * 1000;
+    if (key !== hs.revKey && revG && cvs.rw > 0) {
+      hs.revKey = key;
+      drawRevArc(revG, cvs.rw, cvs.rh, rpm, rpmMax);
+    }
+    // G-dot telemetry
+    if (settings.telemetry && gdotG && cvs.gw > 0 && snap.tick !== hs.gTick) {
+      const dt = hs.gTick >= 0 ? Math.min(0.25, Math.max(0, (snap.tick - hs.gTick) / 60)) : 1 / 60;
+      hs.gTick = snap.tick;
+      hs.grip = me.gripUse || 0;
+      hs.lock = me.lock || 0;
+      gdot.push(me.latG || 0, me.longG || 0, dt);
+      if ((hs.frame & 1) === 0) gdot.draw(gdotG, cvs.gw, cvs.gh, { gripUse: me.gripUse || 0, lock: me.lock || 0 });
+    }
+    // slipstream chip
+    const dr = (me.draft || 0) > 0.3;
+    if (dr !== hs.draft) {
+      hs.draft = dr;
+      renderHudLang();
+    }
+    // wet / gravel entry toast (once per entry, throttled)
+    const surf = me.surface || 'road';
+    if (surf !== hs.surf) {
+      hs.surf = surf;
+      if ((surf === 'wet' || surf === 'gravel') && snap.tick - hs.surfAt > 90) {
+        hs.surfAt = snap.tick;
+        toast(tr(surf === 'wet' ? 'surf_wet' : 'surf_gravel'), 'warn');
+      }
+    }
+    // lap delta vs the best lap on this track + physics
+    const racing = snap.phase === 'racing' && !me.finished && me.lap >= 1 && hs.lapStartTick >= 0 && !(me.resetTicks > 0);
+    const ld = ensureLd(snap);
+    let txt = '';
+    let cls = '';
+    if (ld && racing) {
+      const lapT = snap.tick - hs.lapStartTick;
+      const moved = ld.sample(me.s, lapT);
+      if (ld.hasBest && (moved || !hs.deltaTxt)) {
+        const d = ld.delta(me.s, lapT);
+        txt = formatDelta(d);
+        cls = deltaClass(d);
+      } else {
+        txt = hs.deltaTxt;
+        cls = hs.deltaCls || '';
+      }
+    } else if (ld && ld.hasBest && me.finished) {
+      txt = hs.deltaTxt;
+      cls = hs.deltaCls || '';
+    }
+    if (txt !== hs.deltaTxt || cls !== hs.deltaCls) {
+      hs.deltaTxt = txt;
+      hs.deltaCls = cls;
+      setText(R.deltaText, txt);
+      R.delta.className = 'be-hbox be-delta' + (txt ? ' is-on ' + cls : '');
+    }
   }
   let lastMe = null;
   function playerSkill(me) {
@@ -985,8 +1228,12 @@ export function createUI(root, handlers = {}) {
     }
 
     // lap tracking
+    if (mode === 'realistic' && me.lap > hs.lap && hs.lap >= 1 && hs.lapStartTick >= 0) closeLapReal(snap, hs.lap, snap.tick - hs.lapStartTick);
     if (me.lap !== hs.lap) {
-      if (me.lap >= 1) hs.lapStartTick = snap.tick;
+      if (me.lap >= 1) {
+        hs.lapStartTick = snap.tick;
+        hs.ld?.startLap();
+      }
       if (hs.lap >= 1 && me.lap > hs.lap && me.lap <= laps && !me.finished) {
         if (me.lap === laps) {
           banner(tr('final_lap'), 'final');
@@ -1123,6 +1370,7 @@ export function createUI(root, handlers = {}) {
     // finish
     if (me.finished && !hs.finished) {
       hs.finished = true;
+      if (mode === 'realistic' && hs.lapStartTick >= 0) closeLapReal(snap, hs.lap, (me.finishTick >= 0 ? me.finishTick : snap.tick) - hs.lapStartTick);
       hud.classList.add('is-finished');
       banner(`${tr('finish')} ${ordinal(lang, me.place)}`, 'finish');
       haptic('success');
@@ -1156,6 +1404,7 @@ export function createUI(root, handlers = {}) {
       R.wrong.classList.toggle('is-on', wrong);
       if (wrong) haptic('warning');
     }
+    if (mode === 'realistic') updateReal(snap, me);
     hs.lastTick = snap.tick;
 
     // minimap (every other frame is plenty)
@@ -1195,6 +1444,23 @@ export function createUI(root, handlers = {}) {
     setText($('resTime'), myTicks >= 0 ? formatTime(myTicks) : tr('dnf'));
     setText($('resBest'), me && me.bestLapTicks > 0 ? formatTime(me.bestLapTicks) : '--');
     $('resNew').classList.toggle('is-on', !!result._newBest);
+    {
+      const phys = normalizePhysics(result.physics ?? racePhysics ?? physicsForMode(mode));
+      const box = $('resPhys');
+      box.dataset.phys = phys;
+      box.classList.toggle('is-on', mode === 'realistic' || phys === 'real');
+      setText($('resPhysText'), tr(phys === 'real' ? 'physics_real' : 'physics_arcade'));
+      const prev = hs && hs.prevBestTicks > 0 ? hs.prevBestTicks : 0;
+      const dEl = $('resDelta');
+      if (mode === 'realistic' && prev && me && me.bestLapTicks > 0) {
+        const d = (me.bestLapTicks - prev) / 60;
+        setText(dEl, `${tr('res_vs_best')}: ${formatDelta(d)}`);
+        dEl.className = 'is-' + deltaClass(d);
+      } else {
+        setText(dEl, '');
+        dEl.className = '';
+      }
+    }
     $('resTable').innerHTML = result.table
       .map((r) => {
         const time = r.finishTick >= 0 ? formatTime(finishToRaceTicks(r.finishTick)) : tr('dnf');
@@ -1274,7 +1540,16 @@ export function createUI(root, handlers = {}) {
           { left: false, right: false, gas: false, brake: false, useItem: false, useSkill: false, lookBack: false, reset: false })
         : controls.getInput(),
     /** HUD boxes (ROUND3.md 6.1) for a w x h safe area: {name: {x, y, w, h}}. */
-    layoutRects: (w, h) => layoutRects(w, h, { autoGas: settings.autoGas }),
+    layoutRects: (w, h) => layoutRects(w, h, { autoGas: settings.autoGas, real: mode === 'realistic' }),
+    /** Graphics style: 'cartoon' | 'realistic'. setMode() from outside never calls handlers.onMode. */
+    getMode: () => mode,
+    setMode: (m) => setMode(m, { silent: true, force: true }),
+    /** Physics of the race on screen ('arcade'|'real', e.g. an online room's); null = follow the mode. */
+    setRacePhysics(p) {
+      racePhysics = p == null ? null : normalizePhysics(p);
+      renderMode();
+    },
+    getPhysics: () => racePhysics || physicsForMode(mode),
     getLivery: () => ({ ...livery }),
     setLivery: (l) => updateLivery(l, { silent: true }),
     /** Draw only the minimap (online "Get ready" wait: the HUD is not updated yet, the map should not be empty). */
@@ -1299,7 +1574,7 @@ export function createUI(root, handlers = {}) {
       previewFn = fn;
       if (screen === 'garage') openPreview();
     },
-    getSettings: () => ({ ...settings, lang, engineVolume: volumes.engine }),
+    getSettings: () => ({ ...settings, mode, lang, engineVolume: volumes.engine }),
     /** Set a slider value from outside (0..1); only 'engine' has a slider today. */
     setVolume(name, v) {
       if (name !== 'engine') return;
@@ -1408,6 +1683,9 @@ const TEMPLATE = /* html */ `
   <header class="be-head">
     <button class="be-back" data-a="back" aria-label="back">‹</button>
     <h2 data-t="garage"></h2>
+    <div class="be-modesw" data-r="modeSw" role="group">
+      <button data-a="mode" data-v="cartoon"><span data-t="mode_cartoon"></span></button><button data-a="mode" data-v="realistic"><span data-t="mode_realistic"></span></button>
+    </div>
     <nav class="be-tabs">
       <button class="be-tab" data-a="tab" data-v="hero" data-t="tab_hero"></button>
       <button class="be-tab" data-a="tab" data-v="kart" data-t="tab_kart"></button>
@@ -1419,6 +1697,7 @@ const TEMPLATE = /* html */ `
     <div class="be-preview" data-r="preview">
       <div class="be-preview-host" data-r="previewHost"></div>
       <div class="be-preview-card" data-r="previewCard"></div>
+      <div class="be-physchip" data-r="physChip"><b data-r="physChipText"></b><small data-t="times_separate"></small></div>
       <div class="be-preview-label"><b data-r="pvName"></b><span class="be-ticker" data-r="pvTicker"></span><small data-r="pvBody"></small></div>
     </div>
     <div class="be-pickers">
@@ -1481,6 +1760,10 @@ const TEMPLATE = /* html */ `
     <div class="be-row be-row-wide"><span data-t="quality"></span><div class="be-seg">
       <button data-a="quality" data-v="low" data-t="q_low"></button><button data-a="quality" data-v="medium" data-t="q_medium"></button><button data-a="quality" data-v="high" data-t="q_high"></button>
     </div></div>
+    <div class="be-row be-row-wide be-row-hint be-row-mode"><span><span data-t="mode_label"></span><small data-t="mode_hint"></small><small class="be-mode-lock" data-r="modeLock" data-t="mode_next_race"></small></span><div class="be-seg be-seg-mode" data-r="modeSeg">
+      <button data-a="mode" data-v="cartoon" data-t="mode_cartoon"></button><button data-a="mode" data-v="realistic" data-t="mode_realistic"></button>
+    </div></div>
+    <div class="be-row be-row-wide be-row-hint be-row-real"><span><span data-t="telemetry"></span><small data-t="telemetry_hint"></small></span><button class="be-tog" data-a="toggle" data-k="telemetry"><i></i><b class="be-tog-label"></b></button></div>
     <div class="be-row be-row-wide"><span data-t="language"></span><div class="be-seg">
       <button data-a="lang" data-lang-btn="ka">ქართული</button><button data-a="lang" data-lang-btn="en">English</button>
     </div></div>
@@ -1522,7 +1805,10 @@ const TEMPLATE = /* html */ `
   <button class="be-hbox be-pedal be-gas" data-h="gas" data-r="gas" aria-label="gas"><span class="be-pedal-grip" aria-hidden="true"></span><b data-t="gas"></b></button>
   <button class="be-hbox be-hbtn be-steer be-left" data-h="left" data-r="left" aria-label="left"><svg viewBox="0 0 40 40"><path d="M28 5L9 20l19 15z"/></svg></button>
   <button class="be-hbox be-hbtn be-steer be-right" data-h="right" data-r="right" aria-label="right"><svg viewBox="0 0 40 40"><path d="M12 5l19 15-19 15z"/></svg></button>
+  <div class="be-hbox be-gdot" data-h="gdot"><canvas data-r="gdot"></canvas></div>
+  <div class="be-hbox be-delta" data-h="delta" data-r="delta"><b data-r="deltaText"></b></div>
   <div class="be-hbox be-speedo" data-h="speedo">
+    <canvas class="be-rev" data-r="rev"></canvas>
     <div class="be-speed"><i class="be-gear" data-r="gear" aria-hidden="true">R</i><b data-r="speed">0</b><small data-t="kmh"></small></div>
     <div class="be-speedbar"><i data-r="gauge"></i></div>
   </div>
@@ -1560,6 +1846,7 @@ const TEMPLATE = /* html */ `
       <div><small data-t="best_lap"></small><b data-r="resBest"></b></div>
     </div>
     <div class="be-res-new" data-r="resNew" data-t="new_best"></div>
+    <div class="be-res-phys" data-r="resPhys"><b data-r="resPhysText"></b><span data-r="resDelta"></span></div>
     <div class="be-res-btns">
       <button class="be-btn be-btn-play" data-a="retry"><span data-t="retry"></span><i>↻</i></button>
       <button class="be-btn" data-a="resultsGarage" data-t="garage"></button>

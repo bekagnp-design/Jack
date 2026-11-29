@@ -94,6 +94,9 @@ export function createOnline({ ui, hooks = {} }) {
       room?.setReady(on);
       refresh();
     },
+    onPhysics: (p) => {
+      room?.setConfig({ physics: p === 'real' ? 'real' : 'arcade' });
+    },
     onTrack: (id) => {
       room?.setConfig({ track: id });
       ui.setTrackId?.(id);
@@ -167,7 +170,8 @@ export function createOnline({ ui, hooks = {} }) {
         await room.create();
         if (my !== attempt) return;
         const laps = Math.max(1, Math.min(5, load(K_LAPS) | 0 || 3));
-        room.setConfig({ track: ui.getTrackId?.() || 'lake', laps });
+        // the host's default physics follows its own mode; editable in the lobby (REALISM.md 1.5)
+        room.setConfig({ track: ui.getTrackId?.() || 'lake', laps, physics: ui.getMode?.() === 'realistic' ? 'real' : 'arcade' });
       } else {
         await room.join(action.code);
         if (my !== attempt) return;

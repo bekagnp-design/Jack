@@ -462,6 +462,23 @@ export const SFX = {
     const t = T(ctx, o);
     for (const d of [0, 0.11]) tone(ctx, out, t + d, { type: 'triangle', f0: 220, dur: 0.08, vol: 0.16 * (o.vol ?? 1) });
   },
+  // ---- REALISTIC mode hits (REALISM.md 6.5): duller, shorter, plastic
+  thump_real(ctx, out, buf, o = {}) {
+    const t = T(ctx, o);
+    const vol = o.vol ?? 1;
+    tone(ctx, out, t, { type: 'sine', f0: 120, f1: 55, glideT: 0.08, dur: 0.12, vol: 0.55 * vol });
+    noise(ctx, out, buf, t, { type: 'bandpass', f0: 180, Q: 1.2, dur: 0.09, vol: 0.5 * vol });
+  },
+  stone(ctx, out, buf, o = {}) {
+    noise(ctx, out, buf, T(ctx, o), { type: 'bandpass', f0: 2400 + (o.pitch ?? 0) * 800, Q: 2, dur: 0.025, vol: 0.12 * (o.vol ?? 1) });
+  },
+  crack(ctx, out, buf, o = {}) {
+    const t = T(ctx, o);
+    const vol = o.vol ?? 1;
+    noise(ctx, out, buf, t, { type: 'bandpass', f0: 2600, f1: 1400, Q: 1.2, dur: 0.05, vol: 0.32 * vol }); // plastic crack
+    noise(ctx, out, buf, t + 0.01, { type: 'bandpass', f0: 180, Q: 1, dur: 0.16, vol: 0.5 * vol }); // thud
+    tone(ctx, out, t, { type: 'sine', f0: 95, f1: 45, glideT: 0.14, dur: 0.2, vol: 0.55 * vol });
+  },
   coin(ctx, out, buf, o = {}) {
     const t = T(ctx, o);
     tone(ctx, out, t, { type: 'triangle', f0: midiHz(83), dur: 0.06, vol: 0.12 * (o.vol ?? 1) });
@@ -472,5 +489,5 @@ export const SFX = {
 /** approximate lengths (s) for the voice limiter */
 export const SFX_DUR = {
   cheer: 2.6, turbo: 1.4, start_boost: 1.4, explosion: 1.2, finish: 1.4, spin: 0.9, rocket: 0.8, skill: 0.7,
-  reset_lift: 0.6, reset_land: 0.6, ball_hit: 0.6, block: 0.7, kaching: 0.7, lap: 0.6, voice: 0.45,
+  thump_real: 0.2, stone: 0.05, crack: 0.3, reset_lift: 0.6, reset_land: 0.6, ball_hit: 0.6, block: 0.7, kaching: 0.7, lap: 0.6, voice: 0.45,
 };

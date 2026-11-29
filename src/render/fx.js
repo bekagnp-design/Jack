@@ -1773,7 +1773,7 @@ export function createFx(scene, opts = {}) {
   stGeo.setAttribute('position', new THREE.BufferAttribute(stPos, 3).setUsage(THREE.DynamicDrawUsage));
   stGeo.setAttribute('color', new THREE.BufferAttribute(stCol, 4).setUsage(THREE.DynamicDrawUsage));
   stGeo.setIndex(new THREE.BufferAttribute(stIdx, 1));
-  const stMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: false, toneMapped: false });
+  const stMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide, fog: false, toneMapped: false });
   const streaks = new THREE.Mesh(stGeo, stMat);
   streaks.frustumCulled = false;
   streaks.renderOrder = 5;
@@ -1785,6 +1785,7 @@ export function createFx(scene, opts = {}) {
   const _cp = new THREE.Vector3();
   const _q = new THREE.Vector3();
   let boostSm = 0;
+  let streakQ = 0;
   function realFrame({ camera, speed01 = 0, boost01 = 0, dt = 1 / 60, speed = 0 } = {}) {
     if (!realMode || !camera) {
       streaks.visible = false;
@@ -1799,33 +1800,31 @@ export function createFx(scene, opts = {}) {
     camera.updateMatrixWorld();
     const mw = camera.matrixWorld;
     if (lvl > 0.01) {
-      const alpha = Math.min(0.55, lvl * 0.4);
+      const alpha = Math.min(0.55, lvl * 0.5);
+      const tanV = Math.tan((camera.fov * Math.PI) / 360);
+      const tanH = tanV * (camera.aspect || 1.78);
       for (let i = 0; i < streakN; i++) {
         const sd = stSeed[i];
         const t = (time * (0.9 + sd.l * 0.6) * (0.6 + speed01) + sd.ph) % 1;
-        const z = 2.5 + t * 16; // metres ahead of the camera, streaks fly past it
-        const ang = sd.a;
-        // keep the middle of the screen clear (the kart and the road ahead)
-        const rr = (0.55 + sd.r * 1.9) * (z * 0.5);
-        const x = Math.cos(ang) * rr * 1.5;
-        const y = Math.sin(ang) * rr * 0.8;
-        const len = (0.6 + speed01 * 1.6 + boostSm) * (0.5 + sd.l);
-        const half = 0.004 * z;
-        const fade = Math.sin(t * Math.PI);
-        const a = alpha * fade;
+        const z = 3 + t * 15; // metres ahead of the camera: the streak flies past it
+        // fixed camera-space x,y (placed by where it would sit on screen 10 m ahead), so the
+        // segment between two depths is a radial line on screen; the screen centre stays clear
+        const rho = 0.5 + sd.r * 0.9;
+        const x = Math.cos(sd.a) * rho * 1.1 * tanH * 10;
+        const y = Math.sin(sd.a) * rho * 0.75 * tanV * 10;
+        const len = (0.8 + speed01 * 2.4 + boostSm) * (0.5 + sd.l);
+        const half = 0.012 * z;
+        const a = alpha * Math.sin(t * Math.PI);
         const o = q * 12;
         const c = q * 16;
-        // quad from (x,y,-z) to (x,y,-(z+len)): a ray from the view axis, so it streaks radially
-        const ox = x / z;
-        const oy = y / z;
-        const nl = Math.hypot(ox, oy) || 1;
-        const px = (-oy / nl) * half;
-        const py = (ox / nl) * half;
+        const nl = Math.hypot(x, y) || 1;
+        const px = (-y / nl) * half;
+        const py = (x / nl) * half;
         for (let e = 0; e < 2; e++) {
           const zz = z + e * len;
           for (let sgn = 0; sgn < 2; sgn++) {
             const w = sgn ? 1 : -1;
-            _cp.set(ox * zz + px * w, oy * zz + py * w, -zz).applyMatrix4(mw);
+            _cp.set(x + px * w, y + py * w, -zz).applyMatrix4(mw);
             const idx = o + (e * 2 + sgn) * 3;
             stPos[idx] = _cp.x;
             stPos[idx + 1] = _cp.y;
@@ -1870,6 +1869,7 @@ export function createFx(scene, opts = {}) {
         q++;
       }
     }
+    streakQ = q;
     streaks.visible = q > 0;
     if (q > 0) {
       stGeo.setDrawRange(0, q * 6);
@@ -1936,7 +1936,7 @@ export function createFx(scene, opts = {}) {
     realFrame,
     group,
     comic,
-    stats: () => ({ smoke: smoke.max, fire: fire.max, skids: skids.maxSeg, comic: comic.stats() }),
+    stats: () => ({ smoke: smoke.max, fire: fire.max, skids: skids.maxSeg, skidLimit: skids.limit, streaks: streakQ, real: realMode, comic: comic.stats() }),
   };
 }
 

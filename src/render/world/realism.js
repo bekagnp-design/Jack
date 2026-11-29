@@ -31,7 +31,7 @@ export const REAL_LOOK = {
     fog: '#07070f', fogNear: [220, 300, 380], fogFar: [900, 1200, 1500], bloom: 0.22, bloomThreshold: 1.8, envScale: 0.9,
   },
   city: {
-    exposure: 0.85, sun: 0.7, sunColor: '#9db4ff', hemi: 0.45, hemiSky: '#6f7cff', hemiGround: '#1c1430',
+    exposure: 1.1, sun: 1.5, sunColor: '#aebfff', hemi: 0.85, hemiSky: '#6f7cff', hemiGround: '#1c1430',
     fog: '#0b1030', fogNear: [40, 60, 90], fogFar: [420, 650, 900], bloom: 0.55, bloomThreshold: 0.9, envScale: 1.2,
   },
 };
@@ -378,6 +378,7 @@ export function createRealism(ctx) {
     if (mode !== 'realistic') return;
     Object.assign(F, defaultsFor(level), { renderScale: F.renderScale });
     kit?.setNormalMaps(F.normalMaps);
+    kit?.setSceneryEnv(level !== 'low');
     applyLighting();
     // new tier, new env resolution
     if (envBaked) bakeEnv();
@@ -442,6 +443,7 @@ export function createRealism(ctx) {
     bad: 0,
     good: 0,
     changes: 0,
+    ups: 0, // step-ups are capped (3) to avoid oscillation; step-downs are the safety net and are not
     sinceLoad: 0,
     lastT: 0,
   };
@@ -515,6 +517,14 @@ export function createRealism(ctx) {
     govSample(ms, race);
   }
 
+  function saveGov() {
+    try {
+      localStorage.setItem(GOV_KEY, ctx.getQuality());
+    } catch {
+      /* private mode */
+    }
+  }
+
   /** One frame-time sample (ms) for the governor window; tick() feeds it, QA may feed it too. */
   function govSample(ms, race = {}) {
     gov.window.push(ms);
@@ -525,22 +535,23 @@ export function createRealism(ctx) {
     if (mean > 19) {
       gov.bad++;
       gov.good = 0;
-      if (gov.bad >= 2 && gov.changes < 3) {
+      // two bad windows in a row, or one really bad one (mean > 28 ms, under 36 fps): step now
+      if (gov.bad >= 2 || mean > 28) {
         gov.bad = 0;
         if (govDown()) gov.changes++;
-        try {
-          localStorage.setItem(GOV_KEY, ctx.getQuality());
-        } catch {
-          /* private mode */
-        }
+        saveGov();
       }
     } else {
       gov.bad = 0;
       if (mean < 12.5) {
         gov.good += sum / 1000;
-        if (gov.good >= 8 && !race.countdown && !race.lastLap && gov.changes < 3) {
+        if (gov.good >= 8 && !race.countdown && !race.lastLap && gov.ups < 3) {
           gov.good = 0;
-          if (govUp()) gov.changes++;
+          if (govUp()) {
+            gov.ups++;
+            gov.changes++;
+            saveGov();
+          }
         }
       } else gov.good = 0;
     }
