@@ -25,3 +25,11 @@
 - Meme-coin heroes must be more recognisable and much better looking; every detail generated with care.
 - All texts must be clearly readable on a phone; visuals must look clean.
 - Online with friends in real time (Supabase project "burn-earn", ref zdtphgtnzpvwdcizzctt, URL https://zdtphgtnzpvwdcizzctt.supabase.co, publishable key sb_publishable_p9NMHekieYIjvGCwcvzg4g_-aau_5uj).
+
+## Round 4 (founder: "build the maximally realistic version, look at other racing games")
+- Camera modes CHASE / CLOSE / HELMET with a switch button (done), closer default chase camera (done), reverse indicator + hint (done).
+- Keep the cartoon style as the DEFAULT; add a second preset "REALISTIC" selectable in settings (both modes in one game):
+  - Physics: "Realistic physics v2" profile (driver aids reduced, 4-wheel load transfer, tyre relaxation, front friction ellipse, brake lock-up, slipstream, extra surfaces) selected by a deterministic race option in the replay header/room config so old replays and online rooms stay consistent.
+  - Graphics: realistic look (PBR-ish materials from procedural canvas textures, normal-mapped asphalt, baked AO, env map reflections, filmic tone mapping + bloom, wind-swaying instanced trees, realistic tyres/kart model, skid marks, smoke, speed lines, motion blur on high tier), phone quality tiers + auto governor.
+  - Heroes: in REALISTIC mode the meme-coin heroes are the same characters shown as stylised-realistic driver figures in racing suits with helmets, keeping each hero's signature colour/accessory/ticker (no copied logos).
+- Research and audit reports from this round: realism ceiling is "premium mobile arcade-sim", not console realism; be honest about it with the founder.
