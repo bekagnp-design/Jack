@@ -18,7 +18,12 @@
 //   - userData.hero: hero controller {setExpression(name), update(dt, {steer, accel, hit,
 //     boost}), userData}; userData.character / bodyId / livery
 //   - userData.update(kart, dt) == updateKart(group, kart, dt); userData.dispose()
-//   opts: {shadow=true, quality='medium'|'low'|'high', outline?, hero='lite'|'full'}
+//   opts: {shadow=true, quality='medium'|'low'|'high', outline?, hero='lite'|'full',
+//          mode='cartoon'|'realistic'}
+//   mode 'realistic' (REALISM.md section 4) builds a real race kart (kart-bodies-real.js, 4 bodies
+//     via REAL_BODY_OF) with a helmeted real driver (characters-real.js) and writes the SAME
+//     userData keys; updateKart() animates it through the realistic path (per-wheel inner lift,
+//     g-sprung chassis, brake light, visor / expressions). Cartoon (default) is untouched.
 //
 // Hero detail (opts.hero):
 //   'lite' (default): light hero merged into the kart, ART.md budget. Draw calls: body shell
@@ -35,6 +40,8 @@ import * as THREE from 'three';
 import { BOT_PROFILES, DEFAULT_PLAYER_LIVERY } from '../sim/liveries.js';
 import { makeToonMaterial, addOutline, ensureOutlineNormals, setOutlineVisible } from './toon.js';
 import { makeCharacter, makeHeroLite, disposeHeroCaches, characterById, DEFAULT_CHARACTER } from './characters.js';
+import { makeKartBodyReal, makeWheelsReal, REAL_BODY_OF, REAL_WHEELS, REAL_MATS } from './kart-bodies-real.js';
+import { makeCharacterReal, makeHeroLiteReal } from './characters-real.js';
 import {
   makeKartBody, KART_BODY_IDS, DEFAULT_BODY, WHEEL_LAYOUT, EXHAUST_POINT, ATLAS,
   xf, tube, roundBox, sphere, cyl, mergeParts, liveryPalette, drawCoinLogo as drawSticker,
@@ -247,6 +254,7 @@ function countMeshes(root) {
  * @returns {THREE.Group}
  */
 export function makeKart(livery = DEFAULT_PLAYER_LIVERY, opts = {}) {
+  if (opts.mode === 'realistic') return makeKartReal(livery, opts);
   livery = { ...DEFAULT_PLAYER_LIVERY, ...livery };
   const character = defaultHeroFor(livery);
   const bodyId = defaultBodyFor(livery);
@@ -466,7 +474,7 @@ export function makeKart(livery = DEFAULT_PLAYER_LIVERY, opts = {}) {
 // RESET parachute
 const RESET_PHASES = ['none', 'lift', 'fall', 'land'];
 const CHUTE_Y = 2.35; // canopy rim height above the kart origin when fully open
-function buildParachute(hero, outline) {
+function buildParachute(hero, outline, real = false) {
   const accent = new THREE.Color(hero.colors.accent === '#111111' ? '#ff4d6d' : hero.colors.accent);
   const main = new THREE.Color(hero.colors.main);
   const white = new THREE.Color('#fffaf0');
@@ -514,16 +522,19 @@ function buildParachute(hero, outline) {
   parts.push({ g: xf(new THREE.TorusGeometry(0.12, 0.025, 5, 12), [0, -CHUTE_Y + 0.95, 0], [Math.PI / 2, 0, 0]), k: 'line' });
   const pal = { accent, accentDk: accent.clone().multiplyScalar(0.62), white, whiteDk: white.clone().multiplyScalar(0.7), top: main, main, line: new THREE.Color('#2a2238') };
   const geo = mergeParts(parts, pal);
-  const mat = makeToonMaterial({ vertexColors: true, rim: 0.3 });
+  const mat = real
+    ? new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0, side: THREE.DoubleSide, name: 'realChute' })
+    : makeToonMaterial({ vertexColors: true, rim: 0.3 });
   const canopy = new THREE.Mesh(geo, mat);
   canopy.name = 'parachuteCanopy';
+  canopy.castShadow = real;
   const root = new THREE.Group();
   root.name = 'parachute';
   root.position.y = CHUTE_Y;
   root.visible = false;
   root.add(canopy);
   if (outline) addOutline(canopy, { thickness: 0.02 });
-  root.userData = { canopy, dispose() { geo.dispose(); } };
+  root.userData = { canopy, dispose() { geo.dispose(); if (real) mat.dispose(); } };
   return root;
 }
 
@@ -576,6 +587,7 @@ function setExpr(ud, a, name, hold) {
  * / turbo, hero lean, head look and expressions. Render-side only (Math.* is fine here).
  */
 export function updateKart(group, kart, dt = 1 / 60) {
+  if (group.userData.mode === 'realistic') return updateKartReal(group, kart, dt);
   const ud = group.userData;
   const a = ud.anim;
   if (!a || !kart) return;
@@ -692,4 +704,235 @@ export function disposeKartCaches() {
   disposeHeroCaches();
   wheelHullGeo?.dispose();
   wheelHullGeo = null;
+}
+
+
+// =======================================================================================
+// REALISTIC kart (REALISM.md section 4): real body + real wheels + helmeted driver.
+// Same userData contract as the cartoon kart; the sprung body pivots at axle height.
+const REAL_PIVOT_Y = 0.14;
+const REAL_MAX_STEER = 0.36; // road-wheel angle at full steer (rad)
+const REAL_SW_LOCK = 0.95; // steering wheel angle at full steer (rad)
+const _rm = new THREE.Matrix4();
+const _rf = new THREE.Matrix4().makeRotationY(Math.PI);
+const _rs = new THREE.Matrix4();
+
+function makeKartReal(livery, opts = {}) {
+  livery = { ...DEFAULT_PLAYER_LIVERY, ...livery };
+  const character = defaultHeroFor(livery);
+  const bodyId = defaultBodyFor(livery);
+  livery.character = character;
+  livery.body = bodyId;
+  const realBodyId = REAL_BODY_OF[bodyId] || 'open';
+  const hero = characterById(character);
+  const quality = opts.quality || 'medium';
+  const lite = opts.hero !== 'full';
+  const g = new THREE.Group();
+  g.name = 'kart';
+
+  const body = new THREE.Group();
+  body.name = 'body';
+  body.position.y = REAL_PIVOT_Y;
+  g.add(body);
+  const bodyInner = new THREE.Group();
+  bodyInner.position.y = -REAL_PIVOT_Y;
+  body.add(bodyInner);
+
+  const shellGroup = makeKartBodyReal(realBodyId, { color: livery.color, coin: livery.coin, number: livery.number, quality, lite });
+  bodyInner.add(shellGroup);
+  const layout = shellGroup.userData.layout;
+  const steeringWheel = shellGroup.userData.steeringWheel;
+
+  const driverRoot = makeCharacterReal(character, {
+    quality, detail: lite ? 'lite' : 'full', number: livery.number,
+    wheel: { center: [layout.steer.x - layout.seat[0], layout.steer.y - layout.seat[1], 0], radius: layout.steer.r * 0.93, tilt: layout.steer.tilt },
+  });
+  const driver = new THREE.Group();
+  driver.name = 'driver';
+  driver.position.set(layout.seat[0], layout.seat[1], 0);
+  driver.add(driverRoot);
+  bodyInner.add(driver);
+  const head = driverRoot.userData.head;
+
+  // wheels: 4 pivots (spin rotation.z, steer rotation.y); bots draw them as ONE InstancedMesh
+  const wheelSet = makeWheelsReal(realBodyId, { lite, quality });
+  const wheels = wheelSet.pivots;
+  for (const w of wheels) g.add(w);
+  let wheelMesh = null;
+  let wheelMat = null;
+  if (lite) {
+    wheelMat = REAL_MATS().lite;
+    wheelMesh = new THREE.InstancedMesh(wheelSet.mergedGeo, wheelMat, 4);
+    wheelMesh.name = 'wheels';
+    wheelMesh.frustumCulled = false;
+    wheelMesh.castShadow = true;
+    const syncWheels = () => {
+      for (let i = 0; i < 4; i++) {
+        const p = wheels[i];
+        p.updateMatrix();
+        _rm.copy(p.matrix);
+        if (p.userData.side < 0) _rm.multiply(_rf);
+        const sc = p.userData.instScale;
+        if (sc) _rm.multiply(_rs.makeScale(sc[0], sc[1], sc[2]));
+        wheelMesh.setMatrixAt(i, _rm);
+      }
+      wheelMesh.instanceMatrix.needsUpdate = true;
+    };
+    syncWheels();
+    const baseUpdate = wheelMesh.updateMatrixWorld.bind(wheelMesh);
+    wheelMesh.updateMatrixWorld = (force) => {
+      syncWheels();
+      baseUpdate(force);
+    };
+    g.add(wheelMesh);
+  }
+
+  const anim = {
+    spinF: 0, spinR: 0, lat: 0, lon: 0, prevSpeed: null, steer: 0, t: 0, sy: 0, syV: 0, lift: 0,
+    sq: 0, sqV: 0, popT: 9, prevSpin: 0, prevSlow: 0, prevBoost: 0, prevOnGround: true, prevVy: 0,
+    prevPlace: 0, expr: 'focused', exprHold: 0, wallCd: 0,
+    reset: 'none', chuteOpen: 0, chuteV: 0, autoReset: false, t2: Math.random() * 10,
+  };
+  const ud = g.userData;
+  ud.mode = 'realistic';
+  ud.real = true;
+  ud.livery = livery;
+  ud.character = character;
+  ud.bodyId = bodyId;
+  ud.realBodyId = realBodyId;
+  ud.engineKind = shellGroup.userData.engineKind;
+  ud.hero = driverRoot;
+  ud.realHero = !lite;
+  ud.wheels = wheels;
+  ud.frontWheels = [wheels[0], wheels[1]];
+  ud.rearWheels = [wheels[2], wheels[3]];
+  ud.wheelRadius = { front: REAL_WHEELS.front.r, rear: REAL_WHEELS.rear.r };
+  ud.driver = driver;
+  ud.head = head;
+  ud.body = body;
+  ud.shell = shellGroup;
+  ud.steeringWheel = steeringWheel;
+  ud.anim = anim;
+  ud.setOutlines = () => {}; // no inverted hulls in realistic mode
+  ud.setBrake = shellGroup.userData.setBrake;
+  ud.update = (kart, dt) => updateKart(g, kart, dt);
+  ud.parachute = null;
+  ud.setResetState = (phase) => {
+    const ph = RESET_PHASES.includes(phase) ? phase : 'none';
+    if (ph !== 'none' && !ud.parachute) {
+      ud.parachute = buildParachute(hero, false, true);
+      g.add(ud.parachute);
+    }
+    if (ph === 'lift' && anim.reset !== 'lift' && anim.reset !== 'fall') anim.chuteOpen = 0.05;
+    anim.reset = ph;
+    return g;
+  };
+  ud.resetState = () => anim.reset;
+  ud.dispose = () => {
+    ud.parachute?.userData.dispose();
+    shellGroup.userData.dispose();
+    driverRoot.userData.dispose();
+    wheelSet.dispose();
+    wheelMesh?.dispose();
+  };
+  g.traverse((o) => {
+    if (o.isMesh) o.castShadow = true;
+  });
+  return g;
+}
+
+function setExprReal(ud, a, name, hold) {
+  if (a.expr === 'dizzy' && name !== 'dizzy' && a.exprHold > 0) return;
+  a.expr = name;
+  a.exprHold = Math.max(hold, 0.6);
+  ud.hero?.setExpression?.(name, name === 'focused' ? 0 : a.exprHold);
+}
+
+/** Realistic animation: wheels, steering wheel, g-sprung chassis, inner-wheel lift, brake light,
+ *  helmet visor / expressions. Render-only (Math.* is fine here). */
+export function updateKartReal(group, kart, dt = 1 / 60) {
+  const ud = group.userData;
+  const a = ud.anim;
+  if (!a || !kart) return;
+  dt = Math.min(Math.max(dt, 0), 0.1);
+  const speed = kart.speed ?? Math.hypot(kart.vx || 0, kart.vz || 0);
+  const steer = Math.max(-1, Math.min(1, kart.steer || 0));
+  const slip = Math.abs(kart.slip || 0);
+  const boosting = kart.boostTicks > 0;
+  const rearExtra = 1 + Math.min(0.5, slip * 1.2) + (boosting ? 0.15 : 0);
+  a.spinF = (a.spinF + (speed / REAL_WHEELS.front.r) * dt) % (Math.PI * 2);
+  a.spinR = (a.spinR + ((speed * rearExtra) / REAL_WHEELS.rear.r) * dt) % (Math.PI * 2);
+  ud.wheels[0].rotation.z = ud.wheels[1].rotation.z = -a.spinF;
+  ud.wheels[2].rotation.z = ud.wheels[3].rotation.z = -a.spinR;
+  const ks = 1 - Math.exp(-dt * 14);
+  a.steer += (steer - a.steer) * ks;
+  ud.frontWheels[0].rotation.y = ud.frontWheels[1].rotation.y = -a.steer * REAL_MAX_STEER;
+  ud.steeringWheel.rotation.x = a.steer * REAL_SW_LOCK;
+  // g-forces (sim snapshots carry latG / longG; fall back to v * yawRate and dv/dt)
+  const latAcc = kart.latG !== undefined ? kart.latG * 9.81 : speed * (kart.yawRate || 0);
+  let lonAcc = kart.longG !== undefined ? kart.longG * 9.81 : 0;
+  if (kart.longG === undefined && a.prevSpeed !== null && dt > 0) lonAcc = (speed - a.prevSpeed) / dt;
+  a.prevSpeed = speed;
+  const kf = 1 - Math.exp(-dt * 7);
+  a.lat += (Math.max(-20, Math.min(20, latAcc)) - a.lat) * kf;
+  a.lon += (Math.max(-15, Math.min(15, lonAcc)) - a.lon) * kf;
+  // stiff chassis: a degree or two of roll, a little dive under braking
+  ud.body.rotation.x = Math.max(-0.045, Math.min(0.045, -a.lat * 0.0026));
+  ud.body.rotation.z = Math.max(-0.035, Math.min(0.035, a.lon * 0.0028));
+  // inner rear wheel lift (cornering load transfer from the sim)
+  a.lift += ((kart.lift || 0) - a.lift) * (1 - Math.exp(-dt * 16));
+  ud.shell.userData.lift(ud.wheels, a.lift);
+  ud.setBrake?.(kart.brake || 0);
+
+  // ---- events from snapshot edges
+  const hit = kart.spinTicks > 0 && !(a.prevSpin > 0);
+  const slowed = kart.slowTicks > 0 && !(a.prevSlow > 0);
+  const onGround = kart.onGround !== false;
+  let landing = 0;
+  if (onGround && a.prevOnGround === false && a.prevVy < -1) landing = Math.min(1, -a.prevVy / 6);
+  a.wallCd = Math.max(0, a.wallCd - dt);
+  const wall = (kart.wallImpact || 0) > 2.5 && a.wallCd <= 0;
+  if (wall) a.wallCd = 0.5;
+  a.prevSpin = kart.spinTicks || 0;
+  a.prevSlow = kart.slowTicks || 0;
+  a.prevBoost = kart.boostTicks || 0;
+  a.prevOnGround = onGround;
+  a.prevVy = kart.vy || 0;
+
+  // ---- suspension bounce (landing / hit): a damped spring on the chassis height only
+  if (landing) a.syV -= 1.4 * landing + 0.3;
+  if (hit) a.syV -= 0.9;
+  if (wall) a.syV -= 0.5;
+  const h = Math.min(dt, 1 / 30);
+  for (let t = 0; t < dt - 1e-6; t += h) {
+    const st = Math.min(h, dt - t);
+    a.syV += (-260 * a.sy - 18 * a.syV) * st;
+    a.sy = Math.max(-0.05, Math.min(0.03, a.sy + a.syV * st));
+  }
+  ud.body.position.y = REAL_PIVOT_Y + a.sy;
+
+  // ---- expressions: focused is the resting face; the visor flips for happy / shocked / dizzy
+  a.exprHold = Math.max(0, a.exprHold - dt);
+  if (kart.spinTicks > 0) setExprReal(ud, a, 'dizzy', 0.6);
+  else if (hit || slowed || wall) setExprReal(ud, a, 'angry', 1.0);
+  else if (landing > 0.4) setExprReal(ud, a, 'shocked', 0.6);
+  let overtake = false;
+  if (kart.place && a.prevPlace) {
+    if (kart.place < a.prevPlace) {
+      overtake = true;
+      setExprReal(ud, a, 'happy', 1.2);
+    } else if (kart.place > a.prevPlace && a.expr !== 'dizzy') setExprReal(ud, a, 'angry', 0.8);
+  }
+  a.prevPlace = kart.place || 0;
+  if (a.exprHold <= 0 && a.expr !== 'focused' && !(kart.spinTicks > 0)) a.expr = 'focused';
+
+  // ---- driver: thrown outward by lateral g, pushed back by acceleration (small)
+  ud.driver.rotation.x = Math.max(-0.07, Math.min(0.07, -a.lat * 0.0016));
+  ud.driver.rotation.z = Math.max(-0.05, Math.min(0.05, -a.lon * 0.0024));
+  updateParachute(group, kart, dt);
+  if (a.reset === 'fall' || a.reset === 'lift') setExprReal(ud, a, 'shocked', 0.6);
+  ud.hero?.update?.(dt, {
+    steer: a.steer, accel: kart.throttle ?? Math.min(1, speed / 20), hit, boost: boosting,
+    overtake: false, finish: !!kart.finished, wheelAngle: ud.steeringWheel.rotation.x,
+  });
 }

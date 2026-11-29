@@ -440,7 +440,8 @@ function smash(state, kart, sk) {
       nx = (o.x - kart.x) / d;
       nz = (o.z - kart.z) / d;
     }
-    addVel(o, nx * SMASH_PUSH_SPEED, nz * SMASH_PUSH_SPEED);
+    const pushV = SMASH_PUSH_SPEED * (state.profile ? state.profile.speedScale : 1);
+    addVel(o, nx * pushV, nz * pushV);
     o.slowTicks = Math.max(o.slowTicks, SMASH_PUSH_SLOW);
     state.events.push({ type: 'skill_hit', kartId: o.id, by: kart.id, skill: sk.id });
   }
@@ -505,10 +506,11 @@ export function stepSkills(state) {
         if (t && !t.finished && t.resetTicks === 0 && k.spinTicks === 0) grappleRelease(state, k);
         else k.tetherTo = -1;
         endSoon(k);
-      } else if (k.onGround && d2 > GRAPPLE_PULL_STOP * GRAPPLE_PULL_STOP && k.brake < 0.1 && k.speed < GRAPPLE_PULL_TOP) {
+      } else if (k.onGround && d2 > GRAPPLE_PULL_STOP * GRAPPLE_PULL_STOP && k.brake < 0.1 && k.speed < GRAPPLE_PULL_TOP * (state.profile ? state.profile.speedScale : 1)) {
         // the line reels the kart in along its own nose (pulling straight at the target
         // would drag it across the infield on every corner)
-        addVel(k, cos(k.heading) * GRAPPLE_PULL, sin(k.heading) * GRAPPLE_PULL);
+        const pull = GRAPPLE_PULL * (state.profile ? state.profile.speedScale : 1);
+        addVel(k, cos(k.heading) * pull, sin(k.heading) * pull);
       }
     }
 

@@ -36,6 +36,7 @@ import { lerp, lerpAngle } from '../sim/math.js';
 import { nearestSample } from '../sim/track.js';
 import { makeCanvas, canvasTexture } from './world/textures.js';
 import { createNameTags } from './name-tags.js';
+import { createRealism } from './world/realism.js';
 
 // fx.js is optional (built by another builder); import.meta.glob yields {} when missing.
 const FX_MODULES = import.meta.glob('./fx.js', { eager: true });
@@ -111,10 +112,14 @@ export function createRenderer(canvas, track, opts = {}) {
   const maxDpr = Math.min(2, opts.maxDpr ?? 1.75);
   const devDpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
   const pixelRatio = (lvl) => Math.min(devDpr, lvl === 'low' ? 1 : lvl === 'medium' ? Math.min(1.5, maxDpr) : maxDpr);
-  const antialias = quality !== 'low' && pixelRatio(quality) <= 1.5;
+  const wantReal = opts.mode === 'realistic';
+  // realistic + high renders through the half-float post chain (FXAA in the composite): no MSAA on the canvas
+  const antialias = quality !== 'low' && pixelRatio(quality) <= 1.5 && !(wantReal && quality === 'high');
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias, powerPreference: 'high-performance', stencil: false });
-  renderer.setPixelRatio(pixelRatio(quality));
+  let ratioOverride = null; // realistic mode sets its own (render scale, post path)
+  const curRatio = (lvl) => ratioOverride ?? pixelRatio(lvl);
+  renderer.setPixelRatio(curRatio(quality));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   // cartoon look: Neutral tone mapping keeps saturated hues (ACES washed them out); the
   // world theme may override below (world.lighting.toneMapping / exposure)
@@ -154,9 +159,13 @@ export function createRenderer(canvas, track, opts = {}) {
   // per-frame culling of long static instanced meshes + near-only outlines (instance-lod.js)
   let lodOn = opts.instanceLod !== false;
   let ilod = createInstanceLod(lodOn ? world.root : null);
+  let realism = null; // realistic-mode controller (world/realism.js), created below
+  const frameInfo = { dt: 1 / 60, speed01: 0, boost01: 0, helmet: false };
+  const plainRender = () => renderer.render(scene, camera);
   const drawScene = () => {
     ilod.update(camera, scene.fog ? scene.fog.far : Infinity);
-    renderer.render(scene, camera);
+    if (realism && realism.mode === 'realistic') realism.draw(plainRender, frameInfo);
+    else renderer.render(scene, camera);
   };
   // theme lighting / fog / tone mapping (toon ramps want one strong key + coloured fill)
   const sunDir = (world.sunDir || SKY.sunDir).clone().normalize();
@@ -216,6 +225,7 @@ export function createRenderer(canvas, track, opts = {}) {
     if (mesh && mesh.userData._livKey !== livKey) {
       // livery changed between races (garage): rebuild this kart
       scene.remove(mesh);
+      realism?.restoreKart(mesh);
       mesh.userData.dispose?.();
       kartMeshes.delete(k.id);
       mesh = null;
@@ -232,6 +242,7 @@ export function createRenderer(canvas, track, opts = {}) {
       });
       kartMeshes.set(k.id, mesh);
       scene.add(mesh);
+      realism?.convertKart(mesh);
     }
     return mesh;
   }
@@ -244,6 +255,28 @@ export function createRenderer(canvas, track, opts = {}) {
     console.warn('[render] skills-fx.js failed to initialise', err);
     skillFx = null;
   }
+  // REALISTIC graphics preset (REALISM.md section 3): all of its state lives in world/realism.js;
+  // in cartoon mode (the default) none of it is active and the cartoon paths above run untouched
+  realism = createRealism({
+    renderer, scene, camera, sun, hemi, world, track, canvas, opts,
+    kartMeshes, blobs, sunDir, anisotropy, devDpr, maxDpr,
+    getQuality: () => quality,
+    getFx: () => fx,
+    getSkillFx: () => skillFx,
+    setQuality: (lvl) => setQuality(lvl),
+    cartoonShadow: (lvl) => QUALITY[lvl].shadow,
+    cartoonFog: (lvl) => ({ near: QUALITY[lvl].fogNear, far: QUALITY[lvl].fogFar }),
+    setPixelRatio: (r) => {
+      ratioOverride = r;
+      renderer.setPixelRatio(curRatio(quality));
+    },
+    resize: () => resize(),
+    rebuildLod: () => {
+      ilod.dispose();
+      ilod = createInstanceLod(lodOn ? world.root : null);
+    },
+    onProgress: opts.onProgress,
+  });
   // rival name tags (bots: hero name; online: player name), max 7, fade with distance
   let nameTags = null;
   try {
@@ -570,6 +603,7 @@ export function createRenderer(canvas, track, opts = {}) {
     followShadow(x, y, z);
   }
   function followShadow(x, y, z) {
+    if (realism?.shadowFollow(x, y, z)) return;
     if (renderer.shadowMap.enabled) {
       sun.target.position.set(x, y, z);
       sun.position.set(x + sunDir.x * 80, y + sunDir.y * 80, z + sunDir.z * 80);
@@ -595,6 +629,9 @@ export function createRenderer(canvas, track, opts = {}) {
     pedalBrake += (wantBrake - pedalBrake) * Math.min(1, dt * CAM.pedalRate * (wantBrake > pedalBrake ? 1.6 : 1));
     resetBlend += ((resetting ? 1 : 0) - resetBlend) * Math.min(1, dt * 6);
     const helmet = viewMode === 'helmet' && cameraMode !== 'orbit' && !me.finished;
+    frameInfo.speed01 = sp;
+    frameInfo.boost01 = me.boostTicks > 0 ? 1 : 0;
+    frameInfo.helmet = helmet;
     setHelmetLook(helmet);
     if (helmet) {
       camInit = false; // the chase rig re-snaps when it takes over again
@@ -679,6 +716,13 @@ export function createRenderer(canvas, track, opts = {}) {
       camera.position.z += (Math.random() - 0.5) * s * 0.9;
       shake *= Math.exp(-dt * 5);
     }
+    if (realism?.mode === 'realistic' && !free) {
+      // realistic: layered low-amplitude speed shake (0.0035 -> 0.011 m), render-time sines only
+      const a = 0.0035 + (0.011 - 0.0035) * sp;
+      camera.position.x += (Math.sin(time * 37.1) + Math.sin(time * 23.7 + 1.3)) * 0.5 * a;
+      camera.position.y += (Math.sin(time * 41.3 + 0.4) + Math.sin(time * 29.1)) * 0.5 * a;
+      camera.position.z += (Math.sin(time * 33.9 + 2.1) + Math.sin(time * 19.3)) * 0.5 * a;
+    }
     camera.lookAt(camLook);
     // speed FOV (+ a touch more when boosting)
     const boost = me.boostTicks > 0 ? 4 : 0;
@@ -703,9 +747,12 @@ export function createRenderer(canvas, track, opts = {}) {
 
   function setState(prev, cur, alpha = 1, playerId = opts.playerId ?? 0) {
     const nowT = typeof performance !== 'undefined' ? performance.now() / 1000 : lastTime + 1 / 60;
-    const dt = Math.min(0.1, Math.max(0, nowT - lastTime));
+    const rawDt = nowT - lastTime;
+    const dt = Math.min(0.1, Math.max(0, rawDt));
     lastTime = nowT;
     time += dt;
+    frameInfo.dt = dt;
+    realism?.tick(rawDt, { countdown: cur?.phase === 'countdown', lastLap: !!cur && !!cur.karts?.[playerId] && (cur.karts[playerId].lap ?? 0) >= (cur.laps ?? 99) });
     currentPlayer = playerId;
     if (!cur) {
       world.update(time, camera, null);
@@ -814,6 +861,7 @@ export function createRenderer(canvas, track, opts = {}) {
     }
     if (fx?.sync) fx.sync(cur, alpha, p, dt);
     else fx?.update?.(prev, cur, alpha, dt, { camera, playerId, kartMeshes, time });
+    if (realism.mode === 'realistic') fx?.realFrame?.({ camera, speed01: frameInfo.speed01, boost01: frameInfo.boost01, dt, speed: me?.speed ?? 0 });
     // tags only in the race camera (the menu orbit shows the grid without labels)
     nameTags?.setVisible(cameraMode === 'chase');
     nameTags?.sync(cur, camera, playerId, dt);
@@ -824,27 +872,33 @@ export function createRenderer(canvas, track, opts = {}) {
     if (!QUALITY[level]) return;
     quality = level;
     const Q = QUALITY[level];
-    renderer.setPixelRatio(pixelRatio(level));
-    if (renderer.shadowMap.enabled !== Q.shadow) {
-      renderer.shadowMap.enabled = Q.shadow;
-      scene.traverse((o) => {
-        const mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
-        for (const m of mats) m.needsUpdate = true;
-      });
+    const real = realism?.mode === 'realistic';
+    if (!real) {
+      renderer.setPixelRatio(curRatio(level));
+      if (renderer.shadowMap.enabled !== Q.shadow) {
+        renderer.shadowMap.enabled = Q.shadow;
+        scene.traverse((o) => {
+          const mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
+          for (const m of mats) m.needsUpdate = true;
+        });
+      }
+      scene.fog.near = Q.fogNear;
+      scene.fog.far = Q.fogFar;
     }
-    scene.fog.near = Q.fogNear;
-    scene.fog.far = Q.fogFar;
     world.setQuality(level);
     // a theme may rebuild or re-outline meshes on a quality change: re-scan
+    if (real) realism.refresh();
     ilod.dispose();
     ilod = createInstanceLod(lodOn ? world.root : null);
-    for (const m of kartMeshes.values()) m.userData.setOutlines?.(level !== 'low');
+    for (const m of kartMeshes.values()) m.userData.setOutlines?.(level !== 'low' && !real);
     fx?.setQuality?.(level);
     skillFx?.setQuality?.(level);
+    if (real) realism.onQuality(level);
     resize();
   }
 
   function dispose() {
+    realism?.dispose();
     nameTags?.dispose();
     fx?.dispose?.();
     skillFx?.dispose?.();
@@ -868,7 +922,7 @@ export function createRenderer(canvas, track, opts = {}) {
     renderer.dispose();
   }
 
-  return {
+  const api = {
     setState,
     resize,
     setQuality,
@@ -929,7 +983,39 @@ export function createRenderer(canvas, track, opts = {}) {
     get quality() {
       return quality;
     },
-    stats: () => ({ ...renderer.info.render, ...world.stats(), comic: fx?.comic?.activeCount?.() ?? 0, instanceLod: ilod.stats() }),
+    /** 'cartoon' (default) | 'realistic' (REALISM.md section 3). */
+    get mode() {
+      return realism.mode;
+    },
+    /**
+     * Switch the graphics preset at runtime (no reload): swaps materials, lights, sky, post and
+     * effects in place. Resolves when the procedural textures have been generated (the scene is
+     * already drawable, textures stream in). Safe to call between races; call from menus.
+     */
+    setMode(m) {
+      const p = realism.setMode(m);
+      resize();
+      return p;
+    },
+    /** Resolves when the current mode's textures are ready (cartoon: immediately). */
+    get ready() {
+      return realism.ready;
+    },
+    /** True while the half-float post chain (bloom, motion blur, ACES composite) draws the frame. */
+    get postActive() {
+      return realism.postActive;
+    },
+    setPostEnabled(on) {
+      realism.setPostEnabled(on);
+    },
+    /** Auto quality governor (realistic): {enabled, step, applied(), down(), up()}. */
+    get governor() {
+      return realism.governor;
+    },
+    stats: () => {
+      const rs = realism.stats();
+      return { ...renderer.info.render, drawCalls: renderer.info.render.calls, ...world.stats(), comic: fx?.comic?.activeCount?.() ?? 0, instanceLod: ilod.stats(), mode: realism.mode, governorStep: rs.governorStep, frameMs: rs.frameMs, realism: rs };
+    },
     /** Debug/QA: the effects layer (fx.js) when present. */
     get fx() {
       return fx;
@@ -943,4 +1029,9 @@ export function createRenderer(canvas, track, opts = {}) {
     renderer,
     world,
   };
+  if (wantReal) {
+    realism.setMode('realistic');
+    resize();
+  }
+  return api;
 }

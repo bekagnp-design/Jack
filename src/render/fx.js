@@ -557,8 +557,33 @@ function createParticles(max, additive) {
   return S;
 }
 
+// REALISTIC mode (REALISM.md 3.8): soft, translucent, greyer, slowly growing smoke instead of
+// solid cartoon puffs (small flying grit particles are left alone)
+function realSmoke(o) {
+  const s0 = o.s0 ?? 0.5;
+  if (s0 < 0.15 && o.s1 === undefined) return o;
+  const c0 = o.c0 || [1, 1, 1];
+  const grey = (c, k) => {
+    const l = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
+    return [l + (c[0] - l) * k, l + (c[1] - l) * k, l + (c[2] - l) * k];
+  };
+  const c1 = o.c1 || c0;
+  return {
+    ...o,
+    s0: s0 * 0.8,
+    s1: Math.max(o.s1 ?? s0, s0 * 2.6),
+    ttl: (o.ttl || 1) * 1.7,
+    c0: grey(c0, 0.35).map((v) => v * 0.82),
+    c1: grey(c1, 0.3).map((v) => v * 0.7),
+    a: (o.a ?? 1) * 0.38,
+    drag: (o.drag ?? 1) * 0.8,
+    vy: (o.vy || 0) * 0.7,
+  };
+}
+
 /** Emit one particle. o: {x,y,z,vx,vy,vz,ttl,s0,s1,c0:[r,g,b],c1,a,drag,grav} (sRGB 0..1). */
 function emit(S, o) {
+  if (S.real && S.toon) o = realSmoke(o);
   const i = S.cursor;
   S.cursor = (S.cursor + 1) % S.max;
   S.x[i] = o.x; S.y[i] = o.y; S.z[i] = o.z;
@@ -644,7 +669,7 @@ function createSkids(maxSeg) {
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
   mesh.renderOrder = 1;
-  return { mesh, geo, mat, pa, ca, maxSeg, cursor: 0 };
+  return { mesh, geo, mat, pa, ca, maxSeg, limit: maxSeg, cursor: 0, real: false };
 }
 
 function addSkid(K, ax, ay, az, bx, by, bz, half, alpha, alphaPrev) {
@@ -654,12 +679,17 @@ function addSkid(K, ax, ay, az, bx, by, bz, half, alpha, alphaPrev) {
   const nx = (-dz / len) * half;
   const nz = (dx / len) * half;
   const s = K.cursor;
-  K.cursor = (K.cursor + 1) % K.maxSeg;
+  K.cursor = (K.cursor + 1) % K.limit;
   const p = K.pa.array;
   const c = K.ca.array;
   const v = s * 4;
   p.set([ax - nx, ay, az - nz, ax + nx, ay, az + nz, bx - nx, by, bz - nz, bx + nx, by, bz + nz], v * 3);
-  const r = 0.05;
+  const r = K.real ? 0.015 : 0.05;
+  if (K.real) {
+    // real rubber: a touch wider and darker, fading in/out along the stroke
+    alpha = Math.min(1, alpha * 1.35);
+    alphaPrev = Math.min(1, alphaPrev * 1.35);
+  }
   c.set([r, r, r, alphaPrev, r, r, r, alphaPrev, r, r, r, alpha, r, r, r, alpha], v * 4);
   K.pa.addUpdateRange(v * 3, 12);
   K.ca.addUpdateRange(v * 4, 16);
@@ -758,7 +788,35 @@ export function createFx(scene, opts = {}) {
   const outlined = []; // meshes with toon outlines (hidden on 'low')
 
   // --- comic layer (words, coins, confetti, puffs, stars, speed lines) ---
-  const comic = createComic(group, null, { quality });
+  const comicBase = createComic(group, null, { quality });
+  let realMode = false;
+  let fxReady = false; // set once the realistic streak buffers exist
+  // realistic mode: no words / coins / dizzy stars / cartoon puffs; puffs become soft smoke, the
+  // finish confetti stays, speed lines are replaced by the camera-space streaks below
+  const comic = {
+    ...comicBase,
+    burst: (...a) => (realMode ? undefined : comicBase.burst(...a)),
+    coinRain: (...a) => (realMode ? undefined : comicBase.coinRain(...a)),
+    dizzy: (...a) => (realMode ? undefined : comicBase.dizzy(...a)),
+    speedLines: (b) => comicBase.speedLines(realMode ? 0 : b),
+    confetti: (p, o = {}) => (realMode && (o.count ?? 0) < 30 ? undefined : comicBase.confetti(p, o)),
+    dust: (p, o = {}) => {
+      if (!realMode) return comicBase.dust(p, o);
+      const pos = p && p.x !== undefined ? p : { x: 0, y: 0, z: 0 };
+      const cols = o.colors || [o.color || '#d8d0c0'];
+      const cnt = Math.max(1, Math.round((o.count ?? 4) * 0.6 * smoke.budget));
+      for (let i = 0; i < cnt; i++) {
+        const cc = new THREE.Color(cols[i % cols.length]);
+        const sp = o.speed ?? 1.2;
+        emit(smoke, {
+          x: pos.x + rs(o.spread ?? 0.4), y: (pos.y ?? 0) + 0.1 + rnd() * 0.2, z: pos.z + rs(o.spread ?? 0.4),
+          vx: (o.vx ?? 0) + rs(sp), vy: (o.rise ?? 1) * (0.4 + rnd() * 0.6), vz: (o.vz ?? 0) + rs(sp),
+          ttl: (o.life ?? 0.6) * (0.8 + rnd() * 0.5), s0: (o.size ?? 0.5) * 0.9, s1: (o.size ?? 0.5) * 2.2,
+          c0: [cc.r, cc.g, cc.b], a: 0.8, drag: 1.5,
+        });
+      }
+    },
+  };
 
   // --- item boxes: wobbling gift boxes (tinted per box) + gold ribbon + floating "?" coin ---
   const GIFT_COLORS = ['#ff4d6d', '#38b6ff', '#3ddc84', '#a66cff', '#ff8c1a', '#ff2fb4'].map((c) => new THREE.Color(c));
@@ -916,6 +974,7 @@ export function createFx(scene, opts = {}) {
   function setQuality(level) {
     quality = level;
     smoke.budget = fire.budget = level === 'low' ? 0.45 : level === 'high' ? 1.2 : 1;
+    if (fxReady) applyRealLimits();
     for (const o of outlined) o.visible = level !== 'low';
     comic.setQuality(level);
   }
@@ -965,6 +1024,13 @@ export function createFx(scene, opts = {}) {
 
   /** Landing dust: expanding ground ring + a circle of puffs rolling outwards. */
   function dustRing(x, y, z, radius = 2.4) {
+    if (realMode) {
+      for (let i = 0; i < 10; i++) {
+        const a = (i / 10) * Math.PI * 2 + rs(0.2);
+        emit(smoke, { x: x + Math.cos(a) * 0.8, y: y + 0.15, z: z + Math.sin(a) * 0.8, vx: Math.cos(a) * 3.2, vy: 0.5 + rnd() * 0.5, vz: Math.sin(a) * 3.2, ttl: 0.8, s0: 0.3, s1: 0.9, c0: dustC0, a: 0.8, drag: 2 });
+      }
+      return;
+    }
     const r = ringPool[ringCursor];
     ringCursor = (ringCursor + 1) % MAX_RINGS;
     Object.assign(r, { t: 0, ttl: 0.55, x, y, z, r: radius });
@@ -1587,6 +1653,16 @@ export function createFx(scene, opts = {}) {
       const drifting = (k.drift ?? 0) !== 0 && speed > 6;
       const sliding = !resetting && !airborne && onRoad && speed > 4 && (slip > 0.12 || k.spinTicks > 0 || braking || drifting);
       const dusty = !resetting && !airborne && !onRoad && k.surface !== 'wall' && speed > 3;
+      if (realMode && k.surface === 'kerb' && !airborne && speed > 8 && nearPlayer(kp.x, kp.z, 40)) {
+        // kerb grit: a few fast, small, light particles per second scaled by the tier budget
+        fx.gritAcc = (fx.gritAcc || 0) + Math.min(30, speed * 0.9) * (quality === 'low' ? 0.4 : quality === 'high' ? 1.6 : 1) * dt;
+        while (fx.gritAcc >= 1) {
+          fx.gritAcc -= 1;
+          const o = REAR_WHEEL_OFFSETS[rnd() < 0.5 ? 0 : 1];
+          const p = local(kp, o.x, 0.08, o.z);
+          emit(smoke, { x: p.x, y: p.y, z: p.z, vx: kp.vx * 0.2 + rs(1.5), vy: 1 + rnd() * 2, vz: kp.vz * 0.2 + rs(1.5), ttl: 0.45, s0: 0.1, c0: [0.8, 0.78, 0.74], a: 0.9, grav: 9, drag: 0.6 });
+        }
+      }
       let ws = wheelState[k.id];
       if (!ws) ws = wheelState[k.id] = [{ on: false, x: 0, y: 0, z: 0, a: 0 }, { on: false, x: 0, y: 0, z: 0, a: 0 }];
       const intensity = Math.min(1, Math.max((slip - 0.08) * 3 + (k.spinTicks > 0 ? 0.6 : 0), braking ? 0.55 : 0, drifting ? 0.45 : 0));
@@ -1602,7 +1678,7 @@ export function createFx(scene, opts = {}) {
           }
           const d2 = (p.x - st.x) ** 2 + (p.z - st.z) ** 2;
           if (d2 > 0.09) {
-            if (d2 < 9) addSkid(skids, st.x, st.y + 0.03, st.z, p.x, p.y + 0.03, p.z, 0.085, a, st.a);
+            if (d2 < 9) addSkid(skids, st.x, st.y + 0.03, st.z, p.x, p.y + 0.03, p.z, realMode ? 0.105 : 0.085, a, st.a);
             st.x = p.x; st.y = p.y; st.z = p.z; st.a = a;
           }
         } else if (st.on) {
@@ -1682,6 +1758,145 @@ export function createFx(scene, opts = {}) {
     if (rings.instanceColor) rings.instanceColor.needsUpdate = true;
   }
 
+  // ---- realistic speed streaks + slipstream wind (REALISM.md 3.8) ------------------------------
+  // one draw call: thin quads in camera space (speed) and around the player's kart (tow)
+  const STREAKS = { low: 40, medium: 60, high: 90 };
+  const DRAFT_STREAKS = { low: 12, medium: 16, high: 20 };
+  let streakN = STREAKS[quality] || 60;
+  let draftN = DRAFT_STREAKS[quality] || 16;
+  const maxQ = STREAKS.high + DRAFT_STREAKS.high;
+  const stGeo = new THREE.BufferGeometry();
+  const stPos = new Float32Array(maxQ * 4 * 3);
+  const stCol = new Float32Array(maxQ * 4 * 4);
+  const stIdx = new Uint16Array(maxQ * 6);
+  for (let i = 0; i < maxQ; i++) stIdx.set([i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 1, i * 4 + 3, i * 4 + 2], i * 6);
+  stGeo.setAttribute('position', new THREE.BufferAttribute(stPos, 3).setUsage(THREE.DynamicDrawUsage));
+  stGeo.setAttribute('color', new THREE.BufferAttribute(stCol, 4).setUsage(THREE.DynamicDrawUsage));
+  stGeo.setIndex(new THREE.BufferAttribute(stIdx, 1));
+  const stMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: false, toneMapped: false });
+  const streaks = new THREE.Mesh(stGeo, stMat);
+  streaks.frustumCulled = false;
+  streaks.renderOrder = 5;
+  streaks.visible = false;
+  streaks.userData.noInstanceLod = true;
+  group.add(streaks);
+  disposables.push(stGeo, stMat);
+  const stSeed = Array.from({ length: maxQ }, (_, i) => ({ a: (((i * 0.61803) % 1) * Math.PI * 2), r: 0.35 + ((i * 0.37) % 1) * 0.65, ph: (i * 0.713) % 1, l: 0.6 + ((i * 0.29) % 1) * 0.8 }));
+  const _cp = new THREE.Vector3();
+  const _q = new THREE.Vector3();
+  let boostSm = 0;
+  function realFrame({ camera, speed01 = 0, boost01 = 0, dt = 1 / 60, speed = 0 } = {}) {
+    if (!realMode || !camera) {
+      streaks.visible = false;
+      return;
+    }
+    boostSm += (boost01 - boostSm) * Math.min(1, dt * 6);
+    const lvl = Math.max(0, (speed01 - 0.69) / 0.31) + boostSm * 0.6; // active above ~22 m/s and on boost
+    const kp = player();
+    const draft = kp?.k?.draft ?? 0;
+    const wantDraft = draft > 0.3 && kp ? Math.min(1, (draft - 0.3) / 0.5) : 0;
+    let q = 0;
+    camera.updateMatrixWorld();
+    const mw = camera.matrixWorld;
+    if (lvl > 0.01) {
+      const alpha = Math.min(0.55, lvl * 0.4);
+      for (let i = 0; i < streakN; i++) {
+        const sd = stSeed[i];
+        const t = (time * (0.9 + sd.l * 0.6) * (0.6 + speed01) + sd.ph) % 1;
+        const z = 2.5 + t * 16; // metres ahead of the camera, streaks fly past it
+        const ang = sd.a;
+        // keep the middle of the screen clear (the kart and the road ahead)
+        const rr = (0.55 + sd.r * 1.9) * (z * 0.5);
+        const x = Math.cos(ang) * rr * 1.5;
+        const y = Math.sin(ang) * rr * 0.8;
+        const len = (0.6 + speed01 * 1.6 + boostSm) * (0.5 + sd.l);
+        const half = 0.004 * z;
+        const fade = Math.sin(t * Math.PI);
+        const a = alpha * fade;
+        const o = q * 12;
+        const c = q * 16;
+        // quad from (x,y,-z) to (x,y,-(z+len)): a ray from the view axis, so it streaks radially
+        const ox = x / z;
+        const oy = y / z;
+        const nl = Math.hypot(ox, oy) || 1;
+        const px = (-oy / nl) * half;
+        const py = (ox / nl) * half;
+        for (let e = 0; e < 2; e++) {
+          const zz = z + e * len;
+          for (let sgn = 0; sgn < 2; sgn++) {
+            const w = sgn ? 1 : -1;
+            _cp.set(ox * zz + px * w, oy * zz + py * w, -zz).applyMatrix4(mw);
+            const idx = o + (e * 2 + sgn) * 3;
+            stPos[idx] = _cp.x;
+            stPos[idx + 1] = _cp.y;
+            stPos[idx + 2] = _cp.z;
+            const ci = c + (e * 2 + sgn) * 4;
+            stCol[ci] = stCol[ci + 1] = stCol[ci + 2] = 1;
+            stCol[ci + 3] = e ? 0 : a;
+          }
+        }
+        q++;
+      }
+    }
+    if (wantDraft > 0 && kp) {
+      const cx = Math.cos(kp.h);
+      const sx = Math.sin(kp.h);
+      for (let i = 0; i < draftN; i++) {
+        const sd = stSeed[STREAKS.high - 1 - i];
+        const t = (time * 1.4 + sd.ph) % 1;
+        const along = 4 - t * 9; // from ahead of the kart to behind it
+        const lat = (sd.r - 0.5) * 2.4 + (sd.a > 3.1 ? 0.4 : -0.4);
+        const up = 0.25 + sd.l * 0.7;
+        const len = 1.3 + sd.l;
+        const half = 0.012;
+        const a = 0.5 * wantDraft * Math.sin(t * Math.PI);
+        const o = q * 12;
+        const c = q * 16;
+        for (let e = 0; e < 2; e++) {
+          const al = along - e * len;
+          for (let sgn = 0; sgn < 2; sgn++) {
+            const lx = lat + (sgn ? half : -half);
+            const wx = kp.x + cx * al - sx * lx;
+            const wz = kp.z + sx * al + cx * lx;
+            const idx = o + (e * 2 + sgn) * 3;
+            stPos[idx] = wx;
+            stPos[idx + 1] = kp.y + up;
+            stPos[idx + 2] = wz;
+            const ci = c + (e * 2 + sgn) * 4;
+            stCol[ci] = stCol[ci + 1] = stCol[ci + 2] = 1;
+            stCol[ci + 3] = e ? 0 : a;
+          }
+        }
+        q++;
+      }
+    }
+    streaks.visible = q > 0;
+    if (q > 0) {
+      stGeo.setDrawRange(0, q * 6);
+      stGeo.attributes.position.needsUpdate = true;
+      stGeo.attributes.color.needsUpdate = true;
+    }
+  }
+
+  /** 'realistic' | 'cartoon' (REALISM.md section 3): soft smoke, real skids, no comic words. */
+  function setMode(m) {
+    realMode = m === 'realistic';
+    smoke.real = realMode;
+    smoke.mat.uniforms.uToon.value = realMode ? 0 : 1;
+    smoke.mat.uniforms.uSoft.value = realMode ? 1.7 : 1.2;
+    skids.real = realMode;
+    applyRealLimits();
+    if (!realMode) streaks.visible = false;
+  }
+  function applyRealLimits() {
+    skids.limit = realMode ? ({ low: 256, medium: 512, high: 768 }[quality] || 512) : skids.maxSeg;
+    streakN = STREAKS[quality] || 60;
+    draftN = DRAFT_STREAKS[quality] || 16;
+    if (skids.cursor >= skids.limit) skids.cursor = 0;
+  }
+
+  fxReady = true;
+
   function dispose() {
     comic.dispose();
     scene.remove(group);
@@ -1717,6 +1932,8 @@ export function createFx(scene, opts = {}) {
     dispose,
     reset,
     setQuality,
+    setMode,
+    realFrame,
     group,
     comic,
     stats: () => ({ smoke: smoke.max, fire: fire.max, skids: skids.maxSeg, comic: comic.stats() }),

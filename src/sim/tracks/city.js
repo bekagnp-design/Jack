@@ -26,6 +26,11 @@ export const cryptoCity = {
   theme: 'city',
   laps: 3,
   startCp: 1,
+  gravelBand: 8, // real physics only: grass within 8 m of the kerb is gravel
+  wetPatches: [
+    { s0: 295, s1: 325 }, // real physics only: wet road
+    { s0: 715, s1: 745 },
+  ],
   points: [
     { x: -126, z: 0, y: 0, w: 7, r: 3 }, // 0 Neon Boulevard
     { x: -92, z: 0, y: 0, w: 7, r: 3 }, // 1 START / FINISH

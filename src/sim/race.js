@@ -34,9 +34,10 @@ import {
   MAX_RACE_TICKS,
 } from './constants.js';
 import { createRng } from './rng.js';
-import { clamp, q } from './math.js';
+import { clamp, cos, q, sin } from './math.js';
 import { buildTrack, project, raceProgress, updateCheckpoint, CHECKPOINT_COUNT } from './track.js';
 import { stepKart, collideKarts, createKart } from './kart.js';
+import { getProfile } from './profiles.js';
 import { botInput } from './ai.js';
 import { stepItems, useItem, pickupBoxes } from './items.js';
 import { BOT_PROFILES, DEFAULT_PLAYER_LIVERY } from './liveries.js';
@@ -79,6 +80,7 @@ export const RACE_END_GRACE_TICKS = 10 * 60;
  * @param {number} [opts.botCount=7]
  * @param {number} [opts.laps]
  * @param {number} [opts.playerGridSlot]  0 = pole; default = last slot
+ * @param {'arcade'|'real'} [opts.physics]  physics profile (profiles.js); missing = 'arcade' (old logs)
  * @returns {RaceState}
  */
 export function createRace(opts) {
@@ -88,6 +90,7 @@ export function createRace(opts) {
   const total = botCount + 1;
   const playerSlot = Math.min(opts.playerGridSlot ?? total - 1, total - 1);
   const rng = createRng(seed);
+  const profile = getProfile(opts.physics);
   // bot heroes / bodies / names (own random stream: never shifts state.rng)
   const lineup = pickBotLineup(seed, opts.player?.livery || {}, botCount);
 
@@ -149,6 +152,8 @@ export function createRace(opts) {
     playerFinishTick: -1,
     result: null,
     nextItemId: 1,
+    physics: profile.id,
+    profile,
   };
   rankKarts(state);
   for (const k of karts) k._pp = k.place;
@@ -192,6 +197,9 @@ export function step(state, playerInput) {
     }
   }
 
+  // ---- slipstream (real physics): targets from the previous tick's final positions ----
+  if (state.profile.real) computeDraft(state);
+
   // ---- karts ---------------------------------------------------------------
   for (const kart of state.karts) {
     if (kart.puppet) continue; // externally driven (puppet.js)
@@ -216,7 +224,7 @@ export function step(state, playerInput) {
     if (skillEdge) useSkill(state, kart);
     const prevSurface = kart.surface;
     const prevReverse = kart.reverse;
-    stepKart(kart, input, track, DT);
+    stepKart(kart, input, track, DT, state.profile);
     if (kart.surface !== prevSurface) state.events.push({ type: 'surface', kartId: kart.id, surface: kart.surface });
     // barrier hits (kart.js cannot reach state.events): b = -1 means "wall"
     if (kart.wallImpact > 0.5) state.events.push({ type: 'collide', a: kart.id, b: -1, impulse: kart.wallImpact });
@@ -300,6 +308,50 @@ export function step(state, playerInput) {
     !waitingForHumans(state);
   if (allDone || grace || state.tick >= MAX_RACE_TICKS) finishRace(state);
   return state;
+}
+
+/** Slipstream cone: distance LUT (gap in m from the rear of the leader -> strength). */
+const DRAFT_GAP = [0, 2, 4, 6, 8, 10, 12, 14];
+const DRAFT_VAL = [1, 1, 0.9, 0.75, 0.55, 0.35, 0.15, 0];
+export function draftStrength(gap) {
+  if (gap <= 0) return 1;
+  for (let i = 1; i < DRAFT_GAP.length; i++) {
+    if (gap <= DRAFT_GAP[i]) {
+      const t = (gap - DRAFT_GAP[i - 1]) / (DRAFT_GAP[i] - DRAFT_GAP[i - 1]);
+      return DRAFT_VAL[i - 1] + (DRAFT_VAL[i] - DRAFT_VAL[i - 1]) * t;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Real profile: tow strength of every kart from the karts ahead of it (id order, but the
+ * result is a max, so order free). Writes kart._draftTarget; stepKart ramps kart.draft.
+ */
+export function computeDraft(state) {
+  const ks = state.karts;
+  for (const k of ks) k._draftTarget = 0;
+  for (const a of ks) {
+    if (a.puppet || a.resetTicks > 0) continue;
+    const fx = cos(a.heading);
+    const fz = sin(a.heading);
+    let best = 0;
+    for (const o of ks) {
+      if (o === a || o.resetTicks > 0 || o.spinTicks > 0) continue;
+      const dx = o.x - a.x;
+      const dz = o.z - a.z;
+      const gap = dx * fx + dz * fz - 1.9;
+      if (gap <= 0 || gap >= 14) continue;
+      if (fx * cos(o.heading) + fz * sin(o.heading) < 0.9) continue;
+      const lat = -dx * fz + dz * fx;
+      const hw = 1.1 - 0.02 * gap;
+      const al = lat < 0 ? -lat : lat;
+      if (al >= hw) continue;
+      const t = draftStrength(gap) * (1 - al / hw);
+      if (t > best) best = t;
+    }
+    a._draftTarget = best;
+  }
 }
 
 /**
@@ -433,6 +485,7 @@ export function makeResult(state) {
   const player = state.karts[state.playerId];
   return {
     seed: state.seed,
+    physics: state.physics || 'arcade',
     ticks: state.tick,
     order: state.positions.slice(),
     finishTicks: state.karts.map((k) => (k.finished ? k.finishTick : -1)),
@@ -509,6 +562,18 @@ export function stateHash(state) {
   const r = state.rng.getState() >>> 0;
   mix(r & 0xffff);
   mix(r >>> 16);
+  // real physics: the extra state joins the hash (arcade hashes are unchanged)
+  if (state.profile && state.profile.real) {
+    for (const k of state.karts) {
+      mix(k.engRpm);
+      mix(k.alphaF * 100);
+      mix(k.alphaR * 100);
+      mix(k.draft);
+      mix(k.lock);
+      mix(k.flat || 0);
+      mix(k.yawRate);
+    }
+  }
   return (h >>> 0).toString(16).padStart(8, '0');
 }
 
@@ -522,6 +587,7 @@ export function snapshot(state) {
   return {
     tick: state.tick,
     phase: state.phase,
+    physics: state.physics || 'arcade',
     laps: state.laps,
     countdownTicks: state.countdownTicks,
     positions: state.positions.slice(),
@@ -546,6 +612,15 @@ export function snapshot(state) {
       steer: k.steer,
       slip: k.slip,
       rpm: k.rpm,
+      rpmMax: state.profile.P.limiterRpm,
+      draft: k.draft ?? 0,
+      lock: k.lock ?? 0,
+      lift: k.lift ?? 0,
+      wl0: k.wl0 ?? 1,
+      wl1: k.wl1 ?? 1,
+      wl2: k.wl2 ?? 1,
+      wl3: k.wl3 ?? 1,
+      gripUse: k.gripUse ?? 0,
       throttle: k.throttle,
       onGround: k.onGround,
       surface: k.surface,

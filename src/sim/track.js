@@ -430,6 +430,7 @@ export function surfaceAt(track, x, z, hint = -1, out = {}) {
   out.lateral = p.lateral;
   out.edge = a - wallLine;
   out.wallLine = wallLine;
+  out.kerbEdge = kerbEdge;
   out.nx = p.nx;
   out.nz = p.nz;
   return out;

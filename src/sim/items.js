@@ -37,7 +37,15 @@ export const SHIELD_DURATION = 8 * 60;
 export const TURBO_DURATION = Math.round(1.5 * 60);
 export const OIL_SPIN_TICKS = Math.round(1.2 * 60);
 export const HIT_SPIN = Math.round(1.6 * 60);
-export const ROCKET_SPEED = 45;
+export const ROCKET_SPEED = 45; // arcade; the real profile uses profile.rocketSpeed (40)
+/** Absolute-speed scale of the active physics profile (1 = arcade, 0.89 = real). */
+export function speedScaleOf(state) {
+  return state.profile ? state.profile.speedScale : 1;
+}
+/** Rocket cruise speed (m/s) for the active physics profile. */
+export function rocketSpeedOf(state) {
+  return state.profile ? state.profile.rocketSpeed : ROCKET_SPEED;
+}
 export const ROCKET_TURN = 4.2; // rad/s
 export const ROCKET_TTL = 5 * 60;
 export const OIL_TTL = 25 * 60;
@@ -176,8 +184,8 @@ export function useItem(state, kart, backward = false) {
       type: 'rocket',
       x: q(kart.x - fx * 1.8),
       z: q(kart.z - fz * 1.8),
-      vx: q(-fx * ROCKET_SPEED),
-      vz: q(-fz * ROCKET_SPEED),
+      vx: q(-fx * rocketSpeedOf(state)),
+      vz: q(-fz * rocketSpeedOf(state)),
       heading: q(h),
       owner: kart.id,
       targetId,
@@ -190,7 +198,7 @@ export function useItem(state, kart, backward = false) {
     state.events.push({ type: 'rocket_fire', kartId: kart.id, targetId, backward: true });
   } else if (type === 'rocket') {
     const targetId = targetAhead(state, kart);
-    const sp = Math.max(ROCKET_SPEED, kart.speed + 12);
+    const sp = Math.max(rocketSpeedOf(state), kart.speed + 12 * speedScaleOf(state));
     state.items.push({
       id: state.nextItemId++,
       type: 'rocket',
@@ -253,7 +261,10 @@ function throwBall(state, kart, backward) {
     state.items.splice(i, 1);
   }
   const dir = backward ? -1 : 1;
-  const sp = backward ? BALL_BACK_SPEED : clamp(kart.speed + BALL_THROW_SPEED, BALL_THROW_MIN, BALL_THROW_MAX);
+  const ssc = speedScaleOf(state);
+  const sp = backward
+    ? BALL_BACK_SPEED * ssc
+    : clamp(kart.speed + BALL_THROW_SPEED * ssc, BALL_THROW_MIN * ssc, BALL_THROW_MAX * ssc);
   const id = state.nextItemId++;
   state.items.push({
     id,
@@ -374,7 +385,8 @@ function stepBall(state, it) {
       const vz = it.vz - 2 * vn * onz;
       const sp = Math.sqrt(vx * vx + vz * vz) || 1;
       let want = sp * BALL_RESTITUTION;
-      if (want < BALL_MIN_SPEED) want = BALL_MIN_SPEED;
+      const minBall = BALL_MIN_SPEED * speedScaleOf(state);
+      if (want < minBall) want = minBall;
       it.vx = q((vx / sp) * want);
       it.vz = q((vz / sp) * want);
       it.heading = q(atan2(it.vz, it.vx));
@@ -442,8 +454,8 @@ function stepRocket(state, it) {
   }
   const d = clamp(angleDiff(it.heading, want), -ROCKET_TURN * DT, ROCKET_TURN * DT);
   it.heading = q(wrapAngle(it.heading + d));
-  it.vx = q(cos(it.heading) * ROCKET_SPEED);
-  it.vz = q(sin(it.heading) * ROCKET_SPEED);
+  it.vx = q(cos(it.heading) * rocketSpeedOf(state));
+  it.vz = q(sin(it.heading) * rocketSpeedOf(state));
   it.x = q(it.x + it.vx * DT);
   it.z = q(it.z + it.vz * DT);
   const sf = surfaceAt(track, it.x, it.z, it.trackIndex, _sf);

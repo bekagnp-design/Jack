@@ -19,6 +19,10 @@ export const lakeForest = {
   name: 'Lake Forest',
   laps: 3,
   startCp: 1,
+  gravelBand: 8, // real physics only: grass within 8 m of the kerb is gravel (run-off trap)
+  wetPatches: [
+    { s0: 285, s1: 318 }, // real physics only: wet road on the climb straight (never in a corner)
+  ],
   points: [
     { x: -120, z: 0, y: 0.0, w: 7.0 }, // 0 main straight
     { x: -40, z: 0, y: 0.0, w: 7.0 }, // 1 START / FINISH

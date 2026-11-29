@@ -42,6 +42,16 @@ export const HUD_REF = Object.freeze({
   center: { ax: 'c', ay: 't', kind: 'zone', big: [240, 70, 364, 180], small: [210, 64, 320, 166] },
 });
 
+/**
+ * REALISTIC mode extras (REALISM.md 5.3): the G-dot telemetry above the speedometer and the
+ * lap-delta pill under the lap box. layoutRects(w, h, {real: true}) adds them (cartoon keeps
+ * the exact round 3 set). They never intersect another box.
+ */
+export const HUD_REF_REAL = Object.freeze({
+  gdot: { ax: 'c', ay: 'b', kind: 'info', big: [392, 252, 60, 60], small: [340, 232, 60, 60] },
+  delta: { ax: 'l', ay: 't', kind: 'info', big: [10, 98, 96, 22], small: [8, 92, 88, 22] },
+});
+
 export const TOUCH_CONTROLS = Object.freeze(Object.keys(HUD_REF).filter((k) => HUD_REF[k].kind === 'touch'));
 
 /** 0 at 360 px height (and below), 1 at 390 px (and above). */
@@ -67,12 +77,13 @@ const round = (v) => Math.round(v * 2) / 2;
  * under MIN_TOUCH; the pause button keeps its 44 px).
  * `autoGas`: the GAS pedal is hidden and BRAKE takes its box (6.3).
  */
-export function layoutRects(w, h, { autoGas = false } = {}) {
+export function layoutRects(w, h, { autoGas = false, real = false } = {}) {
   const k = layoutK(h);
   const s = h < REF_SMALL.h ? Math.max(0.6, h / REF_SMALL.h) : 1;
   const out = {};
-  for (const name of Object.keys(HUD_REF)) {
-    const def = HUD_REF[name];
+  const table = real ? { ...HUD_REF, ...HUD_REF_REAL } : HUD_REF;
+  for (const name of Object.keys(table)) {
+    const def = table[name];
     const a = offsets(def, 'small', REF_SMALL);
     const b = offsets(def, 'big', REF_BIG);
     let [dx, dy, bw, bh] = a.map((v, i) => (v + (b[i] - v) * k) * s);

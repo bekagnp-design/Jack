@@ -21,6 +21,11 @@ export const moonBase = {
   theme: 'moon',
   laps: 3,
   startCp: 1,
+  gravelBand: 6, // real physics only: loose regolith beside the kerb
+  wetPatches: [
+    { s0: 110, s1: 140 }, // real physics only: dusty / icy patch on the first straight
+    { s0: 560, s1: 592 }, // the back straight
+  ],
   points: [
     { x: -138, z: 0, y: 0.0, w: 7.5 }, // 0 launch-pad straight
     { x: -42, z: 0, y: 0.0, w: 7.5 }, // 1 START / FINISH

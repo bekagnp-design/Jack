@@ -389,3 +389,61 @@ export function garageFallback(sel, hero) {
     <div class="be-fb-num">${Math.max(1, Math.min(99, Math.round(sel.number) || 1))}</div>
   </div>`;
 }
+
+// ------------------------------------------------------------------ REALISTIC mode (REALISM.md 5.2)
+const STEEL = '#10151c';
+const RS = `stroke="${STEEL}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"`;
+const slick = (cx, cy, r) => `<circle cx="${cx}" cy="${cy}" r="${r}" fill="#15191f" ${RS}/><circle cx="${cx}" cy="${cy}" r="${r * 0.52}" fill="#aeb4be" stroke="${STEEL}" stroke-width="1.6"/><circle cx="${cx}" cy="${cy}" r="${r * 0.14}" fill="${STEEL}"/>`;
+
+/** Side view of one of the 4 realistic karts: 'open' | 'rental' | 'sprint' | 'electric'. */
+export function realBodyIcon(id, color = '#e8304a', cls = 'be-bodyicon') {
+  const c = hex(color, '#e8304a');
+  const d = shade(c, -0.35);
+  const l = shade(c, 0.3);
+  let b;
+  switch (id) {
+    case 'open':
+      b = `<path d="M8 46 H112 L108 56 H12 Z" fill="${STEEL}"/>
+        <path d="M6 40 L28 36 L40 26 H64 L72 38 H108 L114 46 H6 Z" fill="${c}" ${RS}/>
+        <path d="M2 44 H24 L22 50 H2 Z" fill="${d}" ${RS}/>
+        <rect x="42" y="14" width="22" height="16" rx="6" fill="#2a303a" ${RS}/><path d="M50 14 L56 6 H62 L60 14" fill="#cfd5de" ${RS}/>
+        <path d="M70 40 H98" stroke="${l}" stroke-width="3" stroke-linecap="round"/>
+        <path d="M110 34 L120 30 V40 H110" fill="#9aa1ac" ${RS}/>${slick(26, 54, 11)}${slick(92, 52, 14)}`;
+      break;
+    case 'electric':
+      b = `<path d="M8 46 H112 L108 56 H12 Z" fill="${STEEL}"/>
+        <path d="M10 42 L30 36 L44 28 H66 L74 36 H106 L112 46 H10 Z" fill="${c}" ${RS}/>
+        <rect x="72" y="20" width="34" height="18" rx="4" fill="#2a303a" ${RS}/><path d="M78 24 H100 M78 30 H100" stroke="#ff8c1a" stroke-width="3"/>
+        <rect x="40" y="16" width="22" height="16" rx="6" fill="#2a303a" ${RS}/>
+        <path d="M30 40 Q50 48 70 44" stroke="#ff8c1a" stroke-width="2.5" fill="none"/>${slick(26, 54, 11)}${slick(92, 52, 13)}`;
+      break;
+    case 'sprint':
+      b = `<path d="M8 48 H112 L108 56 H12 Z" fill="${STEEL}"/>
+        <path d="M4 44 L30 38 L46 32 H70 L78 40 H110 L114 48 H4 Z" fill="${c}" ${RS}/>
+        <rect x="44" y="18" width="20" height="16" rx="6" fill="#2a303a" ${RS}/><path d="M92 40 L96 24 H112 L108 40" fill="${d}" ${RS}/>
+        <circle cx="22" cy="54" r="7" fill="#d4a24a" ${RS}/>${slick(24, 54, 12)}${slick(92, 52, 13)}`;
+      break;
+    default: // rental
+      b = `<path d="M6 46 H114 L110 56 H10 Z" fill="${STEEL}"/>
+        <path d="M6 42 Q8 34 22 34 H40 L50 24 H70 L78 34 H100 Q116 34 114 46 H6 Z" fill="${c}" ${RS}/>
+        <path d="M4 40 Q2 50 8 52 H112 Q120 50 116 40" fill="none" stroke="#1d232c" stroke-width="6" stroke-linecap="round"/>
+        <rect x="48" y="14" width="22" height="16" rx="6" fill="#2a303a" ${RS}/>${slick(28, 54, 12)}${slick(92, 54, 13)}`;
+  }
+  return svg('-2 0 128 70', b, cls);
+}
+
+/** Flat helmet portrait (garage roster / carousel in REALISTIC mode): shell, stripe, visor, ticker. */
+export function helmetFace(h, cls = 'be-face') {
+  const m = hex(h?.colors?.main, '#888888');
+  const a = hex(h?.colors?.accent, '#ffffff');
+  const dk = shade(m, -0.4);
+  const tk = String(h?.ticker || '').slice(0, 5).toUpperCase();
+  const body = `<defs><linearGradient id="beHelm${h?.id || 'x'}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${shade(m, 0.28)}"/><stop offset="0.55" stop-color="${m}"/><stop offset="1" stop-color="${dk}"/></linearGradient></defs>
+    <path d="M14 64 C10 30 30 8 54 8 C80 8 94 28 90 58 L88 82 H30 C22 82 16 76 14 64 Z" fill="url(#beHelm${h?.id || 'x'})" stroke="${STEEL}" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M44 8 L56 8 L60 50 L40 50 Z" fill="${a}" opacity=".9"/>
+    <path d="M30 40 H92 L90 60 Q88 68 76 68 H34 Q26 66 28 54 Z" fill="#161b22" stroke="${STEEL}" stroke-width="2.5" stroke-linejoin="round"/>
+    <path d="M36 44 H80" stroke="#9fb4c8" stroke-width="3" stroke-linecap="round" opacity=".55"/>
+    <path d="M18 82 H88 L86 94 H22 Z" fill="${dk}" stroke="${STEEL}" stroke-width="2.5" stroke-linejoin="round"/>
+    <text x="53" y="90.5" text-anchor="middle" font-size="9" font-weight="900" font-family="system-ui,sans-serif" fill="#fff">${tk}</text>`;
+  return svg('0 0 104 100', body, cls);
+}

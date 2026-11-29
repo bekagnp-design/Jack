@@ -53,6 +53,42 @@ export const AI_TUNE = {
   rubberRange: 200, // m of race distance for the full rubber-band effect
 };
 
+/**
+ * Bot tune of the real physics profile (REALISM.md 2.5). Same fields as AI_TUNE plus
+ * `brakePlan` (m/s^2 the braking envelope assumes, about 0.8 g of the 1.1 g the kart can do)
+ * and `trailLat` (lateral g above which the brake pedal fades out, no trail braking).
+ */
+export const AI_TUNE_REAL = {
+  aLat: 8.2, // m/s^2: a skill-0 bot trusts 0.84 g (peak is about 1.3 g with load transfer)
+  aLatSkill: 2.6, // + per unit of skill: skill 1 = 1.1 g
+  decel: 1.25,
+  decelSkill: 0.3,
+  brakePlan: 5, // m/s^2 planned braking (skill scales it in botInput)
+  brakePlanSkill: 1.5,
+  lead: 0.8, // s of look-ahead for the speed profile (the kart needs the corner speed BEFORE the corner: no trail braking)
+  steerP: 2.6,
+  steerD: 0.3,
+  velSteer: 0,
+  throttleRate: 0.06,
+  slideThrottle: 0.2,
+  superGrip: 1.35,
+  superDecel: 4,
+  boostBrakeMax: 0.5,
+  rubber: 0.05,
+  rubberAhead: 0.09,
+  rubberRange: 200,
+  brakeOver: 0.2, // m/s over the profile before the pedal is touched
+  brakeGain: 0.8,
+  trailLat: 0.6, // brake fades out between trailLat and trailLat + trailWidth g of lateral accel
+  trailWidth: 0.5,
+  tractLat: 0.8, // throttle is capped from this lateral g upwards (rear friction circle)
+  tractWidth: 0.5,
+  tractMax: 0.8,
+  wetGrip: 0.65, // matches the wet surface table
+  lookK: 0.42,
+  lookBase: 5,
+};
+
 /** @type {WeakMap<object, {line: Float64Array, ck: Float64Array}>} */
 const CACHE = new WeakMap();
 
@@ -97,7 +133,26 @@ export function trackAI(track) {
     raw[i] = clamp(u, -1, 1) * W;
   }
   const line = box(box(box(raw, 6), 6), 6);
-  c = { line, ck, profiles: new Map() };
+  // real physics: per-sample grip estimate from the track's wet patches (same data as
+  // kart.js surfaceReal, so the AI "knows" where the road is wet)
+  const grip = new Float64Array(n).fill(1);
+  const wp = track.def && track.def.wetPatches;
+  if (wp) {
+    for (let i = 0; i < n; i++) {
+      const s = i * sp;
+      for (let j = 0; j < wp.length; j++) if (s >= wp[j].s0 - 6 && s < wp[j].s1) grip[i] = AI_TUNE_REAL.wetGrip;
+    }
+  }
+  // real physics: the path curvature of the racing line (the line cuts to the inside of a bend,
+  // so the radius the kart really drives is smaller than the centerline's)
+  const ckl = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const kc = cs[i];
+    let den = 1 - kc * line[i];
+    if (den < 0.4) den = 0.4;
+    ckl[i] = Math.abs(kc) / den;
+  }
+  c = { line, ck, ckl, grip, profiles: new Map() };
   CACHE.set(track, c);
   return c;
 }
@@ -125,21 +180,32 @@ function dice(state, kart, salt) {
  */
 const DRAG_PER_MASS = 0.3 / 165;
 const ROLL_DECEL = 0.018 * 9.81;
-export function speedProfile(track, aLat, decelScale) {
+const REAL_DRAG_PER_MASS = 0.33 / 170;
+const REAL_ROLL_DECEL = 0.015 * 9.81;
+/**
+ * @param {number} aLat    cornering limit (m/s^2)
+ * @param {number} decelScale  scale on the modelled lift-off deceleration
+ * @param {number} [brake=0]  real physics: extra braking deceleration (m/s^2) the pedal adds
+ *                            (0 = arcade model, bit-identical to before)
+ */
+export function speedProfile(track, aLat, decelScale, brake = 0) {
   const ai = trackAI(track);
-  const key = Math.round(aLat * 100) + ':' + Math.round(decelScale * 100);
+  const key = Math.round(aLat * 100) + ':' + Math.round(decelScale * 100) + (brake > 0 ? ':b' + Math.round(brake * 100) : '');
   let prof = ai.profiles.get(key);
   if (prof) return prof;
   const n = track.n;
   const ds = track.spacing || 1;
   const vc2 = new Float64Array(n);
-  for (let i = 0; i < n; i++) vc2[i] = ai.ck[i] > 1e-4 ? aLat / ai.ck[i] : 1e6;
+  const real = brake > 0;
+  const dragM = real ? REAL_DRAG_PER_MASS : DRAG_PER_MASS;
+  const rollD = real ? REAL_ROLL_DECEL : ROLL_DECEL;
+  for (let i = 0; i < n; i++) vc2[i] = ai.ck[i] > 1e-4 ? (real ? aLat * ai.grip[i] : aLat) / (real ? ai.ckl[i] : ai.ck[i]) : 1e6;
   const v2 = Float64Array.from(vc2);
   for (let pass = 0; pass < 2; pass++) {
     for (let j = 2 * n - 1; j >= 0; j--) {
       const i = j % n;
       const nx = v2[(i + 1) % n];
-      const allowed = nx + 2 * ds * decelScale * (DRAG_PER_MASS * nx + ROLL_DECEL);
+      const allowed = nx + 2 * ds * (decelScale * (dragM * nx + rollD) + brake);
       const lim = allowed < vc2[i] ? allowed : vc2[i];
       v2[i] = lim;
     }
@@ -151,8 +217,8 @@ export function speedProfile(track, aLat, decelScale) {
 }
 
 /** Corner-limited target speed at lap distance s (min over [s, s + lead]). */
-export function targetSpeed(track, s, aLat, decelScale, lead = 0) {
-  const prof = speedProfile(track, aLat, decelScale);
+export function targetSpeed(track, s, aLat, decelScale, lead = 0, brake = 0) {
+  const prof = speedProfile(track, aLat, decelScale, brake);
   let best = prof[idx(track, s)];
   for (let d = 2; d <= lead; d += 2) {
     const v = prof[idx(track, s + d)];
@@ -175,9 +241,13 @@ export function botInput(state, kart) {
   const speed = kart.speed;
   const absV = Math.abs(speed);
   const L = track.length;
+  const real = !!(state.profile && state.profile.real);
+  const T = real ? AI_TUNE_REAL : AI_TUNE;
+  const bk = real ? T.brakePlan + T.brakePlanSkill * skill : 0; // planned braking (m/s^2), real only
 
   // ---- lateral target: racing line + personal lane + avoidance -------------------
-  const look = 5 + absV * 0.42;
+  // (real: T.lookBase / T.lookK)
+  const look = real ? T.lookBase + absV * T.lookK : 5 + absV * 0.42;
   const sLook = kart.s + look;
   const iLook = idx(track, sLook);
   const c = sampleAt(track, sLook);
@@ -254,41 +324,44 @@ export function botInput(state, kart) {
   const tz = c.z + c.nz * lat;
   const want = atan2(tz - kart.z, tx - kart.x);
   // steer the velocity vector, not the nose: a sliding kart aims where it is going
-  const vh = absV > 3 && AI_TUNE.velSteer ? atan2(kart.vz, kart.vx) : kart.heading;
+  const vh = absV > 3 && T.velSteer ? atan2(kart.vz, kart.vx) : kart.heading;
   const err = angleDiff(speed < 0 ? kart.heading : vh, want);
   const dist = Math.sqrt((tx - kart.x) * (tx - kart.x) + (tz - kart.z) * (tz - kart.z)) || 1;
   const desiredYaw = (2 * sin(err) * absV) / dist; // pure pursuit
-  let steer = err * AI_TUNE.steerP + (desiredYaw - kart.yawRate) * AI_TUNE.steerD;
+  let steer = err * T.steerP + (desiredYaw - kart.yawRate) * T.steerD;
   if (Math.abs(err) > 1.2) steer = err > 0 ? 1 : -1;
   steer = clamp(steer, -1, 1);
   // rolling backwards (after a hit / against a wall): the wheel works mirrored
   if (speed < -0.5) steer = -steer;
 
   // ---- speed control ------------------------------------------------------------
-  const aLat = AI_TUNE.aLat + AI_TUNE.aLatSkill * skill;
-  const decel = AI_TUNE.decel + AI_TUNE.decelSkill * skill;
-  let vt = targetSpeed(track, kart.s, aLat, decel, absV * AI_TUNE.lead);
+  const aLat = T.aLat + T.aLatSkill * skill;
+  const decel = T.decel + T.decelSkill * skill;
+  // (real: a boost adds speed the corner will not forgive: look further ahead while it pushes)
+  const leadT = real && kart.boostTicks > 0 ? T.lead + 0.6 : T.lead;
+  let vt = targetSpeed(track, kart.s, aLat, decel, absV * leadT, bk);
   // skill super-boost (BURST / GRAPPLE release) grips harder: the bot trusts it in corners
   // it reaches while still boosted, but must be back on the normal profile where it ends
   const superLeft = kart.boostTicks > 0 ? Math.min(kart.superTicks || 0, kart.boostTicks) : 0;
   if (superLeft > 0) {
-    const vs = targetSpeed(track, kart.s, aLat * AI_TUNE.superGrip, decel, absV * AI_TUNE.lead);
-    const after = targetSpeed(track, kart.s + (absV * superLeft) / 60, aLat, decel, absV * AI_TUNE.lead);
+    const vs = targetSpeed(track, kart.s, aLat * T.superGrip, decel, absV * T.lead, bk);
+    const after = targetSpeed(track, kart.s + (absV * superLeft) / 60, aLat, decel, absV * T.lead, bk);
     // where the super grip ends the kart must be at the normal profile; until then it can
     // still brake (the pedal cuts the rocket): allow that much more now
     const covered = (absV * superLeft) / 60;
-    const endAllowed = Math.sqrt(after * after + 2 * AI_TUNE.superDecel * covered);
+    const endAllowed = Math.sqrt(after * after + 2 * T.superDecel * covered);
     vt = Math.min(vs, Math.max(vt, endAllowed));
   }
   // sliding or far off the line: back off a bit
   const slip = Math.abs(kart.slip || 0);
-  if (slip > 0.12) vt = Math.min(vt, absV * (1 - Math.min(0.15, (slip - 0.12) * 0.6)));
+  // (real: not at crawling speed, where this back-off would hold a sideways kart at 1 m/s forever)
+  if (slip > 0.12 && (!real || absV > 6)) vt = Math.min(vt, absV * (1 - Math.min(0.15, (slip - 0.12) * 0.6)));
   // rubber band (mild, deterministic): relative to the player while the player races
   const player = state.karts[state.playerId ?? 0];
   if (!kart.isPlayer && player && !player.finished && !kart.finished) {
     const d = kart.progress - player.progress;
-    const rb = clamp(d / AI_TUNE.rubberRange, -1, 1);
-    vt *= 1 - rb * (rb > 0 ? AI_TUNE.rubberAhead : AI_TUNE.rubber);
+    const rb = clamp(d / T.rubberRange, -1, 1);
+    vt *= 1 - rb * (rb > 0 ? T.rubberAhead : T.rubber);
   }
   if (blocked > 0) vt = Math.min(vt, Math.max(4, absV - 2 * blocked));
   let throttle;
@@ -297,18 +370,28 @@ export function botInput(state, kart) {
   else {
     const over = absV - vt + 0.6;
     throttle = clamp(1 - over * 0.35, 0, 1);
-    if (over > 2) brake = clamp((over - 2) * 0.25, 0, 1);
+    if (real) {
+      if (over > T.brakeOver) {
+        brake = clamp((over - T.brakeOver) * T.brakeGain, 0, 1);
+        // no trail braking: the pedal fades out as the corner takes the grip (lock-up)
+        const lg = absV > 6 ? Math.abs(kart.latG) : 0; // (latG is noise at a crawl)
+        brake *= clamp(1 - (lg - T.trailLat) / T.trailWidth, 0, 1);
+      }
+    } else if (over > 2) brake = clamp((over - 2) * 0.25, 0, 1);
   }
   // the rear brake unsettles the kart: gentler while boosting (thrust + brake = spin) and
   // almost none once it already slides
-  if (kart.boostTicks > 0 && brake > AI_TUNE.boostBrakeMax) brake = AI_TUNE.boostBrakeMax;
+  if (kart.boostTicks > 0 && brake > T.boostBrakeMax) brake = T.boostBrakeMax;
   if (slip > 0.2) brake *= 0.3;
+  // real physics: the rear friction circle: drive force eats lateral grip (power oversteer),
+  // so the throttle is capped while the corner uses the grip
+  if (real && absV > 6) throttle = Math.min(throttle, 1 - clamp((Math.abs(kart.latG) - T.tractLat) / T.tractWidth, 0, T.tractMax));
   // smooth pedal: sudden lifts mid-corner unload the rear (lift-off oversteer)
   const prevT = kart.throttle == null ? 1 : kart.throttle;
-  const rateT = AI_TUNE.throttleRate;
+  const rateT = T.throttleRate;
   if (throttle < prevT - rateT) throttle = prevT - rateT;
   else if (throttle > prevT + rateT) throttle = prevT + rateT;
-  if (slip > 0.25) throttle = Math.max(throttle, AI_TUNE.slideThrottle);
+  if (slip > 0.25) throttle = Math.max(throttle, T.slideThrottle);
 
   // ---- items --------------------------------------------------------------------
   const use = !kart.finished && kart.item != null && kart.itemCooldown === 0 && kart.spinTicks === 0
@@ -359,9 +442,23 @@ function wantsSkill(state, kart, skill, absV) {
   if (!sk) return false;
   // reaction delay: 12 ticks (skill 1) .. 40 ticks (skill 0) on average
   if (dice(state, kart, 7) >= 1 / (12 + 28 * (1 - skill))) return false;
+  // real physics: a super-boost carries the kart ~110 m at 35+ m/s and cannot brake hard
+  // while it pushes: only start one when the whole boost distance is fast road (the speed
+  // profile, which already contains the braking envelope, stays above the boosted speed, 38.5 m/s)
+  const real = !!(state.profile && state.profile.real);
+  const fastAhead = (dist) =>
+    !real ||
+    targetSpeed(
+      state.track,
+      kart.s,
+      AI_TUNE_REAL.aLat + AI_TUNE_REAL.aLatSkill * skill,
+      AI_TUNE_REAL.decel + AI_TUNE_REAL.decelSkill * skill,
+      dist,
+      AI_TUNE_REAL.brakePlan + AI_TUNE_REAL.brakePlanSkill * skill,
+    ) >= 38.5;
   switch (sk.archetype) {
     case 'burst':
-      return kart.boostTicks === 0 && kart.surface !== 'grass' && absV > 8 && straightAhead(state.track, kart.s, 40);
+      return kart.boostTicks === 0 && kart.surface !== 'grass' && absV > 8 && straightAhead(state.track, kart.s, 40) && fastAhead(110);
     case 'smash': {
       const r = (sk.variant === 'push' ? SMASH_PUSH_RADIUS : SMASH_SPIN_RADIUS) * 0.8;
       for (const o of state.karts) {
@@ -374,11 +471,11 @@ function wantsSkill(state, kart, skill, absV) {
     }
     case 'grapple':
       // the pull + boost needs room: on a straight, like the burst
-      return kart.surface !== 'grass' && straightAhead(state.track, kart.s, 30) && grappleTarget(state, kart) >= 0;
+      return kart.surface !== 'grass' && straightAhead(state.track, kart.s, 30) && fastAhead(80) && grappleTarget(state, kart) >= 0;
     case 'trap':
-      return absV > 8 && kartInGap(state, kart, -1, 3, 14) != null;
+      return absV > 8 && fastAhead(60) && kartInGap(state, kart, -1, 3, 14) != null;
     case 'ram': {
-      if (sk.variant !== 'bounce') return kartInGap(state, kart, 1, 2, 8) != null;
+      if (sk.variant !== 'bounce') return fastAhead(60) && kartInGap(state, kart, 1, 2, 8) != null;
       if (absV < 10) return false;
       if (kartInGap(state, kart, 1, 4, 10)) return true;
       const fx = cos(kart.heading);
@@ -395,7 +492,7 @@ function wantsSkill(state, kart, skill, absV) {
       return false;
     }
     case 'magnet':
-      if (kart.item != null) return false;
+      if (kart.item != null || !fastAhead(60)) return false;
       return magnetTarget(state, kart) >= 0 || dice(state, kart, 8) < 0.05;
     default:
       return false;
@@ -468,9 +565,10 @@ function wantsItem(state, kart, skill, absV) {
       const vAhead = targetSpeed(
         state.track,
         kart.s,
-        AI_TUNE.aLat + AI_TUNE.aLatSkill * skill,
+        (state.profile && state.profile.real ? AI_TUNE_REAL : AI_TUNE).aLat + (state.profile && state.profile.real ? AI_TUNE_REAL : AI_TUNE).aLatSkill * skill,
         AI_TUNE.decel + AI_TUNE.decelSkill * skill,
         90,
+        state.profile && state.profile.real ? AI_TUNE_REAL.brakePlan + AI_TUNE_REAL.brakePlanSkill * skill : 0,
       );
       const n = ks.length;
       const back = n > 1 ? (kart.place - 1) / (n - 1) : 0;

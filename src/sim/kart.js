@@ -17,6 +17,11 @@
 //   - effects: boostTicks (rocket thrust, higher top speed), slowTicks (power cut + drag),
 //     spinTicks (no control, one full controlled spin, sliding friction)
 //
+// PROFILES (REALISM.md 2): stepKart(kart, input, track, dt, prof) takes a physics profile
+// (profiles.js). prof.real runs integrateReal() below (per-wheel load transfer, tyre
+// relaxation, front ellipse, rear lock-up, engine + clutch, slipstream, gravel / wet); the
+// arcade profile runs the original loop untouched (bit-identical to before).
+//
 // DETERMINISM: only + - * /, Math.sqrt/abs/min/max/floor and the trig helpers of math.js;
 // fixed dt; no globals besides scratch objects that are fully rewritten before use;
 // quantizeKart() at the end of every stepKart and in collideKarts.
@@ -45,6 +50,9 @@
 import { DT, KART_COUNT } from './constants.js';
 import { approach, atan, atan2, clamp, cos, q, sin, TAU, wrapAngle } from './math.js';
 import { surfaceAt } from './track.js';
+import { ARCADE_PROFILE, KART_PARAMS, SURFACES } from './profiles.js';
+
+export { KART_PARAMS, SURFACES };
 
 /**
  * @typedef {Object} Kart
@@ -190,79 +198,28 @@ export function createKart({ id, x, z, y, heading, isPlayer, name, botSkill, liv
     _spinLeft: 0, // remaining spin rotation (rad, signed)
     _spinPrev: 0, // spinTicks seen last tick
     _spinDir: 1,
+    // ---- realistic physics (profile 'real', REALISM.md 2.2). Constants in arcade.
+    alphaF: 0, // relaxed front slip angle (rad)
+    alphaR: 0, // relaxed rear slip angle (rad)
+    engRpm: IDLE_RPM, // engine speed (kart.rpm mirrors it)
+    draft: 0, // slipstream 0..1
+    lock: 0, // rear lock-up 0..1 (smoothed)
+    lift: 0, // inner rear wheel unload -1..1 (+ = right wheel)
+    wl0: 1, // wheel loads FL FR RL RR, static = 1
+    wl1: 1,
+    wl2: 1,
+    wl3: 1,
+    gripUse: 0, // 0..1 how close the busiest axle is to its peak
+    flat: 0, // flat-spot timer (ticks)
+    _locked: false, // rear lock-up hysteresis flag
+    _lockTicks: 0,
+    _draftTarget: 0, // written by race.step (slipstream), read by stepKart
   };
 }
 
 // ---------------------------------------------------------------------------
 // Tuning (SI units). A 125cc race kart + driver.
 // ---------------------------------------------------------------------------
-export const KART_PARAMS = {
-  mass: 165, // kg incl. driver
-  wheelbase: 1.05, // m
-  cgToFront: 0.6, // m  (static load ~43% front / 57% rear)
-  cgHeight: 0.3, // m
-  trackWidth: 1.2, // m
-  yawInertia: 38, // kg m^2
-  gravity: 9.81,
-  // engine / drivetrain
-  peakForce: 1150, // N at the rear contact patch at peak torque
-  rpmPerMs: 430, // rpm per m/s of rear wheel speed (fixed ratio, no gearbox)
-  limiterRpm: 14200, // rev limiter (~33 m/s)
-  clutchRpm: 5200, // centrifugal clutch engagement rpm
-  // resistance
-  dragCoef: 0.3, // 0.5 * rho * CdA
-  rollCoef: 0.018, // rolling resistance coefficient on road
-  // tyres
-  muFront: 1.9,
-  muRear: 1.9,
-  peakSlipFront: 0.12, // rad
-  peakSlipRear: 0.1, // rad
-  slideFalloff: 0.08, // fraction of grip lost far past the peak
-  loadSens: 0.12, // grip lost at full lateral load transfer
-  // steering
-  maxSteerLow: 0.42, // rad at standstill
-  steerSpeedRef: 13, // m/s: max angle halves at this speed
-  steerRateIn: 4.2, // 1/s full-lock per second (towards lock)
-  steerRateOut: 7.0, // 1/s (back to centre)
-  counterSteer: 0.25, // counter-steer assist gain (fraction of body slip)
-  counterSteerMax: 0.3, // rad
-  stabSoft: 0.3, // rad body slip before the arcade yaw stabiliser engages
-  stabGain: 1500, // N m per rad of slip beyond stabSoft
-  tractionShare: 0.75, // max fraction of rear grip usable for drive
-  lowSpeedBlend: 5, // m/s below which yaw blends towards the kinematic rate
-  yawDamp: 150, // N m per rad/s (tyre scrub / chassis damping)
-  autoLift: 0.8, // driver aid: throttle lift at full lock and high speed
-  steerBrake: 0.6, // driver aid: rear brake at full lock and high speed (0..1 of brakeForce)
-  brakeForce: 2600, // N max rear brake force
-  frontBrake: 800, // N extra front brake of the brake pedal / analog brake (not the steer aid)
-  engineBrake: 420, // N engine braking with the throttle closed above 2 m/s
-  reverseForce: 0.45, // x peakForce while reversing
-  reverseTop: 7, // m/s reverse top speed
-  manualAidScale: 0.5, // autoLift / steerBrake factor for pedal drivers
-  driftMinSpeed: 12, // m/s to start a drift
-  driftEndSpeed: 8, // m/s below which a drift ends
-  driftGrip: 0.8, // rear grip factor while drifting
-  driftYaw: 0.55, // rad/s yaw assist towards the drift side
-  driftYawGain: 800, // N m per rad/s of driftYaw
-  driftStabSoft: 0.45, // rad body slip allowed while drifting (stabSoft otherwise)
-  launchBoost: 0.45, // extra drive at standstill, fading to 0 at launchSpeed (0-20 m/s in ~3 s)
-  launchSpeed: 14, // m/s
-  gasBrake: 1500, // N: the gas pedal brakes a backward roll before it drives forward
-  autoLiftFrom: 12, // m/s where auto-lift starts (full effect 12 m/s later)
-  // effects
-  boostForce: 1500, // N extra thrust while boostTicks > 0 ("to the moon")
-  boostLimiterRpm: 18500, // rev limiter while boosting (~43 m/s)
-  boostTopSpeed: 42, // m/s where the rocket thrust fades to zero
-  superForce: 2100, // N thrust of a skill super-boost (BURST / GRAPPLE release; superTicks > 0)
-  superTopSpeed: 46, // m/s top of a skill super-boost
-  superLimiterRpm: 20200, // rev limiter during a skill super-boost (~47 m/s)
-  superGrip: 1.4, // tyre grip factor during a skill super-boost ("turbo tyres": it can corner on it)
-  slowPower: 0.65, // drive force factor while slowTicks > 0
-  slowDrag: 20, // N per m/s extra drag while slowTicks > 0
-  spinTurns: 1, // full turns during a spin-out
-  spinDecel: 7.5, // m/s^2 sliding deceleration while spinning
-};
-
 const P = KART_PARAMS;
 const IDLE_RPM = 2200;
 const SUBSTEPS = 4;
@@ -295,18 +252,6 @@ export function cancelDrift(kart) {
   kart.driftTicks = 0;
   kart._driftRel = 0;
 }
-
-/**
- * Surface tables: grip factor, extra rolling-resistance coefficient, extra drag N per m/s
- * (visc) and N per (m/s)^2 (quad: grass/dirt being ploughed, caps speed at ~60%).
- */
-export const SURFACES = {
-  road: { grip: 1.0, roll: 0, visc: 0, quad: 0 },
-  kerb: { grip: 0.86, roll: 0.03, visc: 2.5, quad: 0 },
-  grass: { grip: 0.55, roll: 0.06, visc: 0, quad: 1.2 },
-  wall: { grip: 0.55, roll: 0.06, visc: 0, quad: 1.2 },
-};
-const SURF = SURFACES;
 
 /** Normalised engine torque curve (piecewise linear over rpm). */
 const TQ_RPM = [0, 3000, 6000, 9000, 11000, 12500, 13500, 14200, 15000, 20000];
@@ -348,9 +293,13 @@ const _surf = {};
  * @param {import('./race.js').Input} input
  * @param {import('./track.js').Track} track
  * @param {number} [dt=DT]
+ * @param {import('./profiles.js').Profile} [prof=ARCADE_PROFILE]  physics profile
  */
-export function stepKart(kart, input, track, dt = DT) {
+export function stepKart(kart, input, track, dt = DT, prof = ARCADE_PROFILE) {
   input = input || {};
+  const P = prof.P; // shadows the arcade module constant: the arcade profile IS KART_PARAMS
+  const SURF = prof.SURF;
+  const real = prof.real;
   const m = P.mass;
   const g = P.gravity;
   const L = P.wheelbase;
@@ -432,7 +381,7 @@ export function stepKart(kart, input, track, dt = DT) {
   if (!analog && !spinning && !drifting && brakeHeld && !gasHeld) {
     if (!kart.reverse) {
       if (spd0 < 0.6) {
-        if (++kart._rev >= REVERSE_DELAY_TICKS) kart.reverse = true;
+        if (++kart._rev >= prof.reverseDelay) kart.reverse = true;
       } else kart._rev = 0;
     }
   } else {
@@ -448,6 +397,10 @@ export function stepKart(kart, input, track, dt = DT) {
   // the brake pedal: wins over the gas (no drive), does nothing while drifting / reversing
   let pedalBrake = spinning || reversing || drifting ? 0 : brakeIn;
   if (!analog && pedalBrake >= 0.5) throttle = 0;
+  // real: the brake button is digital, the demand ramps (rise brakeRise /s, release brakeFall /s)
+  if (real) pedalBrake = approach(kart.brake, pedalBrake, (pedalBrake > kart.brake ? P.brakeRise : P.brakeFall) * dt);
+  // real: slipstream (race.step writes the target from the previous tick's positions)
+  if (real) kart.draft += clamp(kart._draftTarget - kart.draft, -dt, 2 * dt);
   // one-touch driver aid: lift a little when holding full lock at speed (like a real
   // driver would), which also lets the slide scrub speed for hairpins. Pedal drivers get
   // half of it; none while drifting.
@@ -489,7 +442,37 @@ export function stepKart(kart, input, track, dt = DT) {
   let rpmWheel = 0;
   let rearUse = 0;
   const spinW = spinning ? kart._spinLeft / (kart.spinTicks * dt) : 0;
-  for (let it = 0; it < SUBSTEPS; it++) {
+  if (real) {
+    const c = _ctx;
+    c.h = h;
+    c.sf = sf;
+    c.throttle = throttle;
+    c.pedalBrake = pedalBrake;
+    c.brake = brake;
+    c.brakeIn = brakeIn;
+    c.boosting = boosting;
+    c.boostLim = boostLim;
+    c.boostTop = boostTop;
+    c.superB = superB;
+    c.superGrip = superGrip;
+    c.slowed = slowed;
+    c.inAir = inAir;
+    c.gripScale = gripScale;
+    c.drifting = drifting;
+    c.reversing = reversing;
+    c.spinning = spinning;
+    c.spinW = spinW;
+    integrateReal(kart, c, prof, track);
+    heading = _R.heading;
+    vx = _R.vx;
+    vz = _R.vz;
+    r = _R.r;
+    ax = _R.ax;
+    ay = _R.ay;
+    rpmWheel = _R.rpmWheel;
+    rearUse = _R.rearUse;
+  }
+  for (let it = 0; it < (real ? 0 : SUBSTEPS); it++) {
     const ch = cos(heading);
     const sh = sin(heading);
     let u = vx * ch + vz * sh; // forward
@@ -667,7 +650,7 @@ export function stepKart(kart, input, track, dt = DT) {
     kart.x += vx * h;
     kart.z += vz * h;
   }
-  if (spinning) {
+  if (spinning && !real) {
     kart.x += vx * dt; // spin: positions integrated once per tick
     kart.z += vz * dt;
   }
@@ -692,8 +675,9 @@ export function stepKart(kart, input, track, dt = DT) {
       const ts = Math.sqrt(tx * tx + tz * tz);
       let scrub = ts > 1e-6 ? (ts - 0.6 * vn - 0.04 * ts) / ts : 0;
       if (scrub < 0) scrub = 0;
-      vx = tx * scrub - 0.2 * vn * onx;
-      vz = tz * scrub - 0.2 * vn * onz;
+      const wallRest = real ? P.wallRestitution : 0.2;
+      vx = tx * scrub - wallRest * vn * onx;
+      vz = tz * scrub - wallRest * vn * onz;
       // slide along: yaw the nose towards the wall tangent
       const fx = cos(heading);
       const fz = sin(heading);
@@ -706,14 +690,20 @@ export function stepKart(kart, input, track, dt = DT) {
         heading = wrapAngle(heading + d * k);
       }
       r *= 0.5;
+      if (real) {
+        // yaw kick: a front corner hitting the wall pushes the nose away from it
+        const lat = onx * -sin(heading) + onz * cos(heading); // wall side in the body frame (+ = right)
+        const side2 = lat > 0.1 ? 1 : lat < -0.1 ? -1 : 0;
+        r -= clamp(P.wallYawKick * vn, 0, P.wallYawMax) * side2;
+      }
       kart.wallImpact = vn;
       if (kart.drift !== 0) endDrift(kart, false);
     }
     s = surfaceAt(track, kart.x, kart.z, kart.trackIndex, _surf);
     kart.trackIndex = s.i;
-    kart.surface = s.surface === 'wall' ? 'grass' : s.surface;
+    kart.surface = s.surface === 'wall' ? (real ? surfaceReal(track, s, 'grass') : 'grass') : real ? surfaceReal(track, s, s.surface) : s.surface;
   } else {
-    kart.surface = s.surface;
+    kart.surface = real ? surfaceReal(track, s, s.surface) : s.surface;
   }
 
   // --- height: follow the ground, ballistic over sharp crests. The launch test uses the
@@ -725,12 +715,12 @@ export function stepKart(kart, input, track, dt = DT) {
   const tdx = track.tx ? track.tx[s.i] : 1;
   const tdz = track.tz ? track.tz[s.i] : 0;
   const vAlong = vx * tdx + vz * tdz; // speed along the centerline direction
-  const prof = profileAt(track, s.i);
+  const pf = profileAt(track, s.i);
   if (kart.onGround) {
-    const vertAcc = vAlong * vAlong * prof.curv;
+    const vertAcc = vAlong * vAlong * pf.curv;
     if (vertAcc < -g * AIR_LAUNCH && vAlong > 8) {
       kart.onGround = false;
-      kart.vy = vAlong * prof.grade;
+      kart.vy = vAlong * pf.grade;
       kart._gy = prevY + kart.vy * dt - 0.5 * g * dt * dt;
       if (kart._gy < ground) {
         // the ground still holds us this tick
@@ -738,7 +728,7 @@ export function stepKart(kart, input, track, dt = DT) {
         kart._gy = ground;
       }
     } else {
-      kart.vy = vAlong * prof.grade;
+      kart.vy = vAlong * pf.grade;
       kart._gy = ground;
     }
   } else {
@@ -747,14 +737,14 @@ export function stepKart(kart, input, track, dt = DT) {
     if (ny <= ground) {
       ny = ground;
       kart.onGround = true;
-      kart.vy = vAlong * prof.grade;
+      kart.vy = vAlong * pf.grade;
     }
     kart._gy = ny;
   }
   if (kart._gy < ground) kart._gy = ground;
   let bump = 0;
   if (kart.surface === 'kerb' && kart.onGround) bump = (Math.floor(s.s * 1.25) & 1) * 0.035;
-  else if (kart.surface === 'grass' && kart.onGround) bump = (Math.floor(s.s * 3) & 1) * 0.008;
+  else if ((kart.surface === 'grass' || kart.surface === 'gravel') && kart.onGround) bump = (Math.floor(s.s * 3) & 1) * 0.008;
   kart.y = kart._gy + bump;
 
   // --- outputs
@@ -777,16 +767,389 @@ export function stepKart(kart, input, track, dt = DT) {
   kart.roll = clamp(kart.roll + (ay * 0.0045 - kart.roll) * 0.3, -0.12, 0.12);
 
   // engine rpm (audio): wheel-locked above clutch speed; flare when rear tyres slide / airborne
-  let rpmTarget = rpmWheel > P.clutchRpm ? rpmWheel : IDLE_RPM + (P.clutchRpm - IDLE_RPM) * throttle;
-  if (throttle > 0 && (rearUse > 0.98 || inAir)) rpmTarget += 900 * throttle;
-  const lim = boosting ? boostLim : P.limiterRpm;
-  if (rpmTarget > lim + 300) rpmTarget = lim + 300;
-  kart.rpm = kart.rpm + (rpmTarget - kart.rpm) * 0.3;
+  if (real) {
+    // the engine model owns the rpm (kart.engRpm); a little flare while the rear tyres spin
+    let rpmOut = kart.engRpm;
+    if (throttle > 0 && (rearUse > 0.98 || inAir)) rpmOut += 900 * throttle;
+    kart.rpm = rpmOut;
+  } else {
+    let rpmTarget = rpmWheel > P.clutchRpm ? rpmWheel : IDLE_RPM + (P.clutchRpm - IDLE_RPM) * throttle;
+    if (throttle > 0 && (rearUse > 0.98 || inAir)) rpmTarget += 900 * throttle;
+    const lim = boosting ? boostLim : P.limiterRpm;
+    if (rpmTarget > lim + 300) rpmTarget = lim + 300;
+    kart.rpm = kart.rpm + (rpmTarget - kart.rpm) * 0.3;
+  }
 
   kart._pb = brakeHeld;
   kart._pg = gasHeld;
   quantizeKart(kart);
   kart._ps = kart.speed;
+}
+
+// ---------------------------------------------------------------------------
+// Realistic physics profile (REALISM.md 2.4). Everything below runs only for prof.real.
+// ---------------------------------------------------------------------------
+
+const _ctx = {
+  h: 0, sf: null, throttle: 0, pedalBrake: 0, brake: 0, brakeIn: 0, boosting: false, boostLim: 0, boostTop: 0,
+  superB: false, superGrip: 1, slowed: false, inAir: false, gripScale: 1, drifting: false, reversing: false,
+  spinning: false, spinW: 0,
+};
+const _R = { heading: 0, vx: 0, vz: 0, r: 0, ax: 0, ay: 0, rpmWheel: 0, rearUse: 0 };
+
+/** Per-wheel friction coefficient factor: mu(Fz) / mu0 = 1 - cLoad (Fz / Fz0 - 1), floor 0.6. */
+function loadMu(P, fz, fz0) {
+  const f = 1 - P.cLoad * (fz / fz0 - 1);
+  return f < 0.6 ? 0.6 : f;
+}
+
+/** Peak slip angle of a wheel (rad): the peak moves out when the wheel is unloaded. */
+function peakAlpha(P, base, fz, fz0) {
+  let a = base + P.peakSlipLoad * (fz0 / (fz > 1 ? fz : 1) - 1);
+  if (a < 0.8 * base) a = 0.8 * base;
+  else if (a > 1.3 * base) a = 1.3 * base;
+  return a;
+}
+
+/**
+ * Real-profile integration of one tick (4 substeps). Reads/writes the kart's real state
+ * (alphaF/R, engRpm, lock, ...), writes the body state to _R (heading, vx, vz, r, ax, ay).
+ * Position (kart.x/z) is advanced here, like the arcade loop.
+ */
+function integrateReal(kart, c, prof, track) {
+  const P = prof.P;
+  const m = P.mass;
+  const g = P.gravity;
+  const L = P.wheelbase;
+  const a = P.cgToFront;
+  const b = L - a;
+  const h = c.h;
+  const sf = c.sf;
+  const fz0 = (m * g) / 4;
+  let heading = kart.heading;
+  let vx = kart.vx;
+  let vz = kart.vz;
+  let r = kart.yawRate;
+  let ax = kart.longG * g;
+  let ay = kart.latG * g;
+  let engRpm = kart.engRpm;
+  let alphaF = kart.alphaF;
+  let alphaR = kart.alphaR;
+  let locked = kart._locked;
+  let rpmWheel = 0;
+  let rearUse = 0;
+  let gripUse = 0;
+  let wl0 = 1;
+  let wl1 = 1;
+  let wl2 = 1;
+  let wl3 = 1;
+  let lift = 0;
+  const spinning = c.spinning;
+  const inAir = c.inAir;
+  const throttle = c.throttle;
+  const draft = kart.draft;
+  const flatK = kart.flat > 0 ? 0.95 : 1;
+  const gF = c.gripScale * (c.superB ? c.superGrip : 1);
+  const gR = gF * (c.drifting ? P.driftGrip : 1) * flatK;
+  const limiter = c.boosting ? c.boostLim : P.limiterRpm * (1 + P.draftLimiter * draft);
+  const dragK = P.dragCoef * (1 - P.draftDrag * draft);
+
+  for (let it = 0; it < SUBSTEPS; it++) {
+    const ch = cos(heading);
+    const sh = sin(heading);
+    let u = vx * ch + vz * sh;
+    let v = -vx * sh + vz * ch;
+
+    if (spinning) {
+      r = c.spinW;
+      const rot = c.spinW * h;
+      kart._spinLeft -= rot;
+      heading += rot;
+      const sp = Math.sqrt(vx * vx + vz * vz);
+      if (sp > 1e-6 && !inAir) {
+        const ns = sp - P.spinDecel * h - ((sf.visc + sf.quad * sp) * sp * h) / m;
+        const k = ns > 0 ? ns / sp : 0;
+        vx *= k;
+        vz *= k;
+      }
+      ax = 0;
+      ay = 0;
+      rpmWheel = (u < 0 ? -u : u) * P.rpmPerMs;
+      alphaF = 0;
+      alphaR = 0;
+      engRpm = rpmWheel > P.idleRpm ? rpmWheel : P.idleRpm;
+      continue;
+    }
+
+    const au = u < 0 ? -u : u;
+    // ---- axle loads: longitudinal transfer + per-axle lateral transfer (inner wheel unloads)
+    let fzF = (m * g * b) / L - (m * ax * P.cgHeightLong) / L;
+    let fzR = (m * g * a) / L + (m * ax * P.cgHeightLong) / L;
+    if (fzF < 0.1 * m * g) fzF = 0.1 * m * g;
+    if (fzR < 0.1 * m * g) fzR = 0.1 * m * g;
+    const dT = (m * ay * P.cgHeight) / P.trackWidth; // + = load moves to the left wheels
+    const dF = P.rollShareFront * dT;
+    const dR = P.rollShareRear * dT;
+    const adF = dF < 0 ? -dF : dF;
+    const adR = dR < 0 ? -dR : dR;
+    let inF = fzF * 0.5 - adF;
+    if (inF < 0) inF = 0;
+    let inR = fzR * 0.5 - adR;
+    if (inR < 0) inR = 0;
+    const outF = fzF - inF;
+    const outR = fzR - inR;
+    const flz = dF >= 0 ? outF : inF;
+    const frz = fzF - flz;
+    const rlz = dR >= 0 ? outR : inR;
+    const rrz = fzR - rlz;
+    wl0 = flz / fz0;
+    wl1 = frz / fz0;
+    wl2 = rlz / fz0;
+    wl3 = rrz / fz0;
+    {
+      const half = fzR * 0.5;
+      let l = adR / half;
+      if (l > 1) l = 1;
+      lift = dT < 0 ? -l : l;
+    }
+
+    // ---- steering angle
+    let delta = kart.steer * maxSteerAngle(u);
+    if (u > 3) {
+      const beta = atan2(v, au);
+      let cs = beta * P.counterSteer;
+      if (cs > P.counterSteerMax) cs = P.counterSteerMax;
+      else if (cs < -P.counterSteerMax) cs = -P.counterSteerMax;
+      delta += cs;
+    }
+    const cd = cos(delta);
+    const sd = sin(delta);
+
+    // ---- tyre capacities per wheel (surface x load sensitivity x state factors)
+    const mF = P.muFront * gF;
+    const mR = P.muRear * gR;
+    const cFl = mF * loadMu(P, flz, fz0) * flz;
+    const cFr = mF * loadMu(P, frz, fz0) * frz;
+    const cRl = mR * loadMu(P, rlz, fz0) * rlz;
+    const cRr = mR * loadMu(P, rrz, fz0) * rrz;
+    const capF = cFl + cFr;
+    const capR = cRl + cRr;
+
+    // ---- front slip with relaxation
+    const vfl = v + a * r;
+    const wLong = u * cd + vfl * sd;
+    const wLat = -u * sd + vfl * cd;
+    const wlg = wLong < 0 ? -wLong : wLong;
+    const aFraw = atan2(wLat, wlg > U_MIN ? wlg : U_MIN);
+    let kF = ((au > 3 ? au : 3) * h) / P.sigmaF;
+    if (kF > 1) kF = 1;
+    alphaF += (aFraw - alphaF) * kF;
+    const pkFl = peakAlpha(P, P.peakSlipFront, flz, fz0);
+    const pkFr = peakAlpha(P, P.peakSlipFront, frz, fz0);
+    const rawF = cFl * tyreCurve(alphaF / pkFl, P.slideFalloff) + cFr * tyreCurve(alphaF / pkFr, P.slideFalloff);
+
+    // ---- drive: engine inertia + centrifugal clutch (REALISM.md 2.4.7)
+    rpmWheel = au * P.rpmPerMs;
+    let drive;
+    if (c.reversing) {
+      drive = -P.reverseForce * P.peakForce * c.brakeIn;
+      if (u < -(P.reverseTop - 1.5)) drive *= clamp((P.reverseTop + u) / 1.5, 0, 1);
+      if (c.slowed) drive *= P.slowPower;
+      engRpm = rpmWheel > P.idleRpm ? rpmWheel : P.idleRpm;
+    } else {
+      let ffree = throttle * P.peakForce * torqueCurve(engRpm);
+      if (engRpm > limiter) ffree = 0;
+      else if (engRpm > limiter - 400) ffree *= (limiter - engRpm) / 400;
+      if (u >= 0 && u < P.launchSpeed) ffree *= 1 + P.launchBoost * (1 - u / P.launchSpeed);
+      if (c.slowed) ffree *= P.slowPower;
+      if (rpmWheel >= P.clutchLo && engRpm <= rpmWheel + 150) {
+        // clutch locked: the engine turns with the rear wheels
+        engRpm = rpmWheel;
+        drive = ffree;
+      } else {
+        // clutch slipping (launch, below the engagement speed): the engine revs freely
+        let engage = (engRpm - P.clutchLo) / (P.clutchHi - P.clutchLo);
+        engage = engage < 0 ? 0 : engage > 1 ? 1 : engage;
+        let xfer = P.clutchMaxK * P.peakForce * engage;
+        if (xfer > ffree) xfer = ffree;
+        drive = xfer;
+        const fric = 120 + (160 * engRpm) / P.limiterRpm;
+        engRpm += (ffree - xfer - fric) * P.revGain * h;
+        if (engRpm < P.idleRpm) engRpm = P.idleRpm;
+        else if (engRpm > limiter) engRpm = limiter;
+      }
+      if (u < -0.5) drive = drive * 0.6 + throttle * P.gasBrake;
+    }
+
+    // ---- rear brake demand, lock-up (hysteresis) and the rear friction circle
+    let thrust = 0;
+    if (c.boosting && u < c.boostTop) {
+      thrust = c.superB ? P.superForce : P.boostForce;
+      if (u > c.boostTop - 4) thrust *= (c.boostTop - u) / 4;
+      if (c.pedalBrake > 0) thrust *= 1 - c.pedalBrake;
+    }
+    const capRs = capR > 1e-3 ? capR : 1e-3;
+    const maxDrive = capR * P.tractionShare;
+    if (drive > maxDrive) drive = maxDrive;
+    else if (drive < -maxDrive) drive = -maxDrive;
+    let fx = drive;
+    let fFront = 0;
+    let ffAbs = 0;
+    if (c.brake > 0 && au > 0.3) {
+      const fxr = c.brake * P.brakeForce;
+      // combined demand on the rear tyres: brake force + the lateral force the corner needs
+      // (trail braking): the rear axle locks when it exceeds the friction circle
+      const fyReq = (1.0 * m * (ay < 0 ? -ay : ay) * a) / L;
+      const comb = Math.sqrt(fxr * fxr + fyReq * fyReq);
+      if (!locked) {
+        if (comb > 0.95 * capR) locked = true;
+      } else if (comb < 0.8 * capR) locked = false;
+      let fb = fxr;
+      if (locked && fb > 0.8 * capR) fb = 0.8 * capR;
+      let ff = c.pedalBrake * P.frontBrake;
+      if (ff > capF * 0.95) ff = capF * 0.95;
+      const maxFb = (au * m) / h;
+      if (fb + ff > maxFb) {
+        const k = maxFb / (fb + ff);
+        fb *= k;
+        ff *= k;
+      }
+      fx -= u > 0 ? fb : -fb;
+      fFront = u > 0 ? -ff : ff;
+      ffAbs = ff;
+    } else {
+      locked = false;
+    }
+    // engine braking (fades out under the brake pedal: the rear circle belongs to the brake)
+    if (throttle === 0 && !c.reversing && !c.boosting && u > 2 && !inAir) fx -= P.engineBrake * (1 - c.pedalBrake);
+    // the rear circle: drive / brake force eats lateral capacity
+    let fxAbs = fx < 0 ? -fx : fx;
+    if (fxAbs > capR) fxAbs = capR;
+    const fr = fxAbs / capRs;
+    const circR = Math.sqrt(1 - fr * fr);
+    // front ellipse: the front brake force takes front lateral capacity
+    const ffr = ffAbs / (capF > 1e-3 ? capF : 1e-3);
+    const ellF = Math.sqrt(ffr < 1 ? 1 - ffr * ffr : 0);
+    const fyF = -rawF * ellF;
+
+    // ---- rear lateral force (relaxed slip angle)
+    const vrl = v - b * r;
+    const aRraw = atan2(vrl, au > U_MIN ? au : U_MIN);
+    let kR = ((au > 3 ? au : 3) * h) / P.sigmaR;
+    if (kR > 1) kR = 1;
+    alphaR += (aRraw - alphaR) * kR;
+    const pkRl = peakAlpha(P, P.peakSlipRear, rlz, fz0);
+    const pkRr = peakAlpha(P, P.peakSlipRear, rrz, fz0);
+    const rawR = cRl * tyreCurve(alphaR / pkRl, P.slideFalloff) + cRr * tyreCurve(alphaR / pkRr, P.slideFalloff);
+    const fyR = -rawR * circR * (locked ? P.lockMuScale : 1);
+    rearUse = Math.sqrt(fx * fx + fyR * fyR) / capRs;
+    if (rearUse > 1) rearUse = 1;
+    let useF = capF > 1e-3 ? (alphaF < 0 ? -alphaF : alphaF) / pkFl : 0;
+    const useR = (alphaR < 0 ? -alphaR : alphaR) / pkRl;
+    if (useR > useF) useF = useR;
+    if (rearUse > useF) useF = rearUse;
+    gripUse = useF > 1 ? 1 : useF;
+
+    // ---- resistances
+    const sp = Math.sqrt(u * u + v * v);
+    let resist = dragK * sp * sp + (inAir ? 0 : (P.rollCoef + sf.roll) * m * g + (sf.visc + sf.quad * sp) * sp);
+    if (c.slowed) resist += P.slowDrag * sp;
+    let rx = 0;
+    let ry = 0;
+    if (sp > 1e-4) {
+      const maxRes = (sp * m) / h;
+      if (resist > maxRes) resist = maxRes;
+      rx = (-resist * u) / sp;
+      ry = (-resist * v) / sp;
+    }
+    const grade = slopeAlong(track, kart.trackIndex, ch, sh);
+    const fGrav = inAir ? 0 : -m * g * grade;
+
+    const fxB = fx + fFront + thrust - fyF * sd + rx + fGrav;
+    const fyB = fyF * cd + fyR + ry;
+    ax = fxB / m;
+    ay = fyB / m;
+    let torque = a * fyF * cd - b * fyR - P.yawDamp * r;
+    if (c.drifting) torque += kart.drift * P.driftYaw * P.driftYawGain;
+    if (drive > 0) {
+      // solid rear axle: the driven inner wheel is pushed round, the kart runs wide on power
+      let sSteer = delta / P.maxSteerLow;
+      sSteer = sSteer < -1 ? -1 : sSteer > 1 ? 1 : sSteer;
+      torque -= P.kDiff * drive * (P.trackWidth * 0.5) * sSteer;
+    }
+
+    u += (ax + v * r) * h;
+    v += (ay - u * r) * h;
+    r += (torque / P.yawInertia) * h;
+    if (inAir) r *= 0.995;
+    else if (au < P.lowSpeedBlend) {
+      const kin = (u * sin(delta)) / (L * (cd > 0.2 ? cd : 0.2));
+      const wgt = 1 - au / P.lowSpeedBlend;
+      r += (kin - r) * wgt * 0.5;
+      v *= 1 - wgt * 0.5;
+    }
+    if (sp < 0.6 && throttle === 0 && !c.reversing) {
+      u *= 0.9;
+      v *= 0.9;
+      r *= 0.8;
+    }
+    heading += r * h;
+    const ch2 = cos(heading);
+    const sh2 = sin(heading);
+    vx = u * ch2 - v * sh2;
+    vz = u * sh2 + v * ch2;
+    kart.x += vx * h;
+    kart.z += vz * h;
+  }
+  if (spinning) {
+    kart.x += vx * c.h * SUBSTEPS;
+    kart.z += vz * c.h * SUBSTEPS;
+  }
+
+  // ---- tick-level state
+  kart.alphaF = alphaF;
+  kart.alphaR = alphaR;
+  kart.engRpm = engRpm;
+  kart._locked = locked;
+  kart.lock = approach(kart.lock, locked ? 1 : 0, 0.25);
+  if (kart.flat > 0) kart.flat--;
+  if (locked) {
+    if (++kart._lockTicks >= 20) kart.flat = 180; // flat spot: 3 s of reduced rear grip
+  } else kart._lockTicks = 0;
+  kart.wl0 = wl0;
+  kart.wl1 = wl1;
+  kart.wl2 = wl2;
+  kart.wl3 = wl3;
+  kart.lift = lift;
+  kart.gripUse = gripUse;
+  _R.heading = heading;
+  _R.vx = vx;
+  _R.vz = vz;
+  _R.r = r;
+  _R.ax = ax;
+  _R.ay = ay;
+  _R.rpmWheel = rpmWheel;
+  _R.rearUse = rearUse;
+}
+
+/**
+ * Real-profile surface of a kart: gravel (grass within track.def.gravelBand metres of the
+ * kerb) and wet (road inside a track.def.wetPatches lap-distance window). Pure data, no RNG.
+ * Arcade never calls this. `s` is a surfaceAt() result.
+ */
+export function surfaceReal(track, s, surface) {
+  const def = track.def;
+  if (!def) return surface;
+  if (surface === 'grass') {
+    const band = def.gravelBand || 0;
+    if (band > 0 && (s.lateral < 0 ? -s.lateral : s.lateral) - s.kerbEdge <= band) return 'gravel';
+  } else if (surface === 'road') {
+    const wp = def.wetPatches;
+    if (wp) {
+      for (let i = 0; i < wp.length; i++) if (s.s >= wp[i].s0 && s.s < wp[i].s1) return 'wet';
+    }
+  }
+  return surface;
 }
 
 /** Smoothed centerline grade dy/ds and curvature d2y/ds2 at sample i (+-3 samples). */
@@ -840,6 +1203,19 @@ export function quantizeKart(k) {
     k.wallImpact = q(k.wallImpact);
     k._gy = q(k._gy);
     k._spinLeft = q(k._spinLeft);
+    if (k.engRpm !== undefined) {
+      k.alphaF = q(k.alphaF);
+      k.alphaR = q(k.alphaR);
+      k.engRpm = q(k.engRpm);
+      k.draft = q(k.draft);
+      k.lock = q(k.lock);
+      k.lift = q(k.lift);
+      k.wl0 = q(k.wl0);
+      k.wl1 = q(k.wl1);
+      k.wl2 = q(k.wl2);
+      k.wl3 = q(k.wl3);
+      k.gripUse = q(k.gripUse);
+    }
   }
 }
 
@@ -854,8 +1230,10 @@ const CONTACT_FRICTION = 0.25;
  * Resolve one kart pair (circle colliders, equal mass). Mutates both karts.
  * @returns {number} closing speed along the contact normal (m/s), 0 if no contact/separating
  */
-export function collidePair(a, b) {
+export function collidePair(a, b, prof = ARCADE_PROFILE) {
   const R = KART_COLLIDE_RADIUS;
+  const real = prof.real;
+  const rest = real ? prof.P.collideRestitution : RESTITUTION;
   const dx = b.x - a.x;
   const dz = b.z - a.z;
   const d2 = dx * dx + dz * dz;
@@ -890,7 +1268,7 @@ export function collidePair(a, b) {
   if (vn < 0) {
     closing = -vn;
     // normal impulse per unit mass (equal masses => reduced mass m/2)
-    const jn = (-(1 + RESTITUTION) * vn) / 2;
+    const jn = (-(1 + rest) * vn) / 2;
     // friction impulse along the tangent (Coulomb-limited)
     const tx = -nz;
     const tz = nx;
@@ -907,9 +1285,22 @@ export function collidePair(a, b) {
     b.vz += iz;
     // yaw kick from off-centre (side) hits: torque = r x J, contact at R along the normal
     // seen from each kart; tangential impulse spins them. Scaled for a ~1 m kart.
-    const kick = (jt * R * P.mass) / P.yawInertia;
-    a.yawRate = clamp(a.yawRate - kick * 0.35, -6, 6);
-    b.yawRate = clamp(b.yawRate - kick * 0.35, -6, 6);
+    if (real) {
+      // yaw impulse from the lateral offset of the contact point in each kart's body frame:
+      // a hit on the right side pushes the nose left (yawRate decreases), clamped per contact
+      const Pr = prof.P;
+      const J = jn * Pr.mass;
+      const la = clamp((nx * -sin(a.heading) + nz * cos(a.heading)) * 0.9, -0.6, 0.6);
+      const lb = clamp((-nx * -sin(b.heading) + -nz * cos(b.heading)) * 0.9, -0.6, 0.6);
+      const ka = clamp((la * J * Pr.collideYawGain) / Pr.yawInertia, -Pr.collideYawMax, Pr.collideYawMax);
+      const kb = clamp((lb * J * Pr.collideYawGain) / Pr.yawInertia, -Pr.collideYawMax, Pr.collideYawMax);
+      a.yawRate = clamp(a.yawRate - ka, -6, 6);
+      b.yawRate = clamp(b.yawRate - kb, -6, 6);
+    } else {
+      const kick = (jt * R * P.mass) / P.yawInertia;
+      a.yawRate = clamp(a.yawRate - kick * 0.35, -6, 6);
+      b.yawRate = clamp(b.yawRate - kick * 0.35, -6, 6);
+    }
     // sideways shove also induces body slip, handled naturally by the tyre model
   }
   for (const k of [a, b]) {
@@ -941,7 +1332,7 @@ export function collideKarts(state) {
         if (imp > 0.3) state.events.push({ type: 'collide', a: ks[i].id, b: ks[j].id, impulse: q(imp) });
         continue;
       }
-      const imp = collidePair(ks[i], ks[j]);
+      const imp = collidePair(ks[i], ks[j], state.profile || ARCADE_PROFILE);
       if (imp > 0.3) state.events.push({ type: 'collide', a: ks[i].id, b: ks[j].id, impulse: q(imp) });
     }
   }

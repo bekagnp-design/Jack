@@ -6,7 +6,9 @@
 //   v2: + bit4 = gas, bit5 = brake, bit6 = useSkill, bit7 = reset   (REPLAY_VERSION = 2)
 // Encoded as a base64 string for transport (encodeLog/decodeLog).
 //
-// Replay header: { v, seed, track, livery, log, hash }. A missing `v` means version 1.
+// Replay header: { v, seed, track, livery, log, hash, physics }. A missing `v` means version 1.
+// `physics` ('arcade' | 'real', profiles.js) is the race option that selects the physics
+// profile; a missing / unknown value means 'arcade', so every old log keeps its physics.
 // A v1 log replays as AUTO-GAS (gas held every tick, no brake / skill / reset) under the
 // CURRENT rules: result hashes of races recorded before round 3 are not reproduced.
 
@@ -14,6 +16,7 @@ import { createRace, step } from './race.js';
 import { MAX_RACE_TICKS } from './constants.js';
 import { TRACKS as TRACK_LIST } from './tracks/index.js';
 import { buildTrack } from './track.js';
+import { normalizePhysics } from './profiles.js';
 
 /** Track definitions by id (every registered track can be verified). */
 export const TRACKS = Object.freeze(Object.fromEntries(TRACK_LIST.map((t) => [t.id, t])));
@@ -23,6 +26,11 @@ export const REPLAY_VERSION = 2;
 /** Version of a replay header ({v, seed, track, livery, log, hash}); missing v = 1. */
 export function replayVersion(header) {
   return header?.v ?? 1;
+}
+
+/** Physics profile id of a replay header (missing / unknown = 'arcade'). */
+export function replayPhysics(header) {
+  return normalizePhysics(header?.physics);
 }
 
 /** One byte per tick (always the v2 layout; a v1 reader only looks at bits 0-3). */
@@ -118,8 +126,9 @@ export function decodeLog(str) {
  * "no buttons" until the race finishes (or MAX_RACE_TICKS).
  * @param {number|string} seed
  * @param {ArrayLike<number>|string} inputLog bytes or base64
- * @param {{version?:number, trackId?:string, track?:Object, player?:Object, botCount?:number, playerGridSlot?:number, laps?:number}} [opts]
+ * @param {{version?:number, physics?:'arcade'|'real', trackId?:string, track?:Object, player?:Object, botCount?:number, playerGridSlot?:number, laps?:number}} [opts]
  *   version: replay version of the log (default REPLAY_VERSION; pass replayVersion(header))
+ *   physics: physics profile of the race (pass replayPhysics(header)); default 'arcade'
  * @returns {import('./race.js').RaceResult}
  */
 export function record(seed, inputLog, opts = {}) {
@@ -137,6 +146,7 @@ export function record(seed, inputLog, opts = {}) {
     botCount: opts.botCount,
     playerGridSlot: opts.playerGridSlot,
     laps: opts.laps,
+    physics: opts.physics,
   });
   let t = 0;
   const version = opts.version ?? REPLAY_VERSION;
@@ -157,8 +167,12 @@ export const run = record;
  * @returns {{ok:boolean, result:import('./race.js').RaceResult, reason?:string}}
  */
 export function verify(seed, inputLog, claimed, opts = {}) {
+  // a claim that names its physics must match the profile the log is replayed with
+  // (the header's profile decides; a mismatch is a mismatch, never silently re-simulated)
   const result = record(seed, inputLog, opts);
   if (!claimed) return { ok: true, result };
+  if (claimed.physics != null && normalizePhysics(claimed.physics) !== result.physics)
+    return { ok: false, result, reason: 'physics mismatch' };
   if (claimed.hash && claimed.hash !== result.hash) return { ok: false, result, reason: 'hash mismatch' };
   if (claimed.playerFinishTick != null && claimed.playerFinishTick !== result.playerFinishTick)
     return { ok: false, result, reason: 'finish tick mismatch' };

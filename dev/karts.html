@@ -44,6 +44,9 @@
       //   ?yaw= ?pitch= ?dist= (camera) ?drift (chase the drifting kart) ?low (no outlines)
       //   ?hit / ?boom (auto-trigger effects, for screenshots) ?still (turntables off)
       //   ?lite (merged lite heroes, the in-race default, instead of the full characters.js heroes)
+      //   ?mode=realistic (REALISM.md section 4: real karts + helmeted drivers, PBR lighting, shadows)
+      //   ?shot (hide the HUD / buttons / labels, for screenshots) ?body=open|rental|sprint|electric
+      //   (realistic: force that body on every kart)  ?cam=front|side|top|helmet  ?expr=happy|...
       import * as THREE from 'three';
       import { makeKart, countTriangles } from '../src/render/kart-model.js';
       import { KART_BODIES } from '../src/render/kart-bodies.js';
@@ -52,31 +55,53 @@
       import { KART_COLORS } from '../src/sim/liveries.js';
       import { createFx } from '../src/render/fx.js';
       import { createSkillFx } from '../src/render/skills-fx.js';
+      import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+      import { REAL_BODIES, REAL_BODY_CANON, REAL_BODY_NAMES } from '../src/render/kart-bodies-real.js';
 
       const qs = new URLSearchParams(location.search);
       const canvas = document.getElementById('c');
       const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
       renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
       renderer.outputColorSpace = THREE.SRGBColorSpace;
+      const REAL = qs.get('mode') === 'realistic';
       const scene = new THREE.Scene();
       const pal = themePalette('lake');
-      scene.background = new THREE.Color(pal.skyTop);
-      scene.fog = new THREE.Fog(pal.fog, 60, 160);
+      scene.background = new THREE.Color(REAL ? '#8fb2d4' : pal.skyTop);
+      scene.fog = new THREE.Fog(REAL ? '#a9c4dc' : pal.fog, 60, 160);
       const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 400);
-      scene.add(makeToonLights('lake'));
+      if (REAL) {
+        // realistic showroom: ACES, a baked studio environment, one sun with soft shadows
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.0;
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        const pm = new THREE.PMREMGenerator(renderer);
+        scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+        scene.environmentIntensity = 0.85;
+        const sunL = new THREE.DirectionalLight(0xfff1d6, 2.6);
+        sunL.position.set(8, 14, 6);
+        sunL.castShadow = true;
+        sunL.shadow.mapSize.set(2048, 2048);
+        const sc = sunL.shadow.camera;
+        sc.left = -16; sc.right = 16; sc.top = 16; sc.bottom = -16; sc.near = 1; sc.far = 50;
+        sunL.shadow.bias = -0.0004;
+        scene.add(sunL, new THREE.HemisphereLight(0xcfe2ff, 0x6b6a4c, 0.35));
+      } else scene.add(makeToonLights('lake'));
 
       // ground: candy grass + road pad + drift ring
-      const grass = new THREE.Mesh(new THREE.CircleGeometry(150, 40).rotateX(-Math.PI / 2), new THREE.MeshToonMaterial({ color: pal.grass }));
+      const grass = new THREE.Mesh(new THREE.CircleGeometry(150, 40).rotateX(-Math.PI / 2), REAL ? new THREE.MeshStandardMaterial({ color: '#56703f', roughness: 0.95 }) : new THREE.MeshToonMaterial({ color: pal.grass }));
+      grass.receiveShadow = true;
       grass.position.y = -0.01;
       scene.add(grass);
-      const road = new THREE.MeshToonMaterial({ color: pal.road });
+      const road = REAL ? new THREE.MeshStandardMaterial({ color: '#4a4c52', roughness: 0.9 }) : new THREE.MeshToonMaterial({ color: pal.road });
       const pad = new THREE.Mesh(new THREE.PlaneGeometry(40, 24).rotateX(-Math.PI / 2), road);
+      pad.receiveShadow = true;
       pad.position.set(0, -0.006, -1);
       scene.add(pad);
       const ring = new THREE.Mesh(new THREE.RingGeometry(6, 10, 48).rotateX(-Math.PI / 2), road);
       ring.position.set(0, 0.002, 19);
       scene.add(ring);
-      const plinthMat = new THREE.MeshToonMaterial({ color: '#fffaf0' });
+      const plinthMat = REAL ? new THREE.MeshStandardMaterial({ color: '#8d9099', roughness: 0.7 }) : new THREE.MeshToonMaterial({ color: '#fffaf0' });
       const plinthGeo = new THREE.CylinderGeometry(1.45, 1.5, 0.06, 32);
 
       const LIVERY_COINS = ['DOGE', 'SHIB', 'PEPE', 'BONK', 'WIF', 'FLOKI', 'BRETT', 'POPCAT', 'MOG', 'MEW', 'TURBO', 'FWOG', 'NEIRO', 'PNUT', 'MOODENG', 'PENGU', 'GOAT', 'NOT', 'DOGS', 'FART'];
@@ -102,21 +127,24 @@
 
       function build() {
         clearKarts();
-        const n = allMode ? 20 : 8;
+        const n = qs.has('n') ? +qs.get('n') : allMode ? 20 : 8;
         const cols = allMode ? 5 : 4;
         for (let i = 0; i < n; i++) {
           const hero = CHARACTERS[(i + heroOffset) % 20];
-          const body = KART_BODIES[i % 8];
+          const cb = KART_BODIES[i % 8];
+          const rb = REAL_BODIES.find((b) => b.id === qs.get('body')) || REAL_BODIES[(i + heroOffset) % 4];
+          const body = REAL ? { id: REAL_BODY_CANON[rb.id], name: REAL_BODY_NAMES[rb.id] } : cb;
           const lv = {
             character: hero.id, body: body.id, color: KART_COLORS[(i * 3 + heroOffset) % KART_COLORS.length],
             coin: hero.ticker, number: ((i + heroOffset) % 20) + 1,
           };
-          const m = makeKart(lv, { quality: outlines ? 'high' : 'low', hero: heroDetail });
+          const m = makeKart(lv, { quality: outlines ? 'high' : 'low', hero: heroDetail, mode: REAL ? 'realistic' : 'cartoon' });
           scene.add(m);
           const x = (i % cols) * 4 - ((cols - 1) * 4) / 2;
           const z = Math.floor(i / cols) * 4.2 - (allMode ? 8 : 4);
           const pl = new THREE.Mesh(plinthGeo, plinthMat);
           pl.position.set(x, -0.028, z);
+          pl.receiveShadow = true;
           scene.add(pl);
           plinths.push(pl);
           const label = document.createElement('div');
@@ -136,8 +164,10 @@
         db.classList.toggle('on', heroDetail === 'full');
       }
       build();
+      if (qs.get('expr')) for (const k of karts) k.mesh.userData.hero.setExpression(qs.get('expr'), 9999);
+      if (qs.has('shot')) for (const id of ['hud', 'btns', 'labels']) document.getElementById(id).style.display = 'none';
 
-      const drifter = makeKart({ character: 'pengu', body: 'rocket', color: '#ff8c1a', coin: 'PENGU', number: 99 }, { hero: 'full' });
+      const drifter = makeKart({ character: 'pengu', body: 'rocket', color: '#ff8c1a', coin: 'PENGU', number: 99 }, { hero: 'full', mode: REAL ? 'realistic' : 'cartoon' });
       scene.add(drifter);
       const fx = createFx(scene, { quality: 'high' });
       // hero skills layer: ?skills auto-fires every kart's skill (target = next kart), ?traps
@@ -168,6 +198,7 @@
             resetTicks: rt, ghostTicks: s.ghost || 0,
             id: k.id, x: k.x, y: (s.air > 0 ? 0.3 : 0) + ry, z: k.z, heading: k.heading, vx: 0, vz: 0, speed: 9, yawRate: Math.sin(t * 1.3 + k.id) * 0.6,
             steer: Math.sin(t * 1.3 + k.id) * 0.8, slip: 0, surface: 'road', throttle: 1,
+            latG: (Math.sin(t * 1.3 + k.id) * 0.6 * 9) / 9.81, longG: 0.1, lift: qs.has('still') ? 0 : Math.sin(t * 1.3 + k.id) * 0.9, brake: Math.sin(t * 0.7 + k.id) > 0.5 ? 1 : 0,
             onGround: s.air <= 0, vy: s.air > 0 ? s.vy : 0, place: 0,
             shieldTicks: shieldAll > 0 ? 200 : 0, boostTicks: turboAll > 0 ? 30 : 0, spinTicks: s.spin, slowTicks: s.slow, livery: k.lv,
           };
@@ -325,8 +356,10 @@
           mesh.rotation.y = -(pk.heading + (k.heading - pk.heading) * alpha);
           mesh.userData.update(k, dtf);
         });
-        fx.sync(cur.fxSnap, alpha, p.fxSnap || p, dtf);
-        skillFx.sync(p, cur, alpha, dtf);
+        if (!qs.has('nofx')) {
+          fx.sync(cur.fxSnap, alpha, p.fxSnap || p, dtf);
+          skillFx.sync(p, cur, alpha, dtf);
+        }
         if (follow) {
           const k = cur.karts[cur.karts.length - 1];
           const hx = Math.cos(k.heading - k.slip);
@@ -335,8 +368,10 @@
           camera.lookAt(drifter.position.x + hx * 3, 0.6, drifter.position.z + hz * 3);
         } else if (closeUp >= 0 && karts[closeUp]) {
           const k = karts[closeUp];
-          camera.position.set(k.x + Math.cos(yaw) * 3.4, 1.0 + pitch * 1.6, k.z + Math.sin(yaw) * 3.4);
-          camera.lookAt(k.x, 0.55, k.z);
+          const cd = qs.has('cd') ? +qs.get('cd') : 3.4;
+          const ly = qs.has('ly') ? +qs.get('ly') : 0.55;
+          camera.position.set(k.x + Math.cos(yaw) * cd, ly + 0.45 + pitch * 1.6 * (cd / 3.4), k.z + Math.sin(yaw) * cd);
+          camera.lookAt(k.x, ly, k.z);
         } else {
           if (!dragging && !qs.has('yaw')) yaw += dtf * 0.08;
           const cz = allMode ? -1.7 : 0;

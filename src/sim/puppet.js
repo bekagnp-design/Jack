@@ -299,8 +299,9 @@ function puppetSmash(state, k, sk) {
       nx = (o.x - k.x) / d;
       nz = (o.z - k.z) / d;
     }
-    o.vx += nx * SMASH_PUSH_SPEED;
-    o.vz += nz * SMASH_PUSH_SPEED;
+    const pushV = SMASH_PUSH_SPEED * (state.profile ? state.profile.speedScale : 1);
+    o.vx += nx * pushV;
+    o.vz += nz * pushV;
     o.speed = o.vx * cos(o.heading) + o.vz * sin(o.heading);
     quantizeKart(o);
     o._ps = o.speed;
@@ -464,7 +465,7 @@ export function spawnNetItem(state, d) {
   let vz = 0;
   const countOf = (type) => state.items.reduce((n, it) => n + (it.type === type ? 1 : 0), 0);
   if (d.type === 'rocket' || d.type === 'ball') {
-    const sp = d.speed || ROCKET_SPEED;
+    const sp = d.speed || (state.profile ? state.profile.rocketSpeed : ROCKET_SPEED);
     vx = cos(heading) * sp;
     vz = sin(heading) * sp;
     x += (vx * age) / 60;

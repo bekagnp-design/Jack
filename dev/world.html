@@ -18,17 +18,20 @@
     <div id="btns">
       <button data-mode="fly">fly</button><button data-mode="overview">overview</button>
       <button data-mode="chase">chase</button><button data-mode="orbit">orbit</button>
+      <button id="gfx">cartoon/real</button>
       <button data-q="low">low</button><button data-q="medium">med</button><button data-q="high">high</button>
       <button id="pause">pause</button>
     </div>
     <script type="module">
       // Standalone world viewer: no sim, fake karts drive the centerline.
-      // URL params: track=lake|moon|city, mode=fly|overview|chase|orbit|cam (cam=x,y,z&look=x,y,z), q=low|medium|high, s=<start metres>, speed=<m/s>, still=1, t=<seconds of world time to fast-forward>
+      // URL params: gfx=cartoon|realistic (graphics preset, REALISM.md section 3), gov=1 (auto quality governor), post=0 (no post chain), track=lake|moon|city, mode=fly|overview|chase|orbit|cam (cam=x,y,z&look=x,y,z), q=low|medium|high, s=<start metres>, speed=<m/s>, still=1, t=<seconds of world time to fast-forward>
       // demo=ball|brake|gas|reverse|reset|lookback (round 3 fx/camera checks on the player kart), dt=<sim seconds to pre-run>, freeze=1 (stop the clock after it)
       import { buildTrack } from '/src/sim/track.js';
       import { trackById } from '/src/sim/tracks/index.js';
       import { BOT_PROFILES, DEFAULT_PLAYER_LIVERY } from '/src/sim/liveries.js';
       import { createRenderer } from '/src/render/index.js';
+      import * as THREE from 'three';
+      window.__THREE = THREE;
 
       const P = new URLSearchParams(location.search);
       let mode = P.get('mode') || 'fly';
@@ -44,7 +47,10 @@
       const ovC = bounds ? [(bounds.minX + bounds.maxX) / 2, (bounds.minZ + bounds.maxZ) / 2] : [-10, 140];
       const ovR = bounds ? Math.max(420, Math.max(bounds.maxX - bounds.minX, bounds.maxZ - bounds.minZ) * 0.6) : 420;
       const canvas = document.getElementById('c');
-      const r = createRenderer(canvas, track, { quality, maxDpr: 2 });
+      const gfx = P.get('gfx') === 'realistic' || P.get('gfx') === 'real' ? 'realistic' : 'cartoon';
+      const r = createRenderer(canvas, track, { quality, maxDpr: 2, mode: gfx, governor: P.get('gov') === '1' });
+      if (P.get('post') === '0') r.setPostEnabled(false);
+      window.__ready = r.ready; // textures generated (realistic); screenshots wait for this
       const buildMs = Math.round(performance.now() - t0);
       window.__R = r;
       // optional: fast-forward theme animations (themes may expose root.userData.debug.warp)
@@ -119,6 +125,7 @@
       const hud = document.getElementById('hud');
       document.querySelectorAll('[data-mode]').forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
       document.querySelectorAll('[data-q]').forEach((b) => (b.onclick = () => r.setQuality(b.dataset.q)));
+      document.getElementById('gfx').onclick = () => r.setMode(r.mode === 'realistic' ? 'cartoon' : 'realistic');
       document.getElementById('pause').onclick = () => (paused = !paused);
       addEventListener('keydown', (e) => {
         if (e.key === ' ') paused = !paused;
@@ -203,7 +210,7 @@
           frames = 0;
           fpsT = now;
           const st = r.stats();
-          hud.textContent = `track ${trackId}  mode ${mode}  quality ${r.quality}  fps ${fps}\nbuild ${buildMs} ms  s ${s.toFixed(0)} m\n` +
+          hud.textContent = `track ${trackId}  cam ${mode}  gfx ${r.mode}${r.postActive ? '+post' : ''}  quality ${r.quality}  fps ${fps}\nbuild ${buildMs} ms  s ${s.toFixed(0)} m  gov ${st.governorStep}\n` +
             `calls ${st.calls}  tris ${st.triangles}\n` +
             (st.visibleTrees ? `trees ${st.trees} (near ${st.visibleTrees.near.join('/')}, far ${st.visibleTrees.far})  ` : '') + `rocks ${st.rocks ?? '-'}\n` +
             (st.barriers ? 'barriers ' + Object.entries(st.barriers).map(([k, v]) => `${k} ${v}`).join('  ') : '');

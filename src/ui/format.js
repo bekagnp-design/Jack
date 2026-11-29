@@ -2,6 +2,7 @@
 // wrong-way detector, countdown label. Importable in Node for tests.
 
 import { TICK_RATE, COUNTDOWN_TICKS } from '../sim/constants.js';
+import { normalizeMode } from './realhud.js';
 import { COINS, KART_COLORS, DEFAULT_PLAYER_LIVERY } from '../sim/liveries.js';
 
 /** Garage colour choices: the first 8 kart colours. */
@@ -42,6 +43,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   quality: 'medium',
   autoGas: false, // assist: the UI sends gas = !brake (ROUND3.md 6.6); an old `controls` value is ignored
   lang: null, // null = auto-detect
+  mode: 'cartoon', // 'cartoon' | 'realistic' (REALISM.md 1.1; be.mode is the source of truth)
+  telemetry: false, // realistic HUD: G-dot + grip bar (be.telemetry)
 });
 
 export function sanitizeSettings(s) {
@@ -50,6 +53,8 @@ export function sanitizeSettings(s) {
     for (const k of ['music', 'sfx', 'haptics', 'autoGas']) if (typeof s[k] === 'boolean') o[k] = s[k];
     if (['low', 'medium', 'high'].includes(s.quality)) o.quality = s.quality;
     if (['ka', 'en'].includes(s.lang)) o.lang = s.lang;
+    o.mode = normalizeMode(s.mode);
+    if (typeof s.telemetry === 'boolean') o.telemetry = s.telemetry;
   }
   return o;
 }
