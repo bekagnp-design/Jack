@@ -52,22 +52,26 @@ const QUALITY = {
   high: { dpr: 2, shadow: true, fogNear: 90, fogFar: 700 },
 };
 
-// Chase camera (round 3, pedals): a touch higher than before (reads the road ahead like the
-// classic arcade kart racers), pulls back with speed and a little more on gas, leans in and
-// dips on hard braking, stays level in reverse; eases over a RESET drop.
+// Chase camera (round 3, pedals; founder round 4: closer): sits low and tight behind the kart so
+// the hero reads big, still shows the road ahead and corners; pulls back a little with speed
+// and on gas, leans in and dips on hard braking, stays level in reverse; eases over a RESET
+// drop. Three view modes (render-only, ui button / key C): 'chase' (default), 'close' (tighter),
+// 'helmet' (first person from the hero's head, see helmetCamera below).
 const CAM = {
-  dist: 5.3, // m behind the kart at rest
-  distFast: 6.6, // at top speed
+  dist: 3.85, // m behind the kart at rest (was 5.3)
+  distFast: 4.9, // at top speed (was 6.6)
   follow: 0.8, // share of the kart's own motion the camera copies each frame (the rest lags)
-  gasPull: 0.35, // extra metres while the gas is held and the kart is accelerating
-  brakeLean: 1.1, // metres closer on a hard brake (smoothed)
-  height: 2.45,
-  heightFast: 2.75,
-  look: 3.6, // look-ahead (m)
-  lookUp: 0.85,
-  brakeDip: 0.35, // look target drops on a hard brake (nose-dive feel)
-  fov: 62,
-  fovFast: 75,
+  gasPull: 0.25, // extra metres while the gas is held and the kart is accelerating
+  brakeLean: 0.8, // metres closer on a hard brake (smoothed)
+  height: 1.85,
+  heightFast: 2.1,
+  minUp: 1.0, // never lower than this above the kart origin
+  groundUp: 0.8, // nor than this above the terrain
+  look: 3.4, // look-ahead (m)
+  lookUp: 0.7,
+  brakeDip: 0.3, // look target drops on a hard brake (nose-dive feel)
+  fov: 66,
+  fovFast: 78,
   topSpeed: 32, // m/s used to normalise the speed effects
   posRate: 9, // 1/s smoothing of the camera position
   pedalRate: 5, // 1/s smoothing of the gas / brake lean
@@ -76,6 +80,31 @@ const CAM = {
   resetRate: 8.5, // 1/s: ~0.35 s ease to the kart's new spot after a RESET
   resetLookDown: 0.175, // rad (10 deg): extra look-down while the kart hangs under the parachute
 };
+// CLOSE-CHASE: the same rig, tighter and lower (overrides on top of CAM)
+const CAM_CLOSE = { dist: 2.75, distFast: 3.45, gasPull: 0.15, brakeLean: 0.5, height: 1.4, heightFast: 1.6, minUp: 0.85, groundUp: 0.65, look: 3.2, lookUp: 0.6, fov: 70, fovFast: 82 };
+// HELMET: first person from the hero's head. Position = the head, so the hero's own lean and
+// the kart's pitch / roll come for free; the camera adds a little head turn and roll into
+// corners, speed FOV and a subtle shake.
+const HELMET = {
+  fov: 84,
+  fovFast: 96,
+  pitchDown: 0.2, // rad: gaze a little below the horizon so the wheel and mitts stay in view
+  near: 0.08,
+  forward: -0.12, // m ahead of the head centre (negative = behind it, so the wheel and mitts are in front of the eyes)
+  up: -0.06, // m above the head centre (eye line)
+  yawRate: 11, // 1/s: view yaw follows the kart heading (small lag shows slides)
+  yawMax: 0.32, // rad
+  turn: 0.2, // rad of head turn into the corner at full steer
+  leanMax: 0.16, // rad of roll into corners
+  leanK: 0.0055, // roll per (m/s * rad/s)
+  leanSide: 0.5, // m of head shift per rad of roll
+  shake: 0.0035, // m at rest ..
+  shakeFast: 0.011, // .. at top speed
+  backUp: 0.18, // m: lift while looking back (clears the seat back)
+  resetDown: 0.1, // rad of look-down while the kart hangs under the parachute
+};
+const CLOSE_PROFILE = { ...CAM, ...CAM_CLOSE };
+export const VIEW_MODES = ['chase', 'close', 'helmet'];
 
 export function createRenderer(canvas, track, opts = {}) {
   let quality = QUALITY[opts.quality] ? opts.quality : 'medium';
@@ -424,7 +453,131 @@ export function createRenderer(canvas, track, opts = {}) {
     }
   }
 
+  // ---- helmet (first person) view ------------------------------------------------------
+  // The hero's head is hidden and the camera sits where it was: the arms / mitts, the steering
+  // wheel (instance 4 of the wheel mesh, frustumCulled = false) and the kart's nose stay in
+  // view; near plane 0.08 so the wheel 0.5 m away never clips. Render-only.
+  let viewMode = 'chase'; // 'chase' | 'close' | 'helmet'
+  let helmetNear = false;
+  let helmYaw = 0;
+  let helmInit = false;
+  let helmBack = 0; // 0 = looking ahead, 1 = looking back
+  let helmTurn = 0; // smoothed head turn (rad)
+  let helmLean = 0; // smoothed roll into corners (rad)
+  const _eye = new THREE.Vector3();
+  const _fwd = new THREE.Vector3();
+  const _side = new THREE.Vector3();
+  const _tgt = new THREE.Vector3();
+  const headMeshOf = (mesh) => {
+    let hm = mesh.userData._heroHead;
+    if (hm === undefined) {
+      hm = null;
+      mesh.traverse((o) => {
+        if (!hm && o.name === 'heroHead' && o.isMesh) hm = o;
+      });
+      mesh.userData._heroHead = hm;
+    }
+    return hm;
+  };
+  function setNear(n) {
+    helmetNear = n < 0.3;
+    if (camera.near !== n) {
+      camera.near = n;
+      camera.updateProjectionMatrix();
+    }
+  }
+  // hide / show the head of the player's kart (and all its outlines) for the helmet view
+  function setHelmetLook(on) {
+    const mesh = kartMeshes.get(currentPlayer);
+    if (!mesh) return;
+    const head = mesh.userData.head;
+    if (head && head.visible === on) head.visible = !on;
+  }
+  function helmetCamera(me, pm, alpha, dt, x, y, z, h, rawSpeed, sp, resetting) {
+    const mesh = kartMeshes.get(currentPlayer);
+    if (!mesh) return;
+    setNear(HELMET.near);
+    const speed = Math.abs(rawSpeed);
+    if (!helmInit) {
+      helmYaw = h;
+      helmBack = 0;
+      helmTurn = 0;
+      helmLean = 0;
+      helmInit = true;
+    }
+    // eye position: the (hidden) head's centre in the kart's own, rolling / pitching frame
+    mesh.updateMatrixWorld(true);
+    const hm = headMeshOf(mesh);
+    if (hm) {
+      const bs = hm.geometry.boundingSphere || (hm.geometry.computeBoundingSphere(), hm.geometry.boundingSphere);
+      _eye.copy(bs.center);
+      hm.localToWorld(_eye);
+    } else _eye.set(x, y + 1.1, z);
+    // view yaw: follows the heading with a small lag (shows slides), plus a head turn into corners
+    let d = h - helmYaw;
+    d = Math.atan2(Math.sin(d), Math.cos(d));
+    helmYaw += d * Math.min(1, dt * HELMET.yawRate);
+    d = Math.atan2(Math.sin(h - helmYaw), Math.cos(h - helmYaw));
+    if (d > HELMET.yawMax) helmYaw = h - HELMET.yawMax;
+    if (d < -HELMET.yawMax) helmYaw = h + HELMET.yawMax;
+    const steer = me.steer ?? 0;
+    helmTurn += ((me.reverse ? 0 : steer * HELMET.turn) - helmTurn) * Math.min(1, dt * 7);
+    const yawRate = me.yawRate ?? 0;
+    const leanWant = Math.max(-HELMET.leanMax, Math.min(HELMET.leanMax, yawRate * speed * HELMET.leanK)) * (me.reverse ? 0 : 1);
+    helmLean += (leanWant - helmLean) * Math.min(1, dt * 6);
+    // look back (held button / Q / B): turn the head all the way round, smoothed
+    const wantBack = me.lookBack && !resetting ? 1 : 0;
+    helmBack += (wantBack - helmBack) * Math.min(1, dt * CAM.lookBackRate);
+    if (Math.abs(wantBack - helmBack) < 0.002) helmBack = wantBack;
+    const lb = helmBack * helmBack * (3 - 2 * helmBack);
+    const yaw = helmYaw + helmTurn + Math.PI * lb;
+    // pitch: the kart's grade, nose-dive on a hard brake, look down under the RESET parachute
+    const pitch = mesh.rotation.z * (1 - lb) * Math.cos(helmTurn) - HELMET.pitchDown * (1 - 0.6 * lb) - 0.05 * pedalBrake - HELMET.resetDown * resetBlend;
+    // the head shifts sideways into the corner a touch, forward a bit past the neck
+    const cy = Math.cos(yaw);
+    const sy = Math.sin(yaw);
+    _side.set(-sy, 0, cy); // right of the view
+    _eye.x += Math.cos(h) * HELMET.forward * (1 - lb);
+    _eye.z += Math.sin(h) * HELMET.forward * (1 - lb);
+    _eye.y += HELMET.up + HELMET.backUp * lb;
+    _eye.addScaledVector(_side, helmLean * HELMET.leanSide);
+    // subtle shake (speed based, deterministic time sines) + hit shake from events
+    const sh = HELMET.shake + (HELMET.shakeFast - HELMET.shake) * sp;
+    const t = time;
+    _eye.x += (Math.sin(t * 37.1) + Math.sin(t * 23.7 + 1.3)) * 0.5 * sh;
+    _eye.y += (Math.sin(t * 41.3 + 0.4) + Math.sin(t * 29.1)) * 0.5 * sh;
+    _eye.z += (Math.sin(t * 33.9 + 2.1) + Math.sin(t * 19.3)) * 0.5 * sh;
+    if (shake > 0.001) {
+      const s = shake * shake;
+      _eye.x += (Math.random() - 0.5) * s * 0.5;
+      _eye.y += (Math.random() - 0.5) * s * 0.35;
+      _eye.z += (Math.random() - 0.5) * s * 0.5;
+      shake *= Math.exp(-dt * 5);
+    }
+    camera.position.copy(_eye);
+    const cp = Math.cos(pitch);
+    _fwd.set(cy * cp, Math.sin(pitch), sy * cp);
+    _tgt.copy(_eye).addScaledVector(_fwd, 10);
+    camera.up.set(0, 1, 0);
+    camera.lookAt(_tgt);
+    camera.rotateZ(-helmLean); // lean into the corner: right turn tilts the horizon like a head going right
+    const boost = me.boostTicks > 0 ? 5 : 0;
+    const fov = HELMET.fov + (HELMET.fovFast - HELMET.fov) * sp * sp + boost;
+    if (Math.abs(camera.fov - fov) > 0.05) {
+      camera.fov += (fov - camera.fov) * Math.min(1, dt * 4);
+      camera.updateProjectionMatrix();
+    }
+    followShadow(x, y, z);
+  }
+  function followShadow(x, y, z) {
+    if (renderer.shadowMap.enabled) {
+      sun.target.position.set(x, y, z);
+      sun.position.set(x + sunDir.x * 80, y + sunDir.y * 80, z + sunDir.z * 80);
+    }
+  }
+
   function updateCamera(me, pm, alpha, dt, cur) {
+    const C = viewMode === 'close' && cameraMode !== 'orbit' && !me.finished ? CLOSE_PROFILE : CAM;
     const x = lerp(pm.x, me.x, alpha);
     const y = lerp(pm.y ?? 0, me.y ?? 0, alpha);
     const z = lerp(pm.z, me.z, alpha);
@@ -441,6 +594,14 @@ export function createRenderer(canvas, track, opts = {}) {
     pedalGas += (wantGas - pedalGas) * pr;
     pedalBrake += (wantBrake - pedalBrake) * Math.min(1, dt * CAM.pedalRate * (wantBrake > pedalBrake ? 1.6 : 1));
     resetBlend += ((resetting ? 1 : 0) - resetBlend) * Math.min(1, dt * 6);
+    const helmet = viewMode === 'helmet' && cameraMode !== 'orbit' && !me.finished;
+    setHelmetLook(helmet);
+    if (helmet) {
+      camInit = false; // the chase rig re-snaps when it takes over again
+      helmetCamera(me, pm, alpha, dt, x, y, z, h, rawSpeed, sp, resetting);
+      return;
+    }
+    if (helmetNear) setNear(0.3);
     if (!camInit) {
       camYaw = h;
     }
@@ -470,15 +631,15 @@ export function createRenderer(canvas, track, opts = {}) {
     const cfx = Math.cos(camYaw + yawOff);
     const cfz = Math.sin(camYaw + yawOff);
     const free = cameraMode === 'orbit' || me.finished;
-    const dist = free ? 8 : CAM.dist + (CAM.distFast - CAM.dist) * sp + CAM.gasPull * pedalGas * (1 - lb) - CAM.brakeLean * pedalBrake * (1 - lb) + 0.6 * resetBlend;
+    const dist = free ? 8 : C.dist + (C.distFast - C.dist) * sp + C.gasPull * pedalGas * (1 - lb) - C.brakeLean * pedalBrake * (1 - lb) + 0.6 * resetBlend;
     const tx = x - cfx * dist;
     const tz = z - cfz * dist;
     // while the kart hangs under the parachute, track the road below it, not the kart, so
     // the drop reads as a drop (the camera looks down at the kart instead)
     const yBase = resetting ? lerp(y, Math.min(y, heightAt(x, z) + 0.2), 0.75) : y;
-    let ty = yBase + CAM.height + (CAM.heightFast - CAM.height) * sp + (free ? 1 : 0) + resetBlend * 0.8;
+    let ty = yBase + C.height + (C.heightFast - C.height) * sp + (free ? 1 : 0) + resetBlend * 0.8;
     // keep the camera above the ground (terrain is lower than the road near the track)
-    ty = Math.max(ty, heightAt(tx, tz) + 0.9, y + 1.2);
+    ty = Math.max(ty, heightAt(tx, tz) + C.groundUp, y + C.minUp);
     if (!camInit) {
       camPos.set(tx, ty, tz);
       lastKart.set(x, y, z);
@@ -510,7 +671,7 @@ export function createRenderer(canvas, track, opts = {}) {
     const hk = Math.cos(h + yawOff);
     const hz = Math.sin(h + yawOff);
     const lookDown = Math.tan(CAM.resetLookDown) * dist * resetBlend;
-    camLook.set(x + hk * CAM.look, y + CAM.lookUp - CAM.brakeDip * pedalBrake - lookDown, z + hz * CAM.look);
+    camLook.set(x + hk * C.look, y + C.lookUp - C.brakeDip * pedalBrake - lookDown, z + hz * C.look);
     if (shake > 0.001) {
       const s = shake * shake;
       camera.position.x += (Math.random() - 0.5) * s * 0.9;
@@ -521,16 +682,12 @@ export function createRenderer(canvas, track, opts = {}) {
     camera.lookAt(camLook);
     // speed FOV (+ a touch more when boosting)
     const boost = me.boostTicks > 0 ? 4 : 0;
-    const fov = CAM.fov + (CAM.fovFast - CAM.fov) * sp * sp + boost;
+    const fov = C.fov + (C.fovFast - C.fov) * sp * sp + boost;
     if (Math.abs(camera.fov - fov) > 0.05) {
       camera.fov += (fov - camera.fov) * Math.min(1, dt * 4);
       camera.updateProjectionMatrix();
     }
-    // shadow follows the player
-    if (renderer.shadowMap.enabled) {
-      sun.target.position.set(x, y, z);
-      sun.position.set(x + sunDir.x * 80, y + sunDir.y * 80, z + sunDir.z * 80);
-    }
+    followShadow(x, y, z); // shadow follows the player
     void cur;
   }
 
@@ -650,6 +807,11 @@ export function createRenderer(canvas, track, opts = {}) {
         skillFxErr = true;
       }
     }
+    // first person: the ghost blink after a RESET would flash the cockpit away; keep it drawn
+    if (viewMode === 'helmet' && cameraMode !== 'orbit' && me && !me.finished) {
+      const pm2 = kartMeshes.get(playerId);
+      if (pm2) pm2.visible = true;
+    }
     if (fx?.sync) fx.sync(cur, alpha, p, dt);
     else fx?.update?.(prev, cur, alpha, dt, { camera, playerId, kartMeshes, time });
     // tags only in the race camera (the menu orbit shows the grid without labels)
@@ -735,6 +897,7 @@ export function createRenderer(canvas, track, opts = {}) {
       pendingWorldEvents.length = 0;
       playerFinishAt = -1;
       camInit = false;
+      helmInit = false;
       lastEventTick = -1;
     },
     /** 0..1 look-back swing of the chase camera (QA). */
@@ -745,6 +908,23 @@ export function createRenderer(canvas, track, opts = {}) {
     setCameraMode(mode) {
       cameraMode = mode;
       camInit = false;
+    },
+    /** View mode of the race camera: 'chase' (default) | 'close' | 'helmet' (render-only). */
+    setViewMode(mode) {
+      if (!VIEW_MODES.includes(mode) || mode === viewMode) return;
+      const wasHelmet = viewMode === 'helmet';
+      viewMode = mode;
+      if (wasHelmet || mode === 'helmet') {
+        camInit = false;
+        helmInit = false;
+      }
+      if (mode !== 'helmet') {
+        setHelmetLook(false);
+        setNear(0.3);
+      }
+    },
+    get viewMode() {
+      return viewMode;
     },
     get quality() {
       return quality;

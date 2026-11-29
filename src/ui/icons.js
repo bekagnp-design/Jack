@@ -265,3 +265,39 @@ export function kartCard(livery) {
     'be-kartcard'
   );
 }
+
+/**
+ * Camera-view button icons (one per mode, ink outlines): CHASE = a small kart seen from far
+ * behind on a road, CLOSE = the same kart big, HELMET = the hero's helmet with a visor.
+ */
+export const CAMERA_ICONS = {
+  chase: svg(
+    '0 0 64 64',
+    `<path d="M26 8L8 58M38 8L56 58" stroke="${INK}" stroke-width="4.5" stroke-linecap="round" fill="none"/>
+   <path d="M32 14v6M32 26v8" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/>
+   <rect x="19" y="36" width="26" height="14" rx="5" fill="#ff7a1a" ${O}/>
+   <rect x="23" y="29" width="18" height="11" rx="5" fill="#ffd23f" ${O}/>
+   <rect x="14" y="44" width="9" height="12" rx="3.5" fill="#2e2640" ${O}/>
+   <rect x="41" y="44" width="9" height="12" rx="3.5" fill="#2e2640" ${O}/>`,
+    'be-cam-svg'
+  ),
+  close: svg(
+    '0 0 64 64',
+    `<rect x="9" y="20" width="46" height="26" rx="9" fill="#ff7a1a" ${O}/>
+   <rect x="17" y="8" width="30" height="18" rx="9" fill="#ffd23f" ${O}/>
+   <circle cx="32" cy="17" r="4" fill="#fff" ${O}/>
+   <rect x="3" y="36" width="15" height="21" rx="6" fill="#2e2640" ${O}/>
+   <rect x="46" y="36" width="15" height="21" rx="6" fill="#2e2640" ${O}/>
+   <path d="M22 41h20" stroke="${INK}" stroke-width="3.5" stroke-linecap="round"/>`,
+    'be-cam-svg'
+  ),
+  helmet: svg(
+    '0 0 64 64',
+    `<path d="M8 38C8 20 18 9 33 9c14 0 23 10 23 24v14a5 5 0 0 1-5 5H15a7 7 0 0 1-7-7z" fill="#ff4d4d" ${O}/>
+   <path d="M30 22h27v15H30a8 8 0 0 1-8-8v0a7 7 0 0 1 8-7z" fill="#61d6f5" ${O}/>
+   <path d="M34 26c4-2 9-2 13 0" stroke="#fff" stroke-width="3" stroke-linecap="round" fill="none"/>
+   <path d="M14 22c3-6 8-9 14-10" stroke="#fff" stroke-width="3.5" stroke-linecap="round" fill="none"/>
+   <path d="M8 46h48" stroke="${INK}" stroke-width="3.5" stroke-linecap="round"/>`,
+    'be-cam-svg'
+  ),
+};

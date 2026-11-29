@@ -26,6 +26,7 @@ export const HUD_REF = Object.freeze({
   lapTime: { ax: 'c', ay: 't', kind: 'info', big: [372, 42, 100, 18], small: [320, 40, 100, 18] },
   status: { ax: 'c', ay: 't', kind: 'info', big: [stX, 64, 200, 24], small: [stXs, 60, 200, 22] },
   reset: { ax: 'r', ay: 't', kind: 'touch', big: [622, 8, 48, 48], small: [536, 8, 48, 48] },
+  camera: { ax: 'r', ay: 't', kind: 'touch', big: [732, 112, 48, 48], small: [630, 102, 48, 48] },
   pause: { ax: 'r', ay: 't', kind: 'touch', big: [680, 8, 44, 44], small: [592, 8, 44, 44] },
   minimap: { ax: 'r', ay: 't', kind: 'info', big: [738, 8, 96, 96], small: [644, 8, 88, 88] },
   lookBack: { ax: 'r', ay: 't', kind: 'touch', big: [786, 112, 48, 48], small: [684, 102, 48, 48] },

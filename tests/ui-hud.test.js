@@ -309,3 +309,11 @@ test('skill-ready toast "<skill name>: READY" stays one short line in both langu
     }
   }
 });
+
+test('round 4: camera button is a touch box in the layout and key C is an edge key', async () => {
+  const { KEY_EDGE } = await import('../src/ui/controls.js');
+  assert.equal(HUD_REF.camera.kind, 'touch');
+  assert.equal(KEY_EDGE.KeyC, 'camera');
+  const r = layoutRects(844, 390);
+  assert.ok(r.camera.w >= MIN_TOUCH && r.camera.h >= MIN_TOUCH);
+});

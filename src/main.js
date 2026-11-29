@@ -115,6 +115,7 @@ const ui = createUI(uiRoot, {
     applyQuality(level);
   },
   onPause: (on) => setPaused(on),
+  onCamera: (mode) => renderer?.setViewMode?.(mode), // render-only view (chase | close | helmet)
   preview: (host, livery) => {
     try {
       return createKartPreview(host, livery);
@@ -732,6 +733,7 @@ if (TEST_MODE) {
         item: k?.item ?? null,
         speed: k?.speed ?? 0,
         reverse: !!k?.reverse,
+        camera: ui.getCameraMode?.() ?? null,
         place: k?.place ?? null,
         audioScene: audio.scene ?? null,
         result: race?.result

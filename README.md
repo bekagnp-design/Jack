@@ -53,6 +53,7 @@ there are no downloaded assets, real coin logos or real people.
 | Use hero skill | round SKILL button left of ITEM | Shift or F |
 | Reset (parachute drop) | orange button, top right | R |
 | Look back (hold) | eye button under the minimap | hold Q or B |
+| Camera view (CHASE / CLOSE / HELMET) | yellow camera button left of the eye button (remembered) | C |
 | Pause | ❚❚ button, top right | Esc |
 
 Touch is fully multi-touch: hold GAS with the right thumb, steer with the left, and tap

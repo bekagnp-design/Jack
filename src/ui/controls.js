@@ -10,6 +10,7 @@
 //                the button rect and coming back
 //   edges        ITEM, SKILL, RESET fire on pointerdown (one poll each)
 //   held         LOOK-BACK
+//   edge (view)  CAMERA button / key C: onCameraPress (render-only view cycle, never in getInput)
 //   keyboard     Up/W gas, Down/S brake, Left Right/A D steer, Space/E item,
 //                Shift/F skill, R reset, Q/B look back
 //
@@ -22,14 +23,14 @@ export const KEY_HELD = Object.freeze({
   ArrowUp: 'gas', KeyW: 'gas', ArrowDown: 'brake', KeyS: 'brake', KeyQ: 'back', KeyB: 'back',
 });
 export const KEY_EDGE = Object.freeze({
-  Space: 'item', KeyE: 'item', ShiftLeft: 'skill', ShiftRight: 'skill', KeyF: 'skill', KeyR: 'reset',
+  Space: 'item', KeyE: 'item', ShiftLeft: 'skill', ShiftRight: 'skill', KeyF: 'skill', KeyR: 'reset', KeyC: 'camera',
 });
 
 const inside = (r, x, y, slop = 0) => x >= r.left - slop && x <= r.right + slop && y >= r.top - slop && y <= r.bottom + slop;
 
 export function createControls({
-  leftBtn, rightBtn, gasBtn, brakeBtn, itemBtn, skillBtn, resetBtn, backBtn,
-  onItemPress, onSkillPress, onResetPress, onLookBack, onPedal, isActive = () => true, env,
+  leftBtn, rightBtn, gasBtn, brakeBtn, itemBtn, skillBtn, resetBtn, backBtn, cameraBtn,
+  onItemPress, onSkillPress, onResetPress, onCameraPress, onLookBack, onPedal, isActive = () => true, env,
 }) {
   const win = env?.window ?? (typeof window !== 'undefined' ? window : null);
   const doc = env?.document ?? (typeof document !== 'undefined' ? document : null);
@@ -37,9 +38,9 @@ export function createControls({
   const pedals = new Map(); // pointerId -> {pedal: 'gas' | 'brake', over: null | 'item' | 'skill'}
   const backPointers = new Set();
   const keys = { left: false, right: false, gas: false, brake: false, back: false };
-  const queued = { item: false, skill: false, reset: false };
-  const edgeBtn = { item: itemBtn, skill: skillBtn, reset: resetBtn };
-  const edgeCb = { item: () => onItemPress?.(), skill: () => onSkillPress?.(), reset: () => onResetPress?.() };
+  const queued = { item: false, skill: false, reset: false, camera: false };
+  const edgeBtn = { item: itemBtn, skill: skillBtn, reset: resetBtn, camera: cameraBtn };
+  const edgeCb = { item: () => onItemPress?.(), skill: () => onSkillPress?.(), reset: () => onResetPress?.(), camera: () => onCameraPress?.() };
   let autoGas = false;
   let wasBack = false;
   let wasGas = false;
@@ -123,7 +124,7 @@ export function createControls({
     }
     edgeCb[name]();
   };
-  for (const name of ['item', 'skill', 'reset']) {
+  for (const name of ['item', 'skill', 'reset', 'camera']) {
     edgeBtn[name]?.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       press(name);
@@ -247,7 +248,7 @@ export function createControls({
         lookBack: h.back,
         reset: queued.reset,
       };
-      queued.item = queued.skill = queued.reset = false;
+      queued.item = queued.skill = queued.reset = queued.camera = false;
       return out;
     },
     /** True while the look-back button / Q / B is held. */

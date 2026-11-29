@@ -493,6 +493,7 @@ but never below the minimum sizes in 6.3.
 | Pause button | 680, 8, 44 x 44 | 592, 8, 44 x 44 | hit slop 4 |
 | Minimap | 738, 8, 96 x 96 | 644, 8, 88 x 88 | solid dark panel, 3 px ink border |
 | LOOK-BACK button | 786, 112, 48 x 48 | 684, 102, 48 x 48 | right edge under the map; held |
+| CAMERA button (round 4) | 732, 112, 48 x 48 | 630, 102, 48 x 48 | left of look-back; tap cycles CHASE / CLOSE / HELMET, key `C` |
 | ITEM button (round) | 748, 168, 84 x 84 | 650, 156, 80 x 80 | icon + 14 px name pill at its bottom edge |
 | SKILL button (round) | 648, 198, 76 x 76 | 558, 180, 72 x 72 | charge ring, "READY" pill when full |
 | BRAKE pedal | 636, 284, 84 x 96 | 548, 264, 78 x 88 | red, label 15 px |
@@ -522,7 +523,7 @@ test must assert this with the table as data (rect intersection = none, for both
 - ITEM, SKILL, RESET are edge buttons (pointerdown). LOOK-BACK is held.
 - Multi-touch: each control tracks its own pointer ids; `releaseAll` on blur/hidden.
 - Keyboard: `Up / W` gas, `Down / S` brake, `Left Right / A D` steer, `Space / E` item,
-  `Shift / F` skill, `R` reset, `Q / B` look back. (`Up / W / Enter` no longer use the item.)
+  `Shift / F` skill, `R` reset, `Q / B` look back, `C` camera view. (`Up / W / Enter` no longer use the item.)
 - Haptics (Telegram): light on pedal down, medium on item/skill, heavy on reset landing.
 
 ### 6.3 Button content and states
@@ -759,3 +760,30 @@ Online rooms are partial work in progress; this round must not break them:
 - v1 replay logs replay as auto-gas under the new rules (hashes of old races differ).
 - Bots do not drift; bots use skills and reset by the simple rules above.
 - Online play of skills/ball beyond section 9 is not part of this round's P1.
+
+
+## Round 4: reverse clarity + camera views (founder: "reverse too, camera closer, helmet camera")
+
+- **Reverse** is still "hold BRAKE at standstill" (engages after `REVERSE_DELAY_TICKS` = 12 ticks
+  = 0.2 s; verified with real multi-touch). Steering is NOT inverted in the UI: the sim's bicycle
+  model already backs like a real car (wheel left while reversing swings the nose right,
+  `tests/round3-driving.test.js`). New: an orange "R" badge pops on the speedometer's corner and
+  the speed turns orange while `kart.reverse`; the first time the player was moving and then
+  sits still for 0.75 s without braking, a "Hold BRAKE to reverse" toast shows and the BRAKE
+  pedal pulses (max 3 times ever, `be.revhint` in localStorage).
+- **Camera views** (render-only, never in the sim, input log or net messages): `renderer.setViewMode(
+  'chase' | 'close' | 'helmet')`, owned by the UI button / key `C` and remembered in
+  `localStorage 'be.cam'`. `ui.getCameraMode() / setCameraMode(m) / cycleCamera()`,
+  `handlers.onCamera(mode)`. `__game.state().camera` reports it.
+  - CHASE (default): 27 % closer and lower than round 3 (dist 5.3 -> 3.85, height 2.45 -> 1.85,
+    fov 66-78), speed pull-back 1.05 m instead of 1.3 m.
+  - CLOSE: dist 2.75, height 1.4, fov 70-82.
+  - HELMET: camera at the hero's (hidden) head, 0.12 m behind its centre so the arms / mitts,
+    the steering wheel and the kart's nose are in front of the eyes; near plane 0.08; fov 84-96
+    with speed; gaze 0.2 rad below the horizon; head turn (0.2 rad) and roll (max 0.16 rad) into
+    corners; subtle speed-based shake; look-back turns the head round (the seat back / rear wing
+    shows); a cartoon visor rim (CSS, `.be-hud.is-helmet::before`) frames the top. The head
+    (`userData.head`, incl. outlines, stars, shades) is hidden, everything else stays drawn
+    (`frustumCulled = false` on the wheel mesh), and the RESET ghost-blink does not hide the
+    player's kart. After a RESET the view looks slightly down. The finish / menu orbit always
+    uses the normal chase rig with the head shown. Name tags, minimap and speedo are unchanged.

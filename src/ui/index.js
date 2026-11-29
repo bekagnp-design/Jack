@@ -51,7 +51,7 @@ import {
   leaderboardStub,
   createWrongWay,
 } from './format.js';
-import { ITEM_ICONS, SKILL_ICONS, RESET_ICON, FLAME_LOGO, LOOKBACK_ICON, coinSticker } from './icons.js';
+import { ITEM_ICONS, SKILL_ICONS, RESET_ICON, FLAME_LOGO, LOOKBACK_ICON, CAMERA_ICONS, coinSticker } from './icons.js';
 import { layoutRects, layoutK } from './layout.js';
 import { skillById, skillForHero, skillText } from './skills.js';
 import { ITEM_COOLDOWN_TICKS } from '../sim/constants.js';
@@ -69,6 +69,9 @@ const K_STATS = 'be.stats';
 const K_TRACK = 'be.track';
 const K_BEST = (id) => `be.best.${id}`; // written by main.js (best finish per track)
 const GARAGE_TABS = ['hero', 'kart', 'paint'];
+const K_CAM = 'be.cam'; // camera view: chase | close | helmet
+const K_REVHINT = 'be.revhint'; // how many times the "hold BRAKE to reverse" hint was shown (max 3)
+const CAM_MODES = ['chase', 'close', 'helmet'];
 const K_COACH = 'be.coach'; // set once the first-race coach card has been dismissed
 const ITEM_ORDER = ['rocket', 'oil', 'turbo', 'shield', 'bomb', 'ball'];
 const SPEED_MAX_KMH = 140;
@@ -582,6 +585,8 @@ export function createUI(root, handlers = {}) {
     itemName: $('itemName'),
     itemRing: $('itemRing'),
     lookBack: $('lookBack'),
+    camera: $('camera'),
+    cameraIcon: $('cameraIcon'),
     status: $('status'),
     statusText: $('statusText'),
     skill: $('skill'),
@@ -614,6 +619,8 @@ export function createUI(root, handlers = {}) {
     skillBtn: R.skill,
     resetBtn: R.reset,
     backBtn: R.lookBack,
+    cameraBtn: R.camera,
+    onCameraPress: () => cycleCamera(),
     onLookBack: (on) => {
       hud.classList.toggle('is-lookback', on);
       renderHudLang();
@@ -636,6 +643,22 @@ export function createUI(root, handlers = {}) {
       dismissCoach();
     },
   });
+  // ---- camera view (render-only; chase -> close -> helmet, remembered in localStorage)
+  let camMode = CAM_MODES.includes(load(K_CAM)) ? load(K_CAM) : 'chase';
+  function applyCamera(announce) {
+    R.cameraIcon.innerHTML = CAMERA_ICONS[camMode];
+    R.camera.dataset.mode = camMode;
+    R.camera.setAttribute('aria-label', tr('cam_' + camMode));
+    hud.classList.toggle('is-helmet', camMode === 'helmet');
+    handlers.onCamera?.(camMode);
+    if (announce) toast(tr('cam_' + camMode), 'cam');
+  }
+  function cycleCamera() {
+    camMode = CAM_MODES[(CAM_MODES.indexOf(camMode) + 1) % CAM_MODES.length];
+    save(K_CAM, camMode);
+    haptic('light');
+    applyCamera(true);
+  }
   const minimap = createMinimap(R.mini);
   if (track) minimap.setTrack(track);
 
@@ -727,9 +750,13 @@ export function createUI(root, handlers = {}) {
       resetWhy: '',
       pendingWhy: '',
       reverse: false,
+      moved: false,
+      stillTicks: -1,
+      revHinted: false,
       status: '',
     };
     hud.classList.remove('is-lookback', 'is-resetting', 'is-reverse');
+    applyCamera(false);
     R.skill.classList.remove('is-ready', 'is-active');
     R.reset.classList.remove('is-cool');
     R.skillRing.setAttribute('stroke-dasharray', '0 100');
@@ -1042,6 +1069,25 @@ export function createUI(root, handlers = {}) {
       hud.classList.toggle('is-reverse', reverse);
       renderHudLang();
     }
+    // first time the player stops: tell them how to reverse (hold BRAKE), max 3 times ever
+    if (snap.phase === 'racing' && !me.finished && !resetting && (me.spinTicks | 0) <= 0) {
+      if (Math.abs(me.speed) > 4) {
+        hs.moved = true;
+        hs.stillTicks = -1;
+      } else if (hs.moved && Math.abs(me.speed) < 0.6 && !me.reverse && !me.brake) {
+        if (hs.stillTicks < 0) hs.stillTicks = snap.tick; // tick the stop began
+        if (snap.tick - hs.stillTicks >= 45 && !hs.revHinted) {
+          const n = load(K_REVHINT) | 0;
+          if (n < 3) {
+            hs.revHinted = true;
+            save(K_REVHINT, n + 1);
+            toast(tr('rev_hint'), 'warn');
+            restartAnim(R.brake, 'is-hint');
+            setTimeout(() => R.brake.classList.remove('is-hint'), 3200);
+          }
+        }
+      } else hs.stillTicks = -1;
+    }
 
     // rear-view hint: the first time a kart sits close behind, point at the look-back button
     if (!rearHintShown && !lookedBack && snap.phase === 'racing' && !me.finished && me.lap >= 1) {
@@ -1288,6 +1334,15 @@ export function createUI(root, handlers = {}) {
     },
     toast,
     haptic,
+    /** Camera view: 'chase' | 'close' | 'helmet' (persisted). Render-only. */
+    getCameraMode: () => camMode,
+    setCameraMode(m) {
+      if (!CAM_MODES.includes(m)) return;
+      camMode = m;
+      save(K_CAM, m);
+      applyCamera(false);
+    },
+    cycleCamera,
     get screen() {
       return screen;
     },
@@ -1449,6 +1504,7 @@ const TEMPLATE = /* html */ `
   <button class="be-hbox be-hbtn be-resetbtn" data-h="reset" data-r="reset" aria-label="reset">${RESET_ICON}<svg class="be-ring " viewBox="0 0 100 100" aria-hidden="true"><circle class="be-ring-bg" cx="50" cy="50" r="44"/><circle class="be-ring-fg" cx="50" cy="50" r="44" pathLength="100" data-r="resetRing" stroke-dasharray="0 100"/></svg></button>
   <button class="be-hbox be-hbtn be-pausebtn" data-h="pause" data-a="pause" aria-label="pause"><i></i><i></i></button>
   <div class="be-hbox be-miniwrap" data-h="minimap"><canvas class="be-mini" data-r="mini"></canvas></div>
+  <button class="be-hbox be-hbtn be-camera" data-h="camera" data-r="camera" aria-label="camera"><span class="be-cam-icon" data-r="cameraIcon"></span></button>
   <button class="be-hbox be-hbtn be-lookback" data-h="lookBack" data-r="lookBack" aria-label="look back">${LOOKBACK_ICON}</button>
   <button class="be-hbox be-hbtn be-item" data-h="item" data-r="item" aria-label="item">
     <span class="be-item-slot" aria-hidden="true"></span>
@@ -1467,7 +1523,7 @@ const TEMPLATE = /* html */ `
   <button class="be-hbox be-hbtn be-steer be-left" data-h="left" data-r="left" aria-label="left"><svg viewBox="0 0 40 40"><path d="M28 5L9 20l19 15z"/></svg></button>
   <button class="be-hbox be-hbtn be-steer be-right" data-h="right" data-r="right" aria-label="right"><svg viewBox="0 0 40 40"><path d="M12 5l19 15-19 15z"/></svg></button>
   <div class="be-hbox be-speedo" data-h="speedo">
-    <div class="be-speed"><b data-r="speed">0</b><small data-t="kmh"></small></div>
+    <div class="be-speed"><i class="be-gear" data-r="gear" aria-hidden="true">R</i><b data-r="speed">0</b><small data-t="kmh"></small></div>
     <div class="be-speedbar"><i data-r="gauge"></i></div>
   </div>
   <div class="be-hbox be-zone" data-h="center">

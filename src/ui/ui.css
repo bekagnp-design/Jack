@@ -1454,6 +1454,35 @@
   height: 100%;
   display: block;
 }
+.be-camera {
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 30%, #fff1c2, #ffd23f 55%, #ff9f1c) !important;
+}
+.be-cam-icon,
+.be-cam-icon .be-cam-svg {
+  width: 82%;
+  height: 82%;
+  display: block;
+  pointer-events: none;
+}
+.be-camera.is-down {
+  background: radial-gradient(circle at 50% 30%, #c8f3ff, #61d6f5 55%, #2aa3d2) !important;
+}
+/* helmet view: a cartoon visor rim frames the top of the screen (pointer-events none) */
+.be-hud::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.25s;
+  background:
+    radial-gradient(130% 62% at 50% -34%, var(--ink) 0 62%, transparent 62.6%),
+    radial-gradient(150% 150% at 50% 50%, transparent 66%, rgba(27, 16, 48, 0.4) 100%);
+}
+.be-hud.is-helmet::before {
+  opacity: 1;
+}
 .be-lookback {
   border-radius: 50%;
   background: radial-gradient(circle at 50% 30%, #c8f3ff, #61d6f5 55%, #2aa3d2) !important;
@@ -1684,6 +1713,9 @@
 .be-brake.is-down {
   background: #d83232 !important;
 }
+.be-brake.is-hint {
+  animation: be-lb-hint 0.55s ease-in-out 5;
+}
 .be-brake.is-reverse b {
   font-size: 24px;
   padding-bottom: 5px;
@@ -1746,6 +1778,36 @@
   font-style: italic;
   color: var(--paper);
   font-variant-numeric: tabular-nums;
+}
+.be-gear {
+  display: none;
+  position: absolute;
+  left: -13px;
+  top: -13px;
+  width: 30px;
+  height: 30px;
+  line-height: 24px;
+  text-align: center;
+  font-style: normal;
+  font-weight: 900;
+  font-size: 21px;
+  color: var(--ink);
+  background: #ff9f1c;
+  border: 3px solid var(--ink);
+  border-radius: 50%;
+  box-shadow: 0 3px 0 var(--ink);
+  animation: be-gear-pop 0.5s ease-in-out infinite alternate;
+}
+.is-reverse .be-gear {
+  display: block;
+}
+.is-reverse .be-speed b {
+  color: #ff9f1c;
+}
+@keyframes be-gear-pop {
+  to {
+    transform: scale(1.14);
+  }
 }
 .be-speed small {
   font-size: 14px;
@@ -2083,6 +2145,7 @@
 .is-finished .be-skill,
 .is-finished .be-resetbtn,
 .is-finished .be-lookback,
+.is-finished .be-camera,
 .is-finished .be-speedo {
   visibility: hidden;
 }

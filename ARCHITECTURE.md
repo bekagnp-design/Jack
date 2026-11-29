@@ -284,9 +284,10 @@ note})` (results: lobby / leave instead of retry / garage), `netNote(text, kind)
 `showResults(result)` with `result.online` records no local stats.
 `getInput()` is polled once per sim tick; `useItem` is true for exactly one poll per press;
 `lookBack` is true while the look-back button (or Q / B) is held.
+Camera view (round 4, render-only): `ui.getCameraMode()/setCameraMode(m)/cycleCamera()` + `handlers.onCamera(mode)` -> `renderer.setViewMode('chase'|'close'|'helmet')`; button + key `C`; see ROUND3.md "Round 4".
 Round-3 HUD (current): exact boxes in ROUND3.md 6.1 / `ui/layout.js`: ◀ ▶ bottom-left; GAS
 (biggest) + BRAKE bottom-right, ITEM above GAS, SKILL left of ITEM, look-back under the
-minimap, RESET + pause top-right. The "pair" / "split" setting was replaced by Auto gas.
+minimap (camera-view button left of it), RESET + pause top-right. The "pair" / "split" setting was replaced by Auto gas.
 Older (round 2) text, kept for history: landscape layout (default "pair"): ◀ ▶ bottom-left; the big round SPELL button (>= 84 px,
 item icon + name, "?" when empty, roll on pickup, pulse when ready, cooldown ring)
 bottom-right; the look-back mirror button just above it (same right thumb). "split" layout:
@@ -319,7 +320,7 @@ directory argument). Sim modules must stay importable in Node (no DOM).
 - `window.__game` (only with `?test=1` in the URL), for Playwright runs:
   - `state()` -> `{screen, track, running, paused, phase, tick, lap, laps, finished, quality,
     autoGas, lang, hero, skill, skillCharge01, skillReady, skillTicks, resetTicks,
-    resetCooldown, item, speed, reverse, place, audioScene, result}`
+    resetCooldown, item, speed, reverse, camera, place, audioScene, result}`
   - `start(trackId='lake')` starts a race directly (skips the menus)
   - `autopilot(on)` lets the bot brain drive the player inside the normal real-time loop
     with on/off GAS / BRAKE (its analog pedals turned into presses by error diffusion), and
