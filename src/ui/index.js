@@ -38,7 +38,7 @@
 import './ui.css';
 import './lobby.css';
 import './real.css';
-import { COINS } from '../sim/liveries.js';
+import { COINS, coinById } from '../sim/liveries.js';
 import { sampleAt } from '../sim/track.js';
 import { t, ordinal, detectLang } from './i18n.js';
 import {
@@ -331,7 +331,7 @@ export function createUI(root, handlers = {}) {
   ).join('');
   const coinsEl = $('coins');
   coinsEl.innerHTML = COINS.map(
-    (c) => `<button class="be-coinbtn" data-a="coin" data-v="${c.id}" aria-label="${c.name}">${coinSticker(c.id)}</button>`
+    (c) => `<button class="be-coinbtn" data-a="coin" data-v="${c.id}" aria-label="${c.name}">${coinSticker(c.id, { withTicker: false })}</button>`
   ).join('');
   const heroStrip = $('heroStrip');
   // driver portraits: cartoon faces, or flat helmets in REALISTIC mode (REALISM.md 5.2)
@@ -432,9 +432,12 @@ export function createUI(root, handlers = {}) {
 
     // paint
     for (const b of colorsEl.children) b.classList.toggle('is-on', b.dataset.v.toLowerCase() === livery.color.toLowerCase());
-    for (const b of coinsEl.children) b.classList.toggle('is-on', b.dataset.v === livery.coin);
+    {
+      const picked = coinById(livery.coin).ticker;
+      for (const b of coinsEl.children) b.classList.toggle('is-on', coinById(b.dataset.v).ticker === picked);
+    }
     // the sticker art's own ticker is tiny: name the picked coin next to the heading
-    setText($('coinTicker'), COINS.find((c) => c.id === livery.coin)?.ticker || '');
+    setText($('coinTicker'), coinById(livery.coin).ticker);
     setText($('num'), livery.number);
     $('numRange').value = String(livery.number);
 

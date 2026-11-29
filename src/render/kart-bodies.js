@@ -26,8 +26,8 @@
 //   cyl, mergeParts(parts, palette), resolveColor, FIXED_COLORS, liveryPalette, ATLAS
 import * as THREE from 'three';
 import { makeToonMaterial, addOutline, ensureOutlineNormals, bakeVertexAO } from './toon.js';
-import { COINS, coinById } from '../sim/liveries.js';
-import { CHARACTERS } from './characters.js';
+import { coinById } from '../sim/liveries.js';
+import { drawEmblem } from '../emblems.js';
 
 export const KART_BODIES = [
   { id: 'classic', name: 'Classic', description: 'Chunky go-kart with a fat front bumper, side pods and a rear wing.' },
@@ -352,354 +352,26 @@ function rrect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function shade(hex, amt) {
-  const c = new THREE.Color(hex);
-  if (amt < 0) c.multiplyScalar(1 + amt);
-  else c.lerp(new THREE.Color(1, 1, 1), amt);
-  return '#' + c.getHexString();
-}
-
-const HERO_GLYPH = {
-  shiba: 'hero-dog', dog: 'hero-dog', 'shiba-pup': 'hero-dog', frog: 'frog', 'blob-frog': 'frog', toad: 'frog',
-  cat: 'hero-cat', squirrel: 'hero-cat', 'pygmy-hippo': 'hero-round', penguin: 'hero-round', goat: 'hero-dog',
-  coin: 'hero-coin', 'gas-cloud': 'hero-cloud',
-};
-
-/** Resolve a livery coin: liveries.js parody coin, or a hero ticker (DOGE...) / id (doge). */
+/**
+ * Resolve a livery coin: any liveries.js coin id (incl. the legacy parody ids) or a hero
+ * ticker / id (DOGE, doge, $PEPE). Returns the coin with its emblem data (src/emblems.js).
+ */
 export function stickerCoin(coinId) {
-  if (COINS.some((c) => c.id === coinId)) return coinById(coinId);
-  const key = String(coinId || '').toLowerCase().replace(/^\$/, '');
-  const hero = CHARACTERS.find((h) => h.id === key || h.ticker.toLowerCase() === key);
-  if (hero) {
-    return {
-      id: hero.ticker, ticker: hero.ticker, name: hero.name, hero,
-      color: hero.colors.main, accent: hero.colors.accent === '#111111' ? '#1b1030' : hero.colors.accent,
-      glyph: HERO_GLYPH[hero.species] || 'hero-round',
-    };
-  }
   return coinById(coinId);
 }
 
 const FONT = (px, style = '') => `${style} 900 ${px}px "Arial Rounded MT Bold", "Trebuchet MS", system-ui, sans-serif`;
 
 /**
- * Paint an original parody coin sticker (round badge) centred at (cx, cy), radius r.
+ * Paint an original coin emblem (round badge, src/emblems.js) centred at (cx, cy), radius r.
  * @param {CanvasRenderingContext2D} ctx
  * @param {string} coinId liveries.js coin id or hero id/ticker
+ * @param {{ticker?:boolean}} [o] ticker ribbon under the symbol (default off: the sticker atlas
+ *   has its own big ticker plate)
  */
-export function drawCoinLogo(ctx, coinId, cx, cy, r) {
-  const coin = stickerCoin(coinId);
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.scale(r / 100, r / 100); // draw in a 200x200 box centred on 0,0
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-  // thick ink ring, accent rim, coloured face with a cartoon sheen
-  ctx.fillStyle = '#1b1030';
-  ctx.beginPath();
-  ctx.arc(0, 0, 100, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = coin.accent;
-  ctx.beginPath();
-  ctx.arc(0, 0, 92, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = coin.color;
-  ctx.beginPath();
-  ctx.arc(0, 0, 80, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = 'rgba(255,255,255,0.45)';
-  ctx.beginPath();
-  ctx.ellipse(-30, -42, 30, 14, -0.5, 0, Math.PI * 2);
-  ctx.fill();
-  GLYPHS[coin.glyph]?.(ctx, coin);
-  // ticker along the bottom, our own chunky lettering with an ink outline
-  const t = coin.ticker;
-  ctx.font = FONT(t.length > 6 ? 24 : 30);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.lineWidth = 9;
-  ctx.strokeStyle = '#1b1030';
-  ctx.strokeText(t, 0, 62);
-  ctx.fillStyle = '#fffaf0';
-  ctx.fillText(t, 0, 62);
-  ctx.restore();
+export function drawCoinLogo(ctx, coinId, cx, cy, r, { ticker = false } = {}) {
+  drawEmblem(ctx, stickerCoin(coinId), cx, cy, r, { ticker });
 }
-
-function eye(ctx, x, y, r, look = 0.3) {
-  ctx.fillStyle = '#ffffff';
-  ctx.strokeStyle = '#1b1030';
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.arc(x, y, r, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = '#1b1030';
-  ctx.beginPath();
-  ctx.arc(x + r * look, y, r * 0.5, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.arc(x + r * look - r * 0.18, y - r * 0.2, r * 0.16, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function smile(ctx, y, w) {
-  ctx.strokeStyle = '#1b1030';
-  ctx.lineWidth = 6;
-  ctx.beginPath();
-  ctx.moveTo(-w, y);
-  ctx.quadraticCurveTo(0, y + w * 0.8, w, y);
-  ctx.stroke();
-}
-
-function earPair(ctx, fill, kind) {
-  ctx.fillStyle = fill;
-  ctx.strokeStyle = '#1b1030';
-  ctx.lineWidth = 5;
-  for (const s of [-1, 1]) {
-    ctx.beginPath();
-    if (kind === 'round') ctx.arc(34 * s, -46, 14, 0, Math.PI * 2);
-    else {
-      ctx.moveTo(18 * s, -40);
-      ctx.lineTo(42 * s, -76);
-      ctx.lineTo(50 * s, -28);
-    }
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-  }
-}
-
-function heroFace(ctx, coin, ears) {
-  const h = coin.hero;
-  const main = h ? h.colors.main : coin.color;
-  const second = h ? h.colors.second : '#fff1d6';
-  if (ears) earPair(ctx, main, ears);
-  ctx.fillStyle = main;
-  ctx.strokeStyle = '#1b1030';
-  ctx.lineWidth = 5;
-  ctx.beginPath();
-  ctx.ellipse(0, -4, 50, 44, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = second;
-  ctx.beginPath();
-  ctx.ellipse(0, 14, 30, 20, 0, 0, Math.PI * 2);
-  ctx.fill();
-  eye(ctx, -19, -14, 12, 0.2);
-  eye(ctx, 19, -14, 12, -0.2);
-  ctx.fillStyle = '#1b1030';
-  ctx.beginPath();
-  ctx.ellipse(0, 6, 8, 6, 0, 0, Math.PI * 2);
-  ctx.fill();
-  smile(ctx, 16, 14);
-}
-
-const GLYPHS = {
-  frog(ctx, coin) {
-    const main = coin.hero ? coin.hero.colors.main : shade(coin.color, 0.25);
-    ctx.fillStyle = main;
-    ctx.strokeStyle = '#1b1030';
-    ctx.lineWidth = 5;
-    for (const s of [-1, 1]) {
-      ctx.beginPath();
-      ctx.arc(26 * s, -28, 20, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    }
-    ctx.beginPath();
-    ctx.ellipse(0, 4, 56, 34, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    eye(ctx, -26, -28, 13, 0.1);
-    eye(ctx, 26, -28, 13, -0.1);
-    ctx.fillStyle = coin.hero ? coin.hero.colors.accent : '#ff6f91';
-    ctx.beginPath();
-    ctx.ellipse(0, 14, 22, 9, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  },
-  'frog-crown'(ctx, coin) {
-    GLYPHS.frog(ctx, coin);
-    ctx.fillStyle = '#ffd23f';
-    ctx.strokeStyle = '#1b1030';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(-26, -48);
-    ctx.lineTo(-30, -74);
-    ctx.lineTo(-14, -60);
-    ctx.lineTo(0, -80);
-    ctx.lineTo(14, -60);
-    ctx.lineTo(30, -74);
-    ctx.lineTo(26, -48);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-  },
-  dog(ctx, coin) {
-    heroFace(ctx, { ...coin, color: shade(coin.color, 0.1) }, 'pointy');
-  },
-  'hero-dog'(ctx, coin) {
-    heroFace(ctx, coin, 'pointy');
-  },
-  'hero-cat'(ctx, coin) {
-    heroFace(ctx, coin, 'pointy');
-    ctx.strokeStyle = '#1b1030';
-    ctx.lineWidth = 3;
-    for (const s of [-1, 1]) {
-      for (const dy of [0, 8]) {
-        ctx.beginPath();
-        ctx.moveTo(28 * s, 10 + dy);
-        ctx.lineTo(56 * s, 4 + dy * 1.6);
-        ctx.stroke();
-      }
-    }
-  },
-  'hero-round'(ctx, coin) {
-    heroFace(ctx, coin, 'round');
-  },
-  'hero-coin'(ctx, coin) {
-    ctx.fillStyle = shade(coin.color, -0.1);
-    ctx.strokeStyle = '#1b1030';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.arc(0, -6, 48, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    eye(ctx, -16, -16, 10, 0);
-    eye(ctx, 16, -16, 10, 0);
-    smile(ctx, 8, 18);
-  },
-  'hero-cloud'(ctx, coin) {
-    ctx.fillStyle = coin.color;
-    ctx.strokeStyle = '#1b1030';
-    ctx.lineWidth = 5;
-    for (const [x, y, r] of [[-30, 0, 24], [30, 0, 24], [-12, -22, 26], [16, -24, 24], [0, 8, 30]]) {
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    }
-    ctx.beginPath();
-    ctx.arc(0, -4, 30, 0, Math.PI * 2);
-    ctx.fill();
-    eye(ctx, -14, -10, 9, 0.1);
-    eye(ctx, 14, -10, 9, 0.1);
-    smile(ctx, 8, 12);
-  },
-  'cat-moon'(ctx, coin) {
-    ctx.fillStyle = coin.accent === '#f5e663' ? '#f5e663' : '#ffe680';
-    ctx.beginPath();
-    ctx.arc(0, -4, 50, 0, Math.PI * 2);
-    ctx.arc(20, -16, 42, 0, Math.PI * 2, true);
-    ctx.fill('evenodd');
-    ctx.beginPath();
-    ctx.moveTo(-44, -28);
-    ctx.lineTo(-40, -62);
-    ctx.lineTo(-22, -44);
-    ctx.fill();
-    eye(ctx, -32, -4, 9, -0.2);
-    ctx.fillStyle = '#ffffff';
-    for (const [x, y] of [[34, -40], [46, 6], [20, 26]]) {
-      ctx.beginPath();
-      ctx.arc(x, y, 4, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  },
-  flame(ctx) {
-    const layer = (s, col) => {
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      ctx.moveTo(0, -70 * s);
-      ctx.bezierCurveTo(30 * s, -30 * s, 48 * s, 0, 40 * s, 22 * s);
-      ctx.bezierCurveTo(30 * s, 46 * s, -30 * s, 46 * s, -40 * s, 22 * s);
-      ctx.bezierCurveTo(-48 * s, 0, -8 * s, -20 * s, 0, -70 * s);
-      ctx.fill();
-    };
-    ctx.save();
-    ctx.translate(0, -4);
-    layer(1, '#c0260c');
-    layer(0.72, '#ff8a1a');
-    ctx.translate(0, 8);
-    layer(0.45, '#ffe46b');
-    ctx.restore();
-  },
-  'diamond-hands'(ctx) {
-    ctx.fillStyle = '#bff3ff';
-    ctx.strokeStyle = '#1b1030';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.moveTo(-36, -40);
-    ctx.lineTo(36, -40);
-    ctx.lineTo(54, -18);
-    ctx.lineTo(0, 40);
-    ctx.lineTo(-54, -18);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(-54, -18);
-    ctx.lineTo(54, -18);
-    ctx.moveTo(-14, -40);
-    ctx.lineTo(-22, -18);
-    ctx.lineTo(0, 40);
-    ctx.lineTo(22, -18);
-    ctx.lineTo(14, -40);
-    ctx.stroke();
-  },
-  moon(ctx, coin) {
-    ctx.fillStyle = '#f7f2d8';
-    ctx.beginPath();
-    ctx.arc(0, -8, 52, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#d9d0a8';
-    for (const [x, y, r] of [[-20, -26, 10], [18, -2, 14], [-8, 20, 7], [26, -32, 6]]) {
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.fillStyle = coin.accent;
-    ctx.font = FONT(34);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('gm', 0, -6);
-  },
-  rocket(ctx) {
-    ctx.save();
-    ctx.rotate(0.6);
-    ctx.fillStyle = '#ffb02e';
-    ctx.beginPath();
-    ctx.moveTo(-12, 34);
-    ctx.lineTo(0, 70);
-    ctx.lineTo(12, 34);
-    ctx.fill();
-    ctx.fillStyle = '#f4f4f4';
-    ctx.strokeStyle = '#1b1030';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.moveTo(0, -66);
-    ctx.bezierCurveTo(26, -40, 22, 10, 16, 34);
-    ctx.lineTo(-16, 34);
-    ctx.bezierCurveTo(-22, 10, -26, -40, 0, -66);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#e8304a';
-    for (const s of [-1, 1]) {
-      ctx.beginPath();
-      ctx.moveTo(16 * s, 6);
-      ctx.lineTo(34 * s, 38);
-      ctx.lineTo(14 * s, 34);
-      ctx.fill();
-      ctx.stroke();
-    }
-    ctx.fillStyle = '#2fb8e0';
-    ctx.beginPath();
-    ctx.arc(0, -20, 10, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-  },
-};
 
 /** Contrasting ink-or-white for text on a background colour. */
 function readableOn(hex) {
@@ -725,22 +397,21 @@ function drawTickerPlate(ctx, sc, [x, y, w, h]) {
   ctx.fillStyle = 'rgba(27,16,48,0.18)';
   rrect(ctx, x + 14, y + h - 30, w - 28, 16, 8);
   ctx.fill();
-  // bolts
-  ctx.fillStyle = '#fffaf0';
-  for (const bx of [x + 30, x + w - 30]) {
-    ctx.beginPath();
-    ctx.arc(bx, y + h / 2, 7, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  // coin emblem badge on the left end of the plate, big letters in the rest
+  const bd = h * 0.4;
+  const bcx = x + 12 + bd + 4;
+  drawEmblem(ctx, sc, bcx, y + h / 2, bd, { ticker: false });
+  const tx0 = bcx + bd + 8;
+  const tx1 = x + w - 22;
   const t = String(sc.ticker).slice(0, 7);
   let px = 84; // >= 60 % of the 128 px plate
   ctx.font = FONT(px);
-  const maxW = w - 96;
+  const maxW = tx1 - tx0 - 8;
   const mw = ctx.measureText(t).width;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.save();
-  ctx.translate(x + w / 2, y + h / 2 + 4);
+  ctx.translate((tx0 + tx1) / 2, y + h / 2 + 4);
   if (mw > maxW) ctx.scale(maxW / mw, 1); // squeeze long tickers horizontally, keep the height
   const fill = readableOn(sc.color) === '#1b1030' ? '#fffaf0' : '#fffaf0';
   ctx.lineWidth = 16;

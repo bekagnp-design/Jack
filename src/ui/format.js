@@ -3,7 +3,7 @@
 
 import { TICK_RATE, COUNTDOWN_TICKS } from '../sim/constants.js';
 import { normalizeMode } from './realhud.js';
-import { COINS, KART_COLORS, DEFAULT_PLAYER_LIVERY } from '../sim/liveries.js';
+import { COIN_IDS, KART_COLORS, DEFAULT_PLAYER_LIVERY } from '../sim/liveries.js';
 
 /** Garage colour choices: the first 8 kart colours. */
 export const GARAGE_COLORS = KART_COLORS.slice(0, 8);
@@ -63,7 +63,7 @@ export function sanitizeLivery(l) {
   const o = { ...DEFAULT_PLAYER_LIVERY };
   if (l && typeof l === 'object') {
     if (typeof l.color === 'string' && /^#[0-9a-f]{6}$/i.test(l.color)) o.color = l.color.toLowerCase();
-    if (COINS.some((c) => c.id === l.coin)) o.coin = l.coin;
+    if (COIN_IDS.includes(l.coin)) o.coin = l.coin;
     const n = Math.round(Number(l.number));
     if (n >= 1 && n <= 99) o.number = n;
   }

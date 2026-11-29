@@ -817,8 +817,8 @@
 }
 .be-coins {
   display: grid;
-  grid-template-columns: repeat(8, 1fr);
-  gap: clamp(4px, 1vw, 10px);
+  grid-template-columns: repeat(10, 1fr);
+  gap: clamp(3px, 1vw, 8px);
 }
 .be-coinbtn {
   aspect-ratio: 1;

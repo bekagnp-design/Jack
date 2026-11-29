@@ -227,7 +227,7 @@ const ACCESSORIES = {
   },
   horns(s) {
     const o = [];
-    for (const z of [-1, 1]) o.push(aHorn([0, 0.02, z * 0.115], [0, 0.35, z], [0, 1, z * 0.3], 0.03, 0.15, '#e6e1d4', 6, 4));
+    for (const z of [-1, 1]) o.push(aHorn([0, 0.02, z * 0.115], [0, 0.3, z], [0, 1, z * 0.2], 0.036, 0.12, '#e6e1d4', 7, 5));
     o.push({ g: tube(onShell(E(0, 0.55), 1.02), onShell(E(0, -0.28), 1.03), 0.007, 5), c: s.suit });
     return o;
   },
@@ -311,7 +311,7 @@ const ACCESSORIES = {
   },
   goatHorns(s) {
     const o = [];
-    for (const z of [-1, 1]) o.push(aHorn([0.0, 0.1, z * 0.085], [0.0, 1, z * 0.35], [-0.6, 0.0, z * 0.9], 0.026, 0.14, '#f2c24d', 6, 5));
+    for (const z of [-1, 1]) o.push(aHorn([0.0, 0.1, z * 0.085], [0.0, 1, z * 0.35], [-0.6, 0.0, z * 0.9], 0.03, 0.11, '#f2c24d', 7, 5));
     o.push(aCrown(0.4, Math.PI - 0.35, 0.02, '#f2c24d', 22));
     return o;
   },
@@ -417,7 +417,7 @@ function atlasQuad(w, h, rect, flipU = false) {
 }
 
 /** Ellipsoid surface patch (helmet space) mapped to uv 0..1. */
-function surfacePatch(phi0, phi1, th0, th1, nu, nv, lift, flipU = false) {
+function surfacePatch(phi0, phi1, th0, th1, nu, nv, lift, flipU = false, round = false) {
   const pos = [];
   const uvs = [];
   const idx = [];
@@ -425,7 +425,18 @@ function surfacePatch(phi0, phi1, th0, th1, nu, nv, lift, flipU = false) {
     for (let i = 0; i <= nu; i++) {
       const u = i / nu;
       const v = j / nv;
-      const p = E(phi0 + (phi1 - phi0) * u, th0 + (th1 - th0) * v, lift);
+      let pu = u;
+      let pv = v;
+      if (round) {
+        // pull the square corners onto a rounded (super-ellipse) outline so the glass never pokes out of the port frame
+        const a = u * 2 - 1;
+        const b = v * 2 - 1;
+        const m = (Math.abs(a) ** 4.76 + Math.abs(b) ** 4.76) ** (1 / 4.76);
+        const k = m > 1 ? 1 / m : 1;
+        pu = (a * k + 1) / 2;
+        pv = (b * k + 1) / 2;
+      }
+      const p = E(phi0 + (phi1 - phi0) * pu, th0 + (th1 - th0) * pv, lift);
       pos.push(p[0], p[1], p[2]);
       uvs.push(flipU ? 1 - u : u, v);
     }
@@ -461,8 +472,8 @@ function helmetDecal(kind, rect, lift = 1.008) {
       const v = j / ny;
       let p;
       if (kind === 'right' || kind === 'left') {
-        const x = -0.1 + 0.19 * (kind === 'right' ? u : 1 - u);
-        const y = 0.018 + 0.062 * v;
+        const x = -0.125 + 0.145 * (kind === 'right' ? u : 1 - u);
+        const y = 0.0 + 0.05 * v;
         const zz = HR.z * Math.sqrt(Math.max(0.01, 1 - (x / HR.x) ** 2 - (y / HR.y) ** 2));
         p = [x * lift, y, (kind === 'right' ? 1 : -1) * zz * lift];
       } else {
@@ -542,13 +553,10 @@ function buildShell(spec, { lite, withDecals, frameColor }) {
   const trim = rc(spec.trim);
   const base = rc(spec.shell);
   const tmp = new THREE.Color();
-  const parts = [{
-    g: shell,
-    c: (x, y, z) => {
-      const t = sstep(-0.062, -0.088, y) * sstep(0.03, 0.07, x);
-      return tmp.copy(base).lerp(trim, t);
-    },
-  }];
+  const cut = clipAt(clipAt(shell, 1, -0.075), 0, 0.04);
+  shell.dispose();
+  paintTris(cut, (x, y) => (y < -0.075 && x > 0.04 ? trim : base));
+  const parts = [{ g: cut, c: 'vertex' }];
   // port frame: a rounded loop around the face-plate window
   if (!lite) {
     const pts = [];
@@ -570,6 +578,62 @@ function buildShell(spec, { lite, withDecals, frameColor }) {
     parts.push(helmetDecal('right', AT.ticker), helmetDecal('left', AT.ticker), helmetDecal('back', AT.ticker, 1.01));
   }
   return mergeReal(parts, AT_WHITE);
+}
+
+/** split a geometry at the plane axis=c (axis 0/1/2): returns a NON-indexed geometry with position + normal where no
+ * triangle straddles the plane, so a flat per-triangle colour gives a razor-sharp (not blended) colour boundary */
+function clipAt(g, axis, c) {
+  const P = g.attributes.position;
+  const N = g.attributes.normal;
+  const ix = g.index;
+  const n = ix ? ix.count : P.count;
+  const pos = [];
+  const nor = [];
+  const vert = (i) => {
+    const v = ix ? ix.getX(i) : i;
+    return { p: [P.getX(v), P.getY(v), P.getZ(v)], n: [N.getX(v), N.getY(v), N.getZ(v)] };
+  };
+  const mix = (a, b) => {
+    const t = (c - a.p[axis]) / (b.p[axis] - a.p[axis]);
+    const q = { p: a.p.map((x, k) => x + (b.p[k] - x) * t), n: a.n.map((x, k) => x + (b.n[k] - x) * t) };
+    q.p[axis] = c;
+    const l = Math.hypot(...q.n) || 1;
+    q.n = q.n.map((x) => x / l);
+    return q;
+  };
+  const push = (...vs) => { for (const v of vs) { pos.push(...v.p); nor.push(...v.n); } };
+  for (let i = 0; i < n; i += 3) {
+    const v = [vert(i), vert(i + 1), vert(i + 2)];
+    const side = v.map((q) => q.p[axis] >= c);
+    const cnt = side.filter(Boolean).length;
+    if (cnt === 0 || cnt === 3) { push(...v); continue; }
+    // rotate so the lone vertex is first
+    const lone = side.findIndex((sd, k) => sd === (cnt === 1) && side.filter((x) => x === sd).length === 1);
+    const a = v[lone], b = v[(lone + 1) % 3], d = v[(lone + 2) % 3];
+    const ab = mix(a, b), ad = mix(a, d);
+    push(a, ab, ad);
+    push(ab, b, d);
+    push(ab, d, ad);
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  return out;
+}
+/** flat colour per triangle from its centroid (vertex colour attribute) */
+function paintTris(g, fn) {
+  const P = g.attributes.position;
+  const col = new Float32Array(P.count * 3);
+  for (let i = 0; i < P.count; i += 3) {
+    const cx = (P.getX(i) + P.getX(i + 1) + P.getX(i + 2)) / 3;
+    const cy = (P.getY(i) + P.getY(i + 1) + P.getY(i + 2)) / 3;
+    const cz = (P.getZ(i) + P.getZ(i + 1) + P.getZ(i + 2)) / 3;
+    const N = g.attributes.normal;
+    const c = rc(fn(cx, cy, cz, (N.getX(i) + N.getX(i + 1) + N.getX(i + 2)) / 3, (N.getY(i) + N.getY(i + 1) + N.getY(i + 2)) / 3, (N.getZ(i) + N.getZ(i + 1) + N.getZ(i + 2)) / 3));
+    for (let k = 0; k < 3; k++) { col[(i + k) * 3] = c.r; col[(i + k) * 3 + 1] = c.g; col[(i + k) * 3 + 2] = c.b; }
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
 }
 
 function weld(g) {
@@ -676,15 +740,16 @@ function buildSuit(hero, spec, { lite, withTag, collar }) {
     { y: 0.3, xc: -0.055, rx: 0.112, rz: 0.17 }, { y: 0.43, xc: -0.085, rx: 0.105, rz: 0.2 },
     { y: 0.5, xc: -0.1, rx: 0.08, rz: 0.17 }, { y: 0.54, xc: -0.105, rx: 0.058, rz: 0.075 },
   ];
-  parts.push({
-    g: loftY(secs, { radial: ra(16) }),
-    c: (x, y, z, nx, ny, nz) => {
-      const az = Math.abs(nz);
-      if (y > 0.04 && y < 0.46 && az > 0.62) return sc.panel;
-      if (y > 0.04 && y < 0.46 && az > 0.5) return sc.pipe;
-      return tmp.copy(sc.main);
-    },
+  const torso = loftY(secs, { radial: ra(24) });
+  if (!torso.attributes.normal) torso.computeVertexNormals();
+  const flat = paintTris(clipAt(torso, 1, -99), (x, y, z, nx, ny, nz) => {
+    const az = Math.abs(nz) / (Math.hypot(nx, ny, nz) || 1);
+    if (y > 0.04 && y < 0.46 && az > 0.7) return sc.panel;
+    if (y > 0.04 && y < 0.46 && az > 0.58) return sc.pipe;
+    return sc.main;
   });
+  torso.dispose();
+  parts.push({ g: flat, c: 'vertex' });
   // pelvis, thighs, shins, knees
   parts.push({ g: xf(sphere(0.15, ra(12), ra(8)), [0.0, 0.0, 0], [0, 0, 0], [0.78, 0.6, 1.08]), c: sc.main });
   const legSide = [];
@@ -1063,7 +1128,7 @@ export function makeCharacterReal(id, o = {}) {
   const visorPivot = new THREE.Group();
   visorPivot.name = 'visorPivot';
   helmetRoot.add(visorPivot);
-  const visorGeo = surfacePatch(-VIS.phi, VIS.phi, VIS.t0, VIS.t1, lite ? 8 : 16, lite ? 3 : 6, 1.055);
+  const visorGeo = surfacePatch(-VIS.phi, VIS.phi, VIS.t0, VIS.t1, lite ? 8 : 20, lite ? 4 : 8, 1.055, false, true);
   own.push(visorGeo);
   const visorMat = M.visor.clone();
   mats.push(visorMat);

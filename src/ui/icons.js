@@ -2,6 +2,7 @@
 // a flat kart card used as the garage preview fallback. Pure string builders (no DOM).
 
 import { coinById } from '../sim/liveries.js';
+import { emblemSvg } from '../emblems.js';
 
 const svg = (vb, body, cls = '') =>
   `<svg class="${cls}" viewBox="${vb}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">${body}</svg>`;
@@ -218,20 +219,9 @@ function glyphArt(glyph, ink, light) {
   }
 }
 
-/** Round sticker for a parody coin id. */
+/** Round emblem badge for a coin id (src/emblems.js); withTicker adds the ticker ribbon. */
 export function coinSticker(coinId, { withTicker = true } = {}) {
-  const c = coinById(coinId);
-  const ticker = esc(c.ticker);
-  return svg(
-    '0 0 100 100',
-    `<circle cx="50" cy="50" r="47" fill="${c.accent}"/>
-     <circle cx="50" cy="50" r="41" fill="${c.color}"/>
-     <circle cx="50" cy="50" r="41" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="2" stroke-dasharray="3 5"/>
-     <g transform="${withTicker ? 'translate(10 4) scale(.8)' : ''}">${glyphArt(c.glyph, c.accent, '#fff')}</g>
-     ${withTicker ? `<rect x="18" y="72" width="64" height="16" rx="8" fill="${c.accent}"/>
-     <text x="50" y="84.5" font-size="11" font-weight="900" text-anchor="middle" fill="#fff" font-family="system-ui,sans-serif">${ticker}</text>` : ''}`,
-    'be-coin'
-  );
+  return emblemSvg(coinById(coinId), { ticker: withTicker, cls: 'be-coin' });
 }
 
 /** Flat side-view kart card (garage preview fallback when no 3D preview is wired). */

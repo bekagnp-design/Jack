@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { KERB_WIDTH } from '../../sim/track.js';
 import { bannerAtlas } from './logos.js';
+import { COINS } from '../../sim/liveries.js';
 import { GeoBuilder, hex } from './builder.js';
 import { makeToonMaterial } from '../toon.js';
 
@@ -71,8 +72,14 @@ export function buildBanners(track, boards, heightAt, limits) {
   const postTop = hex('#ffd21f');
   const W = 6.4;
   const H = 1.6;
+  // The track defs only name the 8 older parody ids; boards show the whole 20-coin catalogue
+  // (render-only choice: banners never affect the sim), staggered so neighbours differ.
+  let salt = 0;
+  for (const ch of String(track.id || track.name || 'track')) salt = (salt * 31 + ch.charCodeAt(0)) >>> 0;
+  let bk = 0;
   for (const b of track.banners) {
     const i = b.i;
+    const boardCoin = COINS[(salt + bk++ * 7) % COINS.length].id;
     const side = b.side;
     const si = side < 0 ? 0 : 1;
     const wl = track.pw[i] + KERB_WIDTH + track.pr[i];
@@ -88,7 +95,7 @@ export function buildBanners(track, boards, heightAt, limits) {
     const fx = -track.nx[i] * side;
     const fz = -track.nz[i] * side;
     const cy = y + 1.0 + H / 2;
-    boards.add(x, cy, z, fx, fz, W, H, b.coin);
+    boards.add(x, cy, z, fx, fz, W, H, boardCoin);
     // posts + frame
     const rx = -fz;
     const rz = fx;

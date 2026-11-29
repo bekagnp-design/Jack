@@ -1,0 +1,67 @@
+<!doctype html>
+<html><head><meta charset="UTF-8" /><title>realistic driver close-up (dev, QA)</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#8fb2d4}canvas{display:block;width:100vw;height:100vh}</style></head>
+<body><canvas id="c"></canvas>
+<script type="module">
+  // QA page: one realistic kart + driver. ?hero=<id|index> &expr= &focus=head|torso|full &dist= &yaw= (deg, 0 = from the front)
+  // &pitch= (deg) &fov= &body= &steer= &still
+  import * as THREE from 'three';
+  import { makeKart } from '../src/render/kart-model.js';
+  import { CHARACTERS } from '../src/render/characters.js';
+  import { REAL_BODIES, REAL_BODY_CANON } from '../src/render/kart-bodies-real.js';
+  import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+  const qs = new URLSearchParams(location.search);
+  const canvas = document.getElementById('c');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(1);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color('#8fb2d4');
+  const pm = new THREE.PMREMGenerator(renderer);
+  scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.85;
+  const sun = new THREE.DirectionalLight(0xfff1d6, 2.6);
+  sun.position.set(8, 14, 6); sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024);
+  const sc = sun.shadow.camera; sc.left = -6; sc.right = 6; sc.top = 6; sc.bottom = -6; sc.near = 1; sc.far = 40; sun.shadow.bias = -0.0004;
+  scene.add(sun, new THREE.HemisphereLight(0xcfe2ff, 0x6b6a4c, 0.35));
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(40, 40).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#4a4c52', roughness: 0.9 }));
+  floor.receiveShadow = true; scene.add(floor);
+  const h = qs.get('hero') || '0';
+  const hero = /^\d+$/.test(h) ? CHARACTERS[+h % 20] : CHARACTERS.find((c) => c.id === h);
+  const rb = REAL_BODIES.find((b) => b.id === qs.get('body')) || REAL_BODIES[0];
+  const kart = makeKart({ character: hero.id, body: REAL_BODY_CANON[rb.id], color: '#d8352a', coin: hero.ticker, number: CHARACTERS.indexOf(hero) + 1 }, { hero: 'full', mode: 'realistic' });
+  scene.add(kart);
+  const ctl = kart.userData.hero;
+  if (qs.get('expr')) ctl.setExpression(qs.get('expr'), 9999);
+  if (qs.has('cheer')) ctl.cheer?.(true);
+  if (qs.has('skill')) ctl.skillPose?.(+qs.get('skill') || 0.8);
+  const camera = new THREE.PerspectiveCamera(+(qs.get('fov') || 30), 1, 0.05, 200);
+  function resize() { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+  addEventListener('resize', resize); resize();
+  const focus = qs.get('focus') || 'head';
+  const steer = +(qs.get('steer') || 0);
+  let t = 0; const v = new THREE.Vector3();
+  function frame() {
+    t += 1 / 60;
+    kart.userData.update?.({ x: 0, y: 0, z: 0, heading: 0, vx: 0, vz: 0, speed: 8, yawRate: 0, steer, slip: 0, surface: 'road', throttle: 1 }, 1 / 60);
+    kart.position.set(0, 0, 0);
+    kart.rotation.y = 0;
+    kart.updateMatrixWorld(true);
+    const helm = ctl.userData?.helmet || ctl;
+    const box = new THREE.Box3().setFromObject(focus === 'full' ? kart : helm);
+    box.getCenter(v);
+    if (focus === 'torso') { v.y -= 0.14; }
+    const dist = +(qs.get('dist') || (focus === 'head' ? 1.2 : focus === 'torso' ? 2.2 : 4));
+    const yaw = THREE.MathUtils.degToRad(+(qs.get('yaw') || 0));
+    const pit = THREE.MathUtils.degToRad(+(qs.get('pitch') || 8));
+    camera.position.set(v.x + Math.cos(yaw) * Math.cos(pit) * dist, v.y + Math.sin(pit) * dist, v.z + Math.sin(yaw) * Math.cos(pit) * dist);
+    camera.lookAt(v);
+    renderer.render(scene, camera);
+    window.__rh = { ready: true, tris: ctl.userData?.triangles, calls: ctl.userData?.drawCalls };
+    requestAnimationFrame(frame);
+  }
+  frame();
+</script></body></html>
