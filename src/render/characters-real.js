@@ -43,16 +43,27 @@ export const HELMET_SPECS = [
   { id: 'turbo', ticker: 'TURBO', shell: '#7fae3a', trim: '#e9d68a', suit: '#ff3b3b', acc: 'goggles', accessory: 'goggles strap over the visor frame + red sweatband stripe' },
   { id: 'fwog', ticker: 'FWOG', shell: '#9ad977', trim: '#eaf8cf', suit: '#ffb3c7', acc: 'eyeBumps', accessory: 'two asymmetrical eye bumps above the visor' },
   { id: 'neiro', ticker: 'NEIRO', shell: '#f4c27a', trim: '#fffaf0', suit: '#ff8fab', acc: 'fluff', accessory: 'soft round ear nubs + fluffy tuft ridge' },
-  { id: 'pnut', ticker: 'PNUT', shell: '#c8743a', trim: '#f6dcc0', suit: '#e8c07a', acc: 'tailFin', accessory: 'curved squirrel-tail fin on the helmet rear + peanut decal' },
-  { id: 'moodeng', ticker: 'MOODENG', shell: '#8f7f9a', trim: '#f2b8c6', suit: '#ffd21f', acc: 'cheeks', accessory: 'pink cheek decals + yellow ring stripe round the base' },
-  { id: 'pengu', ticker: 'PENGU', shell: '#26324a', trim: '#ffffff', suit: '#ff9f1c', acc: 'beak', accessory: 'orange beak-shaped chin spoiler + striped scarf collar' },
-  { id: 'goat', ticker: 'GOAT', shell: '#f1eee6', trim: '#c9b79a', suit: '#ffc83d', acc: 'goatHorns', accessory: 'small curled golden horns + gold crown stripe, red collar' },
-  { id: 'not', ticker: 'NOT', shell: '#ffc83d', trim: '#fff1a8', suit: '#3a8bff', acc: 'coinRing', accessory: 'blue edge-ring stripe + embossed coin disc decal on both sides' },
+  { id: 'pnut', ticker: 'PNUT', shell: '#b8602a', trim: '#f6dcc0', suit: '#f0d28a', acc: 'tailFin', hq: true, decalX: [-0.1, 0.06], accessory: 'big curled bushy squirrel tail + ear tufts + peanut decal' },
+  { id: 'moodeng', ticker: 'MOODENG', shell: '#9a8aa6', trim: '#f2b8c6', suit: '#ffd21f', acc: 'cheeks', hq: true, decalX: [-0.105, 0.045], accessory: 'round ears + pink snout pad with nostrils + blush cheeks, wide chubby head' },
+  { id: 'pengu', ticker: 'PENGU', shell: '#2e4466', trim: '#ffffff', suit: '#ff9f1c', acc: 'beak', frame: '#ff9f1c', hq: true, accessory: 'two-part orange beak on the chin guard + white cheek patches + striped scarf, white belly' },
+  { id: 'goat', ticker: 'GOAT', shell: '#f6f2e8', trim: '#e6d9bd', suit: '#d9a521', acc: 'goatHorns', hq: true, accessory: 'ridged curled golden ram horns + goatee + ear pegs + gold crown stripe, red collar' },
+  { id: 'not', ticker: 'NOT', shell: '#ffd24a', trim: '#fff1a8', suit: '#2f7be8', acc: 'coinRing', hq: true, accessory: 'upright coin fin on the crown + embossed coin discs on the sides and chest' },
   { id: 'dogs', ticker: 'DOGS', shell: '#ffffff', trim: '#1b1b1f', suit: '#38b6ff', acc: 'inkPatch', accessory: 'black ink patch decal over one eye and ear + thick outline stroke' },
-  { id: 'fart', ticker: 'FART', shell: '#9be15d', trim: '#d8f7a8', suit: '#6a3dff', acc: 'swirl', accessory: 'purple swirl decals + a small puff-shaped crest' },
+  { id: 'fart', ticker: 'FART', shell: '#9be15d', trim: '#d8f7a8', suit: '#7b4dff', acc: 'swirl', frame: '#6a3dff', hq: true, accessory: 'five-ball puff-cloud crest + purple swirl decals + stink lines' },
 ];
 export const HELMET_SPEC_BY_ID = Object.fromEntries(HELMET_SPECS.map((s) => [s.id, s]));
-const HERO_SCALE = { mew: 0.9, moodeng: 0.95, turbo: 1.08 };
+const HERO_SCALE = { mew: 0.9, turbo: 1.08 };
+/** extra helmet stretch (x, y, z) on top of the 1.08 helmet scale: chubby baby-hippo head */
+const HELMET_STRETCH = { moodeng: [1.05, 1.0, 1.12] };
+/** per-hero suit looks (flat = hard-edged panels instead of the vertex-colour gradient) */
+const SUIT_LOOK = {
+  pnut: { main: '#a9552a', pipe: '#f0d28a', glove: '#3b2314', boot: '#3b2314', belly: '#f6dcc0' },
+  moodeng: { main: '#7d6d8c', pipe: '#ff9fb5', cuff: '#ffd21f', glove: '#4a3a56', boot: '#4a3a56', belly: '#f2b8c6' },
+  pengu: { main: '#2e4466', pipe: '#ff9f1c', glove: '#ff9f1c', boot: '#ff9f1c', belly: '#ffffff' },
+  goat: { main: '#e4dccb', pipe: '#d9a521', glove: '#f6f2e8', boot: '#d9a521', belly: '#d9a521' },
+  not: { main: '#d49a14', pipe: '#ffffff', cuff: '#2f7be8', glove: '#f4f1ea', boot: '#2f7be8', belly: '#ffd75e' },
+  fart: { main: '#7fc13f', pipe: '#ffffff', cuff: '#7b4dff', glove: '#f4f1ea', boot: '#7b4dff', belly: '#d8f7a8' },
+};
 
 // ---------------------------------------------------------------------------------------
 // helmet geometry in helmet space (origin = ellipsoid centre, +x forward, +y up, +z right)
@@ -177,6 +188,64 @@ function aHorn(base, dir, bend, r, len, c, seg = 5, steps = 4) {
   return { g: mergeGeometries(parts.map((p) => p), false), c };
 }
 
+/** continuous swept tube along pts with per-point radii; returns one closed-ish geometry per segment
+ *  (rings are shared exactly, so segments can carry different colours without gaps); last gets a tip cap */
+function aSweep(pts, radii, seg = 8) {
+  const P = pts.map((q) => new THREE.Vector3(...q));
+  const n = P.length;
+  const T = P.map((q, i) => P[Math.min(n - 1, i + 1)].clone().sub(P[Math.max(0, i - 1)]).normalize());
+  let nrm = new THREE.Vector3(0, 0, 1);
+  if (Math.abs(T[0].dot(nrm)) > 0.9) nrm.set(0, 1, 0);
+  const rings = [];
+  for (let i = 0; i < n; i++) {
+    nrm = nrm.clone().addScaledVector(T[i], -nrm.dot(T[i])).normalize();
+    const bn = new THREE.Vector3().crossVectors(T[i], nrm);
+    const ring = [];
+    for (let j = 0; j < seg; j++) {
+      const a = (j / seg) * Math.PI * 2;
+      ring.push(P[i].clone().addScaledVector(nrm, Math.cos(a) * radii[i]).addScaledVector(bn, Math.sin(a) * radii[i]));
+    }
+    rings.push(ring);
+  }
+  const out = [];
+  for (let i = 0; i < n - 1; i++) {
+    const pos = [];
+    for (const q of rings[i]) pos.push(q.x, q.y, q.z);
+    for (const q of rings[i + 1]) pos.push(q.x, q.y, q.z);
+    const idx = [];
+    for (let j = 0; j < seg; j++) {
+      const a = j;
+      const b = (j + 1) % seg;
+      idx.push(a, seg + a, b, b, seg + a, seg + b);
+    }
+    if (i === n - 2) {
+      const tip = P[n - 1].clone().addScaledVector(T[n - 1], radii[n - 1] * 1.4);
+      const ti = pos.length / 3;
+      pos.push(tip.x, tip.y, tip.z);
+      for (let j = 0; j < seg; j++) idx.push(seg + j, ti, seg + ((j + 1) % seg));
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    // make sure the surface faces outwards
+    const nn = g.attributes.normal;
+    const c0 = P[i];
+    const v0 = new THREE.Vector3(pos[0], pos[1], pos[2]).sub(c0);
+    if (v0.x * nn.getX(0) + v0.y * nn.getY(0) + v0.z * nn.getZ(0) < 0) {
+      const ia = g.index.array;
+      for (let k = 0; k < ia.length; k += 3) {
+        const t = ia[k + 1];
+        ia[k + 1] = ia[k + 2];
+        ia[k + 2] = t;
+      }
+      g.computeVertexNormals();
+    }
+    out.push(g);
+  }
+  return out;
+}
+
 const ACCESSORIES = {
   shibaCrest(s) {
     const o = [];
@@ -294,33 +363,92 @@ const ACCESSORIES = {
     return o;
   },
   tailFin(s) {
-    const o = [aHorn([-0.14, 0.0, 0], [-0.7, 0.5, 0], [0.9, 0.7, 0], 0.07, 0.15, s.shell, 7, 5)];
-    o.push(aDisc(Math.PI / 2 + 0.1, 0.2, 0.026, '#e8c07a', 1.013, 1.6));
-    o.push(aDisc(-Math.PI / 2 - 0.1, 0.2, 0.026, '#e8c07a', 1.013, 1.6));
+    // big curled bushy squirrel tail: chained ellipsoids rising behind the crown and curling forward
+    const pts = [[-0.14, 0.02, 0.05], [-0.18, 0.05, 0.057], [-0.215, 0.09, 0.064], [-0.235, 0.135, 0.07], [-0.235, 0.18, 0.073], [-0.215, 0.222, 0.07], [-0.18, 0.248, 0.064], [-0.14, 0.258, 0.055], [-0.105, 0.252, 0.042]];
+    const cols = [s.shell, s.shell, s.shell, '#7a3d18', s.shell, '#7a3d18', s.trim, s.trim, s.trim];
+    const o = pts.map((q, i) => aBall([q[0], q[1], 0], q[2], cols[i], [1, 1, 0.92], 9, 6));
+    for (const z of [-1, 1]) {
+      // ear tufts + inner ear
+      o.push(aBall(onShell(E(z * 0.9, 1.05), 1.0), 0.036, s.shell, [1, 1.15, 0.8], 8, 6));
+      o.push({ g: xf(sphere(0.02, 7, 5), onShell(E(z * 0.9, 1.05), 1.03), [0, 0, 0], [0.5, 0.9, 0.7]), c: s.trim });
+      // peanut: two lobes (horizontal figure 8) with a brown outline, below the ticker
+      const py = -0.2;
+      const pl = (dp) => z * (Math.PI / 2 + 0.3 + dp);
+      // peanut shell: three overlapping lobes (big, waist, big) outlined, then filled on top
+      const lobes = [[-0.13, 0.034], [0.0, 0.026], [0.13, 0.031]];
+      for (const [dp, r] of lobes) o.push(aDisc(pl(dp), py, r + 0.006, '#8a4b22', 1.012, 1, 12));
+      for (const [dp, r] of lobes) o.push(aDisc(pl(dp), py, r, '#e8c07a', 1.03, 1, 12));
+      o.push(aDisc(pl(-0.13), py + 0.005, 0.008, '#c99a55', 1.036, 1, 6), aDisc(pl(0.13), py - 0.004, 0.008, '#c99a55', 1.036, 1, 6));
+    }
     return o;
   },
   cheeks(s) {
-    const o = [aBand(-0.6, 0.06, s.suit, -Math.PI, Math.PI, 36, 1.012)];
+    const o = [];
+    // wide pink snout pad on the chin guard with two nostrils
+    o.push(aBall([0.19, -0.062, 0], 0.05, '#f2b8c6', [0.8, 0.62, 1.75], 12, 8));
     for (const z of [-1, 1]) {
-      o.push(aDisc(z * 1.05, -0.28, 0.034, '#ff9fb5', 1.014, 1.2));
+      o.push(aBall([0.226, -0.045, z * 0.024], 0.0085, '#4a2a3a', [1, 1, 1], 6, 5));
+      // round ears with pink inner
+      const ep = onShell(E(z * 1.0, 1.0), 1.0);
+      o.push({ g: xf(sphere(0.042, 10, 7), ep, [0, 0, 0], [1, 1, 0.6]), c: s.shell });
+      o.push({ g: xf(sphere(0.026, 8, 6), onShell(E(z * 1.0, 1.0), 1.025), [0, 0, 0], [0.9, 0.9, 0.5]), c: '#f2b8c6' });
+      // blush cheek + highlight, clearly visible below the visor edge
+      o.push(aDisc(z * 1.3, -0.17, 0.05, '#ff8fae', 1.014, 1.15, 12));
+      o.push(aDisc(z * 1.3 - z * 0.05, -0.14, 0.016, '#ffd0de', 1.018, 1, 8));
     }
     return o;
   },
   beak(s) {
-    return [aCone([0.17, -0.1, 0], [1, -0.18, 0], 0.036, 0.075, '#ff9f1c', 6, 0.8)];
+    // two-part beak under the visor on the chin guard + white cheek patches
+    const o = [
+      aCone([0.165, -0.05, 0], [1, -0.12, 0], 0.052, 0.12, '#ff9f1c', 10, 0.7),
+      aCone([0.165, -0.082, 0], [1, -0.06, 0], 0.042, 0.095, '#e07b00', 8, 0.6),
+    ];
+    for (const z of [-1, 1]) o.push(aDisc(z * 1.3, -0.03, 0.042, '#ffffff', 1.014, 1.0, 12));
+    return o;
   },
   goatHorns(s) {
     const o = [];
-    for (const z of [-1, 1]) o.push(aHorn([0.0, 0.1, z * 0.085], [0.0, 1, z * 0.35], [-0.6, 0.0, z * 0.9], 0.026, 0.14, '#f2c24d', 6, 5));
+    for (const z of [-1, 1]) {
+      // ram horn: C-curve rising, sweeping back and curling down/out; ridged, tip lighter
+      const base = [0.012, 0.085, z * 0.085];
+      const R = 0.075;
+      const steps = 12;
+      const pts = [];
+      for (let i = 0; i <= steps; i++) {
+        const a = (i / steps) * Math.PI * 0.95;
+        pts.push([base[0] - R * (1 - Math.cos(a)) * 1.05, base[1] + R * Math.sin(a) * 1.15, base[2] + z * 0.04 * Math.sin(a * 0.9)]);
+      }
+      const radii = pts.map((_, i) => 0.04 * Math.pow(1 - i / steps, 0.85) + 0.007);
+      aSweep(pts, radii, 9).forEach((g, i) => o.push({ g, c: i >= steps - 2 ? '#ffe27a' : i % 2 ? '#f2c24d' : '#c99a1e' }));
+      // gold collar over the base seam
+      o.push({ g: tube([base[0], base[1] - 0.02, base[2]], [base[0], base[1] + 0.012, base[2]], 0.05, 10, 0.044), c: '#c99a1e' });
+      // ear peg
+      o.push({ g: xf(sphere(0.042, 9, 6), onShell(E(z * 1.7, -0.2), 1.14), [0, 0, z * 0.25], [1.5, 0.4, 1.0]), c: '#e6d9bd' });
+    }
+    // goatee under the chin guard
+    o.push(aCone([0.165, -0.1, 0], [0.2, -1, 0], 0.03, 0.065, '#f1eee6', 7, 1.0));
     o.push(aCrown(0.4, Math.PI - 0.35, 0.02, '#f2c24d', 22));
     return o;
   },
   coinRing(s) {
-    const o = [aBand(-0.5, 0.035, '#3a8bff', -Math.PI, Math.PI, 36)];
+    const o = [];
+    // upright coin fin on the crown (reads from every angle) with a blue rim and embossed face
+    const cy = HR.y * 0.98 + 0.042;
+    o.push({ g: xf(cyl(0.07, 0.07, 0.014, 20), [-0.02, cy, 0], [Math.PI / 2, 0, 0]), c: '#ffd75e' });
+    o.push({ g: xf(new THREE.TorusGeometry(0.07, 0.0105, 6, 22), [-0.02, cy, 0]), c: '#2f7be8' });
     for (const z of [-1, 1]) {
-      o.push(aDisc(z * Math.PI / 2, 0.04, 0.06, '#3a8bff', 1.012, 1, 14));
-      o.push(aDisc(z * Math.PI / 2, 0.04, 0.05, '#e2a91d', 1.016, 1, 14));
-      o.push(aDisc(z * Math.PI / 2, 0.04, 0.032, '#ffd75e', 1.02, 1, 12));
+      o.push({ g: xf(new THREE.TorusGeometry(0.047, 0.005, 5, 18), [-0.02, cy, z * 0.0085]), c: '#e2a91d' });
+      o.push({ g: xf(cyl(0.032, 0.032, 0.004, 14), [-0.02, cy, z * 0.0085], [Math.PI / 2, 0, 0]), c: '#ffb61e' });
+    }
+    // neck of the fin: a short stem into the shell
+    o.push({ g: tube([-0.02, HR.y * 0.9, 0], [-0.02, cy - 0.03, 0], 0.012, 6), c: '#e2a91d' });
+    // side coin decals, below the ticker band
+    for (const z of [-1, 1]) {
+      o.push(aDisc(z * (Math.PI / 2 + 0.05), -0.4, 0.066, '#2f7be8', 1.012, 1, 16));
+      o.push(aDisc(z * (Math.PI / 2 + 0.05), -0.4, 0.056, '#e2a91d', 1.016, 1, 16));
+      o.push(aDisc(z * (Math.PI / 2 + 0.05), -0.4, 0.04, '#ffd75e', 1.02, 1, 14));
+      o.push(aDisc(z * (Math.PI / 2 + 0.05), -0.4, 0.02, '#ffb61e', 1.024, 1, 10));
     }
     return o;
   },
@@ -333,17 +461,33 @@ const ACCESSORIES = {
   },
   swirl(s) {
     const o = [];
+    // purple swirl above the ticker band on both sides
     for (const z of [-1, 1]) {
       const pts = [];
-      for (let i = 0; i <= 22; i++) {
-        const t = i / 22;
-        const a = t * 5.2;
-        const rr = 0.012 + t * 0.075;
-        pts.push(onShell([HR.x * (0.02 + rr * Math.cos(a) * 1.6), HR.y * (0.35 + rr * Math.sin(a) * 1.7), z * HR.z * 0.99]));
+      for (let i = 0; i <= 26; i++) {
+        const t = i / 26;
+        const a = t * 8.4;
+        const rr = 0.007 + t * 0.03;
+        pts.push(onShell([-0.005 + z * 0 + rr * Math.cos(a) * 1.0, HR.y * 0.8 + rr * Math.sin(a) * 1.0, z * HR.z * 0.99]));
       }
-      o.push(aRibbon(pts, 0.009, s.suit, 1.014));
+      o.push(aRibbon(pts, 0.0065, '#6a3dff', 1.02));
     }
-    for (const [x, y, r] of [[0.0, 0.0, 0.034], [0.04, 0.012, 0.026], [-0.04, 0.012, 0.026]]) o.push(aBall([x, HR.y * 1.02 + y, 0], r, s.trim, [1, 0.9, 1], 7, 5));
+    // five-ball puff cloud crest on the crown
+    const crest = [[-0.1, 0.05, -0.02, '#e8ffc0'], [-0.05, 0.065, 0.022, '#e8ffc0'], [0.0, 0.075, -0.01, '#ffffff'], [0.05, 0.065, 0.02, '#e8ffc0'], [0.1, 0.05, -0.018, '#e8ffc0']];
+    for (const [x, r, zz, c] of crest) o.push(aBall([x * 0.9 - 0.01, HR.y * 0.92 + r * 0.7, zz], r, c, [1, 0.9, 1], 10, 7));
+    // drifting puffs behind the helmet
+    o.push(aBall([-0.19, 0.05, 0.03], 0.032, '#d8f7a8', [1, 0.9, 1], 8, 6));
+    o.push(aBall([-0.215, 0.1, -0.03], 0.022, '#ffffff', [1, 0.9, 1], 8, 6));
+    // stink lines: three short wavy strokes rising behind the crown
+    for (const zz of [-0.06, 0, 0.06]) {
+      let prev = null;
+      for (let i = 0; i <= 6; i++) {
+        const t = i / 6;
+        const q = [-0.215 - 0.012 * t, 0.13 + 0.12 * t, zz + Math.sin(t * 7 + zz * 30) * 0.024];
+        if (prev) o.push({ g: tube(prev, q, 0.012 * (1 - t * 0.5), 5, 0.012 * (1 - t * 0.5 - 0.08)), c: '#e4ffa8' });
+        prev = q;
+      }
+    }
     return o;
   },
 };
@@ -448,7 +592,7 @@ function surfacePatch(phi0, phi1, th0, th1, nu, nv, lift, flipU = false) {
 }
 
 /** Decal patch on the helmet side (z sign) / back mapped to an atlas rect. */
-function helmetDecal(kind, rect, lift = 1.008) {
+function helmetDecal(kind, rect, lift = 1.008, xr = [-0.1, 0.09]) {
   const nx = 7;
   const ny = 3;
   const pos = [];
@@ -461,7 +605,7 @@ function helmetDecal(kind, rect, lift = 1.008) {
       const v = j / ny;
       let p;
       if (kind === 'right' || kind === 'left') {
-        const x = -0.1 + 0.19 * (kind === 'right' ? u : 1 - u);
+        const x = xr[0] + (xr[1] - xr[0]) * (kind === 'right' ? u : 1 - u);
         const y = 0.018 + 0.062 * v;
         const zz = HR.z * Math.sqrt(Math.max(0.01, 1 - (x / HR.x) ** 2 - (y / HR.y) ** 2));
         p = [x * lift, y, (kind === 'right' ? 1 : -1) * zz * lift];
@@ -510,8 +654,8 @@ function helmetDecal(kind, rect, lift = 1.008) {
 }
 
 function buildShell(spec, { lite, withDecals, frameColor }) {
-  const ws = lite ? 16 : 30;
-  const hs = lite ? 9 : 18;
+  const ws = lite ? 16 : spec.hq ? 36 : 30;
+  const hs = lite ? 9 : spec.hq ? 22 : 18;
   const g = new THREE.SphereGeometry(1, ws, hs);
   const p = g.attributes.position;
   for (let i = 0; i < p.count; i++) {
@@ -545,7 +689,8 @@ function buildShell(spec, { lite, withDecals, frameColor }) {
   const parts = [{
     g: shell,
     c: (x, y, z) => {
-      const t = sstep(-0.062, -0.088, y) * sstep(0.03, 0.07, x);
+      // hq heroes get a crisp chin-guard edge (narrow transition) instead of a foggy wedge
+      const t = spec.hq ? sstep(-0.066, -0.072, y) * sstep(0.045, 0.051, x) : sstep(-0.062, -0.088, y) * sstep(0.03, 0.07, x);
       return tmp.copy(base).lerp(trim, t);
     },
   }];
@@ -567,7 +712,7 @@ function buildShell(spec, { lite, withDecals, frameColor }) {
   const acc = ACCESSORIES[spec.acc];
   if (acc) for (const part of acc(spec)) parts.push(part);
   if (withDecals) {
-    parts.push(helmetDecal('right', AT.ticker), helmetDecal('left', AT.ticker), helmetDecal('back', AT.ticker, 1.01));
+    parts.push(helmetDecal('right', AT.ticker, 1.008, spec.decalX), helmetDecal('left', AT.ticker, 1.008, spec.decalX), helmetDecal('back', AT.ticker, 1.01));
   }
   return mergeReal(parts, AT_WHITE);
 }
@@ -655,7 +800,7 @@ function suitColors(hero, spec) {
   // very bright heroes (white / cream) would glare: tone them down a touch
   const l = lum(main);
   if (l > 0.62) main.multiplyScalar(0.78);
-  return {
+  const out = {
     main,
     panel: new THREE.Color(hero.colors.second).multiplyScalar(0.85),
     pipe: new THREE.Color(hero.colors.accent === '#111111' ? spec.suit : hero.colors.accent),
@@ -663,11 +808,24 @@ function suitColors(hero, spec) {
     glove: new THREE.Color('#202228'),
     boot: new THREE.Color('#23242a'),
   };
+  const look = SUIT_LOOK[hero.id];
+  if (look) {
+    // hand-picked flat palette: no vertex gradients, hard-edged panels added as geometry
+    out.main = new THREE.Color(look.main);
+    out.pipe = new THREE.Color(look.pipe);
+    out.glove = new THREE.Color(look.glove);
+    out.boot = new THREE.Color(look.boot);
+    out.dark = new THREE.Color(look.main).multiplyScalar(0.55);
+    if (look.cuff) out.cuff = new THREE.Color(look.cuff);
+    out.flat = true;
+  }
+  return out;
 }
 
 function buildSuit(hero, spec, { lite, withTag, collar }) {
   const sc = suitColors(hero, spec);
-  const ra = (n) => (lite ? Math.max(5, Math.round(n * 0.55)) : n);
+  const hq = !!spec.hq && !lite;
+  const ra = (n) => (lite ? Math.max(5, Math.round(n * 0.55)) : hq ? Math.round(n * 1.25) : n);
   const parts = [];
   const tmp = new THREE.Color();
   // torso
@@ -679,6 +837,7 @@ function buildSuit(hero, spec, { lite, withTag, collar }) {
   parts.push({
     g: loftY(secs, { radial: ra(16) }),
     c: (x, y, z, nx, ny, nz) => {
+      if (sc.flat) return sc.main;
       const az = Math.abs(nz);
       if (y > 0.04 && y < 0.46 && az > 0.62) return sc.panel;
       if (y > 0.04 && y < 0.46 && az > 0.5) return sc.pipe;
@@ -692,12 +851,23 @@ function buildSuit(hero, spec, { lite, withTag, collar }) {
     const hip = [0.0, 0.0, s * 0.085];
     const knee = [0.37, 0.19, s * 0.125];
     const ankle = [0.6, -0.02, s * 0.095];
-    parts.push({ g: tube(hip, knee, 0.076, ra(8), 0.058), c: sc.main });
-    parts.push({ g: tube(knee, ankle, 0.056, ra(8), 0.044), c: sc.main });
-    parts.push({ g: dotAt(knee, 0.062, ra(8)), c: sc.main });
+    if (hq) {
+      // matched radii at the joints + a knee ball and ankle sleeve that fully cover the seams
+      parts.push({ g: tube(hip, knee, 0.076, ra(8), 0.062), c: sc.main });
+      parts.push({ g: tube(knee, ankle, 0.062, ra(8), 0.046), c: sc.main });
+      parts.push({ g: xf(sphere(0.07, 14, 9), [knee[0], knee[1] + 0.004, knee[2] + s * 0.004]), c: sc.main });
+      const ad = new THREE.Vector3(ankle[0] - knee[0], ankle[1] - knee[1], ankle[2] - knee[2]).normalize();
+      const a0 = [ankle[0] - ad.x * 0.035, ankle[1] - ad.y * 0.035, ankle[2] - ad.z * 0.035];
+      const a1 = [ankle[0] + ad.x * 0.03, ankle[1] + ad.y * 0.03, ankle[2] + ad.z * 0.03];
+      parts.push({ g: tube(a0, a1, 0.052, ra(8), 0.052), c: sc.pipe });
+    } else {
+      parts.push({ g: tube(hip, knee, 0.076, ra(8), 0.058), c: sc.main });
+      parts.push({ g: tube(knee, ankle, 0.056, ra(8), 0.044), c: sc.main });
+      parts.push({ g: dotAt(knee, 0.062, ra(8)), c: sc.main });
+    }
     parts.push({ g: dotAt(hip, 0.078, ra(8)), c: sc.main });
     // leg stripe
-    parts.push({ g: tube([0.1, 0.05, s * 0.165], [0.34, 0.2, s * 0.185], 0.012, 4), c: sc.pipe });
+    parts.push({ g: hq ? tube([0.1, 0.05, s * 0.158], [0.34, 0.2, s * 0.178], 0.011, 5) : tube([0.1, 0.05, s * 0.165], [0.34, 0.2, s * 0.185], 0.012, 4), c: sc.pipe });
     // boots: rounded box + sole + toe
     parts.push({ g: xf(roundBox(0.2, 0.075, 0.095, 0.03, 2), [ankle[0] + 0.05, ankle[1] - 0.02, ankle[2]], [0, 0, 0.12]), c: sc.boot });
     parts.push({ g: xf(roundBox(0.215, 0.018, 0.1, 0.008, 1), [ankle[0] + 0.052, ankle[1] - 0.065, ankle[2]], [0, 0, 0.12]), c: sc.pipe });
@@ -725,15 +895,27 @@ const dotAt = (p, r, seg) => xf(sphere(r, seg, Math.max(4, Math.round(seg * 0.7)
 /** per-hero extras on the suit (scarf, bell, red collar...) */
 function suitExtras(spec) {
   const o = [];
+  const look = SUIT_LOOK[spec.id];
+  if (look && look.belly) {
+    // hard-edged chest/belly panel as real geometry (centre on the torso front, slightly proud)
+    const rx = spec.id === 'not' ? 0.012 : 0.05;
+    o.push({ g: xf(sphere(1, 14, 9), [0.028, 0.27, 0], [0, 0, 0.16], [rx, 0.165, spec.id === 'goat' ? 0.1 : 0.115]), c: look.belly });
+  }
+  if (spec.id === 'not') {
+    // embossed coin on the chest
+    o.push({ g: xf(cyl(0.062, 0.062, 0.012, 20), [0.07, 0.29, 0], [0, 0, -Math.PI / 2 + 0.2]), c: '#ffd75e' });
+    o.push({ g: xf(new THREE.TorusGeometry(0.062, 0.008, 5, 20), [0.077, 0.29, 0], [0, Math.PI / 2, 0.2]), c: '#2f7be8' });
+    o.push({ g: xf(cyl(0.036, 0.036, 0.016, 14), [0.073, 0.29, 0], [0, 0, -Math.PI / 2 + 0.2]), c: '#ffb61e' });
+  }
   if (spec.id === 'pengu') {
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
-      o.push({ g: xf(new THREE.TorusGeometry(0.075, 0.016, 5, 8, Math.PI * 2 / 6 * 1.05), [NECK[0], 0.57, 0], [Math.PI / 2, 0, a]), c: i % 2 ? '#ffffff' : '#ff9f1c' });
+      o.push({ g: xf(new THREE.TorusGeometry(0.085, 0.026, 6, 8, Math.PI * 2 / 6 * 1.05), [NECK[0], 0.555, 0], [Math.PI / 2, 0, a]), c: i % 2 ? '#ffffff' : '#ff9f1c' });
     }
   } else if (spec.id === 'popcat') {
     o.push({ g: xf(sphere(0.02, 7, 5), [NECK[0] + 0.07, 0.55, 0.0]), c: '#f2c24d' });
   } else if (spec.id === 'goat') {
-    o.push({ g: xf(new THREE.TorusGeometry(0.073, 0.018, 5, 12), [NECK[0], 0.572, 0], [Math.PI / 2, 0, 0]), c: '#c4392e' });
+    o.push({ g: xf(new THREE.TorusGeometry(0.082, 0.03, 6, 14), [NECK[0], 0.56, 0], [Math.PI / 2, 0, 0]), c: '#c4392e' });
   } else if (spec.id === 'mew') {
     o.push({ g: xf(new THREE.TorusGeometry(0.07, 0.014, 5, 12), [NECK[0], 0.572, 0], [Math.PI / 2, 0, 0]), c: '#7cc7ff' });
   } else if (spec.id === 'brett') {
@@ -746,7 +928,7 @@ function suitExtras(spec) {
 // arms: ONE dynamic geometry (2 arms x [upper, fore + glove]); vertices re-posed per update
 function buildArmRig(hero, spec, { lite }) {
   const sc = suitColors(hero, spec);
-  const seg = lite ? 5 : 8;
+  const seg = lite ? 5 : spec.hq ? 10 : 8;
   const pieces = [];
   const mk = (kind, side) => {
     const parts = [];
@@ -763,7 +945,7 @@ function buildArmRig(hero, spec, { lite }) {
       g.rotateZ(-Math.PI / 2);
       g.translate(FORE / 2, 0, 0);
       parts.push({ g, c: sc.main });
-      parts.push({ g: tube([FORE - 0.07, 0, 0], [FORE - 0.02, 0, 0], 0.041, seg, 0.04), c: sc.pipe });
+      parts.push({ g: tube([FORE - 0.07, 0, 0], [FORE - 0.02, 0, 0], 0.041, seg, 0.04), c: sc.cuff || sc.pipe });
       // glove: cuff + palm block + curled fingers + thumb
       parts.push({ g: xf(roundBox(0.085, 0.07, 0.078, 0.025, 2), [FORE + 0.025, 0, 0]), c: sc.glove });
       parts.push({ g: xf(roundBox(0.045, 0.034, 0.07, 0.014, 1), [FORE + 0.075, -0.016, 0]), c: sc.glove });
@@ -1045,6 +1227,7 @@ export function makeCharacterReal(id, o = {}) {
   helmetRoot.name = 'helmetRoot';
   helmetRoot.position.set(...HEAD_OFF);
   helmetRoot.scale.setScalar(1.08);
+  if (HELMET_STRETCH[hero.id]) helmetRoot.scale.set(1.08 * HELMET_STRETCH[hero.id][0], 1.08 * HELMET_STRETCH[hero.id][1], 1.08 * HELMET_STRETCH[hero.id][2]);
   head.add(helmetRoot);
   const shellGeo = buildShell(spec, { lite, withDecals: !!atlas && !lite, frameColor: spec.frame });
   own.push(shellGeo);
