@@ -65,6 +65,11 @@ export function createOnline({ ui, hooks = {} }) {
   let attempt = 0; // cancels stale joins (back pressed while connecting)
   let inRace = false;
   let status = 'idle';
+  const trail = []; // QA: recent room events (window.__game.online().trail)
+  const note = (ev, extra = '') => {
+    trail.push(`${(Date.now() % 1e6) / 1000} ${ev} ${extra}`);
+    if (trail.length > 40) trail.shift();
+  };
 
   const lobby = createLobby(ui, {
     onBack: () => (room ? leave() : exit()),
@@ -171,6 +176,14 @@ export function createOnline({ ui, hooks = {} }) {
       status = transport.status || 'online';
       lobby.status(status);
       lobby.showLobby(view());
+      // joined by code / link but nobody is there: probably a typo or an old link
+      // (checked a moment later: on a slow link the others' presence may still be on its way)
+      if (action.kind === 'join') {
+        const r = room;
+        setTimeout(() => {
+          if (room === r && !inRace && r.state().players.length < 2) lobby.toast(ui.tr('net_empty_room', { code: r.code }), 4500);
+        }, 1500);
+      }
     } catch (err) {
       if (my !== attempt) return;
       console.warn('[online] join failed', err);
@@ -189,17 +202,23 @@ export function createOnline({ ui, hooks = {} }) {
         if (!inRace) refresh();
       }),
       r.on('start', (go) => {
+        note('start', go.seed);
         inRace = true;
         lobby.closeConfirm();
         hooks.onRaceStart?.(go, { room: r, transport: t });
       }),
       r.on('lobby', () => {
-        const was = inRace;
+        note('lobby', inRace);
         inRace = false;
-        if (was) hooks.onLobby?.();
+        // always: main leaves the race / results screen if it is still on one
+        hooks.onLobby?.();
         refresh();
       }),
       r.on('waiting', () => refresh()),
+      r.on('unready', () => {
+        if (!inRace) lobby.toast(ui.tr('net_cfg_changed'));
+        refresh();
+      }),
       r.on('full', () => {
         cleanup();
         lobby.showError('full', false);
@@ -307,6 +326,7 @@ export function createOnline({ ui, hooks = {} }) {
     get name() {
       return name;
     },
+    trail,
     open() {
       if (room && room.code) return lobby.showLobby(view());
       lobby.showHome({ name });
@@ -316,12 +336,14 @@ export function createOnline({ ui, hooks = {} }) {
     },
     /** Results: the host brings everybody back; a guest goes to the lobby view locally. */
     backToLobby() {
+      note('backToLobby', inRace);
       if (!room) return lobby.showHome({ name });
       if (room.state().isHost) room.backToLobby();
       inRace = false;
       lobby.showLobby(view());
     },
     showLobby() {
+      note('showLobby', inRace);
       inRace = false;
       if (room && room.code) lobby.showLobby(view());
       else lobby.showHome({ name });

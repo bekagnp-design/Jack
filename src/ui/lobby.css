@@ -251,7 +251,11 @@
   outline: 4px solid #ffd23f;
 }
 .be-lb-coderow .is-off {
-  filter: grayscale(0.7) brightness(0.85);
+  /* clean "not yet" state: flat slate button, readable label (the grey filter turned the
+     orange into mud) */
+  background: #4a4266 !important;
+  color: #d9d0f0;
+  box-shadow: 0 5px 0 var(--ink);
   animation: none;
 }
 .be-lb-err {
@@ -355,6 +359,12 @@
   border: 3px solid var(--ink);
   box-shadow: 0 3px 0 var(--ink);
 }
+.be-lb-players.is-few {
+  grid-template-columns: 1fr;
+}
+.be-lb-players.is-few .be-lb-card.is-free {
+  grid-column: auto;
+}
 .be-lb-card.is-me {
   background: #3a3cff;
 }
@@ -419,6 +429,22 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* the invite hint on the free seat may take two lines (long in Georgian) */
+.be-lb-card.is-free .be-lb-who small {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+/* narrow phones: the room code is the title; the share buttons need the header width */
+@media (max-width: 760px) {
+  .be-lobby[data-view='lobby'] .be-head h2 {
+    display: none;
+  }
+  .be-lobby[data-view='lobby'] .be-lb-share {
+    margin-left: auto;
+  }
 }
 .be-lb-dot {
   position: absolute;
@@ -524,10 +550,12 @@
   background: var(--ta) !important;
   overflow: hidden;
   box-shadow: 0 3px 0 var(--ink);
-  opacity: 0.6;
+}
+/* not picked: only the picture is dimmed, the name stays full contrast */
+.be-lb-track:not(.is-on) .be-lb-trackart {
+  filter: saturate(0.55) brightness(0.7);
 }
 .be-lb-track.is-on {
-  opacity: 1;
   outline: 3px solid var(--tg);
   outline-offset: 1px;
 }
@@ -542,15 +570,25 @@
   object-fit: cover;
 }
 .be-lb-track b {
-  display: block;
+  flex: 1;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  min-height: 2.3em;
+  align-content: center;
   padding: 2px 4px;
-  background: rgba(27, 16, 48, 0.85);
+  background: var(--ink);
+  color: var(--paper);
   font-family: var(--comic);
   font-size: 14px;
   font-weight: 800;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.12;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.be-lb-track.is-on b {
+  color: #ffd23f;
 }
 .be-lb-cfg.is-guest .be-lb-track:not(.is-on) {
   display: none;

@@ -23,6 +23,9 @@ export const TELEPORT_DIST = 8;
 /** Adaptive delay: at most this many ticks on top of the base delay (0.6 s). */
 export const MAX_EXTRA_DELAY = 36;
 const LATE_WINDOW = 20; // arrival lateness samples kept
+/** Extrapolation turn rate: at most this (rad per tick, ~3.6 rad/s), from samples <= 3 x this many ticks apart. */
+const MAX_TURN_RATE = 0.06;
+const MAX_TURN_GAP = 10;
 
 /** Interpolation delay for a sender interval (ticks between its states): 1.5 intervals + 1. */
 export function delayFor(intervalTicks) {
@@ -102,14 +105,31 @@ export function createPuppetBuffer(opts = {}) {
         return mix(a.s, b.s, u);
       }
     }
-    // past the newest sample: extrapolate along heading at the reported speed
+    // past the newest sample: extrapolate at the reported speed along an arc that keeps
+    // the turn rate of the last two samples (a straight line drifts off on curves, and
+    // the correction when the next state arrives after a loss burst becomes a snap)
     const n = buf[buf.length - 1];
-    const dt = Math.min(t - n.tick, maxExtrap) / 60;
+    const k = Math.min(t - n.tick, maxExtrap);
     const out = { ...n.s };
     if (n.s.flags2 & PF2.RESET) return out; // under the parachute: falls straight down
-    out.x = n.s.x + Math.cos(n.s.heading) * n.s.speed * dt;
-    out.z = n.s.z + Math.sin(n.s.heading) * n.s.speed * dt;
-    out.progress = n.s.progress + n.s.speed * dt;
+    const step = n.s.speed / 60; // m per tick
+    let w = 0;
+    if (buf.length >= 2) {
+      const m = buf[buf.length - 2];
+      const gap = n.tick - m.tick;
+      if (gap > 0 && gap <= 3 * MAX_TURN_GAP && !isTeleport(m, n)) w = wrapAngle(n.s.heading - m.s.heading) / gap;
+      w = Math.max(-MAX_TURN_RATE, Math.min(MAX_TURN_RATE, w));
+    }
+    const h0 = n.s.heading;
+    if (Math.abs(w) < 1e-5) {
+      out.x = n.s.x + Math.cos(h0) * step * k;
+      out.z = n.s.z + Math.sin(h0) * step * k;
+    } else {
+      out.x = n.s.x + (step / w) * (Math.sin(h0 + w * k) - Math.sin(h0));
+      out.z = n.s.z - (step / w) * (Math.cos(h0 + w * k) - Math.cos(h0));
+      out.heading = wrapAngle(h0 + w * k);
+    }
+    out.progress = n.s.progress + step * k;
     return out;
   }
 

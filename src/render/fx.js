@@ -240,15 +240,15 @@ function dustRingTexture() {
   c.clearRect(0, 0, 128, 128);
   for (let k = 0; k < 18; k++) {
     const a = (k / 18) * Math.PI * 2;
-    const r = 46 + (k % 3) * 3;
+    const r = 50 + (k % 3) * 2;
     c.beginPath();
-    c.arc(64 + Math.cos(a) * r, 64 + Math.sin(a) * r, 12 + (k % 2) * 4, 0, Math.PI * 2);
-    c.fillStyle = 'rgba(255,250,240,0.95)';
+    c.arc(64 + Math.cos(a) * r, 64 + Math.sin(a) * r, 8 + (k % 2) * 3, 0, Math.PI * 2);
+    c.fillStyle = 'rgba(255,250,240,0.8)';
     c.fill();
   }
   c.globalCompositeOperation = 'destination-out';
   c.beginPath();
-  c.arc(64, 64, 38, 0, Math.PI * 2);
+  c.arc(64, 64, 46, 0, Math.PI * 2); // a thin lumpy ring, not a flat grey disc on the road
   c.fill();
   c.globalCompositeOperation = 'source-over';
   return canvasTex(cv);
@@ -1670,7 +1670,7 @@ export function createFx(scene, opts = {}) {
       if (r.t >= 1) continue;
       const e = 1 - (1 - r.t) ** 3;
       setM(dustRings, nr, r.x, r.y + 0.06, r.z, 0, r.t, 0, r.r * (0.35 + 0.75 * e));
-      ringAlpha.array[nr] = 1 - r.t * r.t;
+      ringAlpha.array[nr] = (1 - r.t) * (1 - 0.4 * r.t);
       nr++;
     }
     dustRings.count = nr;

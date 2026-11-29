@@ -304,6 +304,8 @@ export function createLobby(ui, handlers = {}) {
     const free = Math.max(0, Math.min(8, 8) - v.players.length);
     if (free > 0) cards.push(`<div class="be-lb-card is-free"><span class="be-lb-free">+</span><span class="be-lb-who"><b>${esc(tr('net_empty_slot'))}</b><small>${esc(tr('net_invite'))}</small></span></div>`);
     setHTML($('players'), cards.join(''));
+    // up to 3 players: one wide card per row (names and status are not cut); more: 2 columns
+    $('players').classList.toggle('is-few', v.players.length <= 3);
     // me
     const myH = HEROES.find((x) => x.id === v.myHero) || HEROES[0];
     setHTML($('myFace'), heroFace(myH, 'be-face'));
@@ -366,14 +368,14 @@ export function createLobby(ui, handlers = {}) {
     renderBanner();
   }
 
-  function toast(text) {
+  function toast(text, ms = 2400) {
     const t = $('toast');
     setText(t, text);
     t.classList.remove('is-on');
     void t.offsetWidth;
     t.classList.add('is-on');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.remove('is-on'), 2400);
+    toastTimer = setTimeout(() => t.classList.remove('is-on'), ms);
   }
 
   function confirm(textKey, yesKey = 'net_yes') {

@@ -58,7 +58,7 @@ export const WORD_STYLE = {
 const WORD_LIFE = { 'TO THE MOON': 1.3, BOOM: 1.15 };
 const MIN_WORD_LIFE = 1.05; // fully readable for >= 0.7 s (fade starts at 72% of the life)
 const MAX_ON_SCREEN = 2; // never more than 2 words at once (the oldest yields)
-const MIN_WORD_SIZE = 0.9; // with the shader's distance growth: >= 9% of the screen height
+const MIN_WORD_SIZE = 0.9; // the shader clamps the on-screen size (>= 15% of the screen height)
 
 const MAX_WORDS = 16;
 const MAX_COINS = 96;
@@ -260,18 +260,25 @@ varying vec3 vBurst;
 varying float vAlpha;
 void main() {
   vec4 mv = modelViewMatrix * vec4(aCenter, 1.0);
-  // far bursts keep a readable on-screen size (>= ~9% of the screen height at size 0.9)
-  float grow = clamp(-mv.z / 8.0, 1.0, 7.0);
-  vec2 c = position.xy * aSize * aAnim.xy * grow;
+  // screen-space size: the word is 15%..23% of the screen height tall (and fits the band), whatever its
+  // distance (a burst right in front of the camera used to fill the whole screen, blurred)
+  float d = max(-mv.z, 0.5);
+  float ndcH = aSize.y * projectionMatrix[1][1] / d;
+  float ndcW = abs(aSize.x * projectionMatrix[0][0]) / d;
+  float k = min(clamp(ndcH, 0.3, 0.46) / max(ndcH, 1e-4), 0.84 / max(ndcW, 1e-4));
+  vec2 c = position.xy * aSize * aAnim.xy * k;
   float cr = cos(aAnim.z);
   float sr = sin(aAnim.z);
   vec2 off = vec2(c.x * cr - c.y * sr, c.x * sr + c.y * cr);
-  // the word centre stays inside the middle band of the screen: never over the HUD boxes
-  // (position/lap top-left, map top-right, item slot + pedals at the bottom corners)
+  // the whole word stays inside the comic band of the screen (ROUND3 6.1: x 28%..72%,
+  // y 18%..64% from the top): never over the HUD boxes (position/lap, map, pedals, buttons)
   vec4 cc = projectionMatrix * mv;
   float w = max(cc.w, 0.001);
-  vec2 ndc = clamp(cc.xy / w, vec2(-0.52, -0.25), vec2(0.52, 0.42));
-  gl_Position = vec4(ndc * w, cc.z, cc.w) + projectionMatrix * vec4(off, 0.0, 0.0);
+  vec2 hw = vec2(abs(aSize.x * projectionMatrix[0][0]), abs(aSize.y * projectionMatrix[1][1])) * 0.5 * k / d;
+  vec2 lo = vec2(-0.43, -0.28) + hw;
+  vec2 hi = vec2(0.43, 0.64) - hw;
+  vec2 ndc = clamp(cc.xy / w, min(lo, vec2(0.0, 0.18)), max(hi, vec2(0.0, 0.18)));
+  gl_Position = vec4(ndc * w, cc.z, cc.w) + projectionMatrix * vec4(off * (w / d), 0.0, 0.0);
   vUv = aRect.xy + vec2(position.x + 0.5, 0.5 - position.y) * aRect.zw;
   vText = aTextCol;
   vBurst = aBurstCol;

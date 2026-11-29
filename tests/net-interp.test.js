@@ -167,3 +167,24 @@ test('puppets: remote items spawn once, hit only local karts, remote hits / skil
   assert.ok(!p.puppet);
   assert.equal(p.botSkill, 0.8);
 });
+
+test('extrapolation follows the turn of the last two samples (arc, not a straight line)', async () => {
+  const { createPuppetBuffer: mk } = await import('../src/net/interp.js');
+  const R = 30;
+  const v = 24; // m/s
+  const w = v / 60 / R; // rad per tick
+  const at = (t) => ({ x: R * Math.sin(w * t), z: R - R * Math.cos(w * t), y: 0, heading: w * t, speed: v, steer: 0, slip: 0, lap: 1, progress: (v / 60) * t, flags: 0, flags2: 0 });
+  const buf = mk({ delay: 7, maxExtrap: 24 });
+  buf.push(0, at(0));
+  buf.push(4, at(4));
+  const p = buf.target(4 + 20); // 20 ticks past the newest state
+  const truth = at(24);
+  assert.ok(Math.hypot(p.x - truth.x, p.z - truth.z) < 0.05, `on the arc (${p.x.toFixed(2)}, ${p.z.toFixed(2)})`);
+  assert.ok(Math.abs(p.heading - truth.heading) < 1e-6);
+  // a straight run stays straight; a teleport between the samples gives no turn
+  const s = mk({ delay: 7, maxExtrap: 24 });
+  s.push(0, { ...at(0), heading: 0 });
+  s.push(4, { ...at(0), x: 1.6, heading: 0 });
+  const q = s.target(14);
+  assert.ok(Math.abs(q.z - 0) < 1e-9 && Math.abs(q.x - (1.6 + 4)) < 1e-6);
+});

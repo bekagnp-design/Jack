@@ -1,6 +1,9 @@
 # Burn & Earn: architecture and contracts
 
-Read `DECISIONS.md` first. Art direction and the cartoon-overhaul render contracts live in `ART.md`. This file is the binding contract between modules. If you need
+Read `DECISIONS.md` first. Art direction and the cartoon-overhaul render contracts live in `ART.md`.
+Round 3 (pedals, RESET, hero skills, ball, HUD boxes, text rules) is specified in `ROUND3.md`,
+online rooms in `NETCODE.md`; where those are more specific than this file, they win.
+This file is the binding contract between modules. If you need
 to change a contract, change it here as well and keep the old shape working.
 
 Stack: Vite 5, vanilla JS ES modules, three.js 0.169, Node 22 for tests (`node --test`).
@@ -12,6 +15,7 @@ Scripts: `npm run dev` / `build` / `preview` / `test`. `BASE_PATH` env sets the 
 ```
 index.html              landscape viewport, #app > canvas#game + div#ui, Telegram WebApp script
 src/main.js             wiring + fixed-tick loop (integration owner)
+src/online.js           "Play with friends" glue (lazy chunk): room + lobby view; see NETCODE.md
 src/lineup.js           bot line-up: 7 other heroes + varied bodies from the race seed (cosmetic)
 src/sim/                DETERMINISTIC simulation, runs in browser and in Node (server replay)
   math.js               deterministic math: q(), sin/cos LUT, atan/atan2, wrapAngle, vec2 ...
@@ -28,6 +32,10 @@ src/sim/                DETERMINISTIC simulation, runs in browser and in Node (s
   ai.js                 botInput(state, kart)
   items.js              pickupBoxes, useItem, stepItems, rollItem, hitKart
   replay.js             input log codec, record()/run(), verify()
+  skills.js             round 3: HERO_IDS, SKILLS, HERO_SKILL, skill charge / use / step (ROUND3 4)
+  reset.js              round 3: RESET parachute drop + auto-reset detectors (ROUND3 3)
+  lineup.js             pickBotLineup(seed, playerSel) (own mulberry stream), KART_BODY_IDS
+  puppet.js             online only: remote karts as puppets, remote items / hits / skills
 src/render/             three.js renderer (reads snapshots only)
   index.js              createRenderer(canvas, track, opts)
   kart-model.js         makeKart(livery, {hero:'lite'|'full'}) -> THREE.Group (player = 'full')
@@ -41,12 +49,24 @@ src/render/             three.js renderer (reads snapshots only)
   characters.js         20 driver heroes (CHARACTERS, makeCharacter)      -- contract in ART.md
   kart-bodies.js        8 cosmetic kart bodies (makeKartBody)             -- contract in ART.md
   comic.js              comic FX: BOOM/REKT bursts, coin rain, confetti   -- contract in ART.md
+                        (words are clamped in the vertex shader to 15-23 % of the screen
+                        height and kept whole inside the comic band, never over the HUD)
+  skills-fx.js          hero skill visuals (bat, tongue, traps, parachute...) -- ROUND3 7.2
+  name-tags.js          rival name tags (see "Render extras" below)
   fx.js                 particles (smoke, fire, sparks), skids, shields, blasts; renderer.event(e)
   preview.js            garage 3D card: createKartPreview(host, livery) (own small WebGL view)
   world/                track scenery per theme (world/themes/{lake,moon,city}), barriers,
                         gantry/grandstands, props
-src/ui/index.js         DOM overlay: menu, garage, HUD, touch buttons, results
+src/ui/index.js         DOM overlay: menu, garage, settings, HUD, results (+ ui.css)
+  controls.js           touch (pointer events, multi-touch) + keyboard -> getInput()
+  layout.js             HUD boxes of ROUND3 6.1 as data (layoutRects), tested for overlap
+  minimap.js, icons.js, i18n.js (en + ka), roster.js (heroes / bodies for the garage),
+  format.js (times, ordinals, settings defaults), telegram.js (WebApp helpers)
+src/ui/lobby.js         online lobby screens (view only; driven by src/online.js)
 src/audio/index.js      Web Audio: engine, sfx, music (procedural)
+src/net/                online rooms (lazy chunk; supabase-js a further lazy chunk): config,
+                        transport (Supabase / BroadcastChannel / memory), protocol, room,
+                        interp, race-net -- contracts in NETCODE.md
 tests/*.test.js         node:test suites
 ```
 
@@ -192,7 +212,7 @@ Event = { type, ... }   // types and payloads: constants.js EVENT_TYPES
 ```
 createRace({seed, track (Track or TrackDef), player:{livery, name}, botCount=7, laps?,
             playerGridSlot? (default last)}) -> RaceState
-step(state, input) -> state       // exactly one tick; input = {left, right, useItem, lookBack}
+step(state, input) -> state       // exactly one tick; Input below (round 3: ROUND3.md 1.1)
 snapshot(state) -> Snapshot       // plain copy: {tick, phase, laps, countdownTicks, positions,
                                   //   karts:[render fields incl. lookBack, itemCooldown], items,
                                   //   boxes:[{id,x,y,z,active}],
@@ -203,7 +223,13 @@ makeResult(state) -> RaceResult   // {seed, ticks, order, finishTicks[], playerR
 stateHash(state) -> 8-hex string
 
 Input = {left:bool, right:bool, useItem:bool, lookBack?:bool (missing = false),
-         steer?: -1..1 (analog, overrides left/right), throttle?: 0..1 (default 1 = auto-accelerate)}
+         gas?:bool (missing = auto-gas), brake?:bool|0..1, useSkill?:bool (edge), reset?:bool (edge),
+         steer?: -1..1 (analog, overrides left/right), throttle?: 0..1 (overrides gas)}
+Replay byte (ROUND3 1.2, `REPLAY_VERSION = 2`): bit0 left, bit1 right, bit2 useItem, bit3
+lookBack, bit4 gas, bit5 brake, bit6 useSkill, bit7 reset; header `{v: 2, seed, track, livery,
+log, hash}`. A log without `v` is version 1 and replays as auto-gas. Honest limit: v1 logs replay
+under the current (round 3) rules, so hashes of races recorded before round 3 are not reproduced
+bit for bit (none were stored).
 
 Look back: while input.lookBack is held the chase camera faces backward (render reads
 snapshot kart.lookBack) and a ROCKET used on that tick is fired backward
@@ -247,9 +273,21 @@ createUI(root, {onStart(livery, trackId), onRestart(), onMenu(), onToggleMusic(o
   showResults(result), getInput() -> {left, right, useItem, lookBack}, getLivery(), setLivery(l)
 }
 ```
+Round 3 (ROUND3.md 6.5, current): `getInput() -> {left, right, gas, brake, useItem, useSkill,
+lookBack, reset}` (all explicit; `useItem` / `useSkill` / `reset` true for one poll per press;
+all false while paused; Auto gas setting sends `gas = !brake`), `event(e, playerId)`,
+`layoutRects(w, h)`, `setTrack(track)`, `drawMap(snap, playerId)` (minimap only: used during
+the online "Get ready" wait, before `updateHud` runs).
+Online extras (round 3): handlers `netAvailable`, `onFriends()`, `onNetLobby()`, `onNetLeave()`;
+methods `tr(key, vars)`, `addScreen(name, el, back)`, `showScreen(name)`, `setOnline(on, {isHost,
+note})` (results: lobby / leave instead of retry / garage), `netNote(text, kind)` (HUD note);
+`showResults(result)` with `result.online` records no local stats.
 `getInput()` is polled once per sim tick; `useItem` is true for exactly one poll per press;
 `lookBack` is true while the look-back button (or Q / B) is held.
-Landscape layout (default "pair"): ◀ ▶ bottom-left; the big round SPELL button (>= 84 px,
+Round-3 HUD (current): exact boxes in ROUND3.md 6.1 / `ui/layout.js`: ◀ ▶ bottom-left; GAS
+(biggest) + BRAKE bottom-right, ITEM above GAS, SKILL left of ITEM, look-back under the
+minimap, RESET + pause top-right. The "pair" / "split" setting was replaced by Auto gas.
+Older (round 2) text, kept for history: landscape layout (default "pair"): ◀ ▶ bottom-left; the big round SPELL button (>= 84 px,
 item icon + name, "?" when empty, roll on pickup, pulse when ready, cooldown ring)
 bottom-right; the look-back mirror button just above it (same right thumb). "split" layout:
 ▶ bottom-right, spell above it, look-back left of the spell. All controls are cartoon ink
@@ -297,7 +335,10 @@ directory argument). Sim modules must stay importable in Node (no DOM).
   - QA only (they change sim state outside the input log, so such a race no longer
     verifies): `chargeSkill()` fills the skill meter, `giveItem(name)` sets the held item
   - `lastReplay` -> `{v: 2, seed, track, livery, log, hash}`
-- URL: `?lang=ka|en` forces the UI language (also without `?test=1`).
+  - `online()` online room / race view (NETCODE.md "Integration checklist"), `render(on)`
+    stops / resumes the 3D draw (sim + UI keep running; for several pages on one software GPU)
+- URL: `?lang=ka|en` forces the UI language (also without `?test=1`). `?net=local`
+  (BroadcastChannel rooms between tabs, `&netloss=0.2&netlag=120`), `?net=off`, `?room=CODE`.
 - Every sim tick in the real loop and in `__game.tick` goes through `simTick(input)`, so
   the input log (replay) stays complete.
 - Recipe used for the final check: `npm run build`, `npx vite preview --port <port>`,
@@ -305,6 +346,14 @@ directory argument). Sim modules must stay importable in Node (no DOM).
   `__game.start('lake')`, then `__game.tick(300)` in a loop until `state().finished`.
   Chromium needs `--use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist`
   in a GPU-less sandbox; frame rate there is meaningless.
+- Final round-3 check (Nov 2026, `shots-kart/final3-*.png`): a full 3-lap Lake Forest race
+  driven only by CDP touch (GAS held, steer from `__BE.steerHint()`, real item / skill /
+  RESET taps, look-back held while firing) finished, and its `lastReplay` verified in Node
+  with `replay.verify` (same hash, rank and finish tick). Taps while `itemCooldown > 0`
+  (right after a pickup) or while spinning are ignored by design. Then two `?net=local`
+  pages (one Georgian) raced 2 laps to identical results and back to the lobby.
+  Note for scripts: the steering loop stops while a screenshot is taken, so the kart can
+  run wide then; that is the harness, not the game.
 - Real multi-touch from Playwright: `context.newCDPSession(page)` and
   `Input.dispatchTouchEvent` (`touchStart` lists every active point; `touchEnd` lists only
   the point(s) being RELEASED, otherwise Chrome lifts the wrong finger). Hold GAS with id 1,

@@ -256,3 +256,34 @@ test('late joiner during a race waits politely for the next one; GO carries the 
   await until(() => !late.state().waiting, 1000, 'race over');
   assert.equal(waited, 0, 'no GO was seen by the late joiner');
 });
+
+test('the host changing track / laps un-readies the guests (once), not on join', async (t) => {
+  roomSalt++;
+  const host = mkRoom('Host');
+  const g = mkRoom('Guest');
+  t.after(async () => {
+    await g.leave();
+    await host.leave();
+  });
+  await host.create();
+  host.setConfig({ track: 'moon', laps: 2 });
+  await g.join(host.code);
+  await until(() => g.state().cfg.track === 'moon', 2000, 'guest sees the config');
+  const unready = [];
+  g.on('unready', (c) => unready.push(c.track));
+  g.setReady(true);
+  await until(() => host.state().allReady, 2000, 'guest ready on the host');
+  assert.deepEqual(unready, [], 'joining / readying is no config change');
+  host.setConfig({ laps: 2 }); // same config: nothing happens
+  await wait(150);
+  assert.equal(g.state().players.find((p) => p.isMe).ready, true);
+  host.setConfig({ track: 'city' });
+  await until(() => g.state().cfg.track === 'city', 2000, 'new track');
+  await until(() => !host.state().allReady, 2000, 'host sees the guest not ready');
+  assert.equal(g.state().players.find((p) => p.isMe).ready, false);
+  assert.deepEqual(unready, ['city']);
+  // not ready: a further change does not fire again
+  host.setConfig({ laps: 4 });
+  await until(() => g.state().cfg.laps === 4, 2000, 'laps');
+  assert.deepEqual(unready, ['city']);
+});

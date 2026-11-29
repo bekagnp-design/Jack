@@ -61,13 +61,21 @@ import { REALTIME_EVENTS_PER_SEC, ROOM_BUDGET_SHARE } from './config.js';
 
 export const DEFAULT_HZ = 15; // own kart state rate (bots: half of it)
 export const MIN_HZ = 3;
-export const EVENT_REPEAT = 2; // every event tuple is sent in two messages (loss tolerance)
+export const EVENT_REPEAT = 3; // every event tuple is sent in three messages (loss tolerance: 20 % loss -> 0.8 % lost)
 export const FINISH_EVERY = 4; // a finish is repeated in every 4th state message after that
 export const EXTRA_EV_GAP = 64; // ticks between overflow 'ev' messages (< 1/s)
 export const MAX_MSGS_PER_SEC = 24; // hard budget per client (NETCODE.md: < 25/s)
 export const RESULTS_REPEAT = 5; // host sends the final standings 5 times ...
 export const RESULTS_GAP = 60; // ... one second apart
 export const SILENT_GONE_TICKS = 600; // a human silent for 10 s no longer holds the race end
+/**
+ * A human missing from presence becomes a bot only after this long (ms), or at once on
+ * their BYE: a reconnect (mobile network switch, Supabase presence leave + join) must not
+ * hand a live player's kart to the host's bot brain for the rest of the race.
+ */
+export const LEAVE_GRACE_MS = 3000;
+/** Puppets extrapolate (along their turn arc) at least this many ticks before holding: a 30 % loss burst + 200 ms lag otherwise ends in a snap. */
+export const EXTRAP_MIN_TICKS = 24;
 
 /**
  * State send rate for a room: 15 Hz on local / memory transports; on Supabase as much as
@@ -194,7 +202,7 @@ export function createNetRace(opts) {
   const buffers = new Array(8).fill(null);
   const makeBuffer = (slot) => {
     const iv = kinds[slot] === 'bot' ? botInterval : stateInterval;
-    return createPuppetBuffer({ delay: delayFor(iv), maxExtrap: 2 * iv + 4 });
+    return createPuppetBuffer({ delay: delayFor(iv), maxExtrap: Math.max(EXTRAP_MIN_TICKS, 2 * iv + 4) });
   };
   for (let s = 0; s < 8; s++) if (kinds[s] !== 'me') buffers[s] = makeBuffer(s);
 
@@ -233,30 +241,102 @@ export function createNetRace(opts) {
     transport.on(MSG.BOTS, (d, from) => inbox.push({ t: MSG.BOTS, d, from })),
     transport.on(MSG.EVENTS, (d, from) => inbox.push({ t: MSG.EVENTS, d, from })),
     transport.on(MSG.RESULTS, (d, from) => inbox.push({ t: MSG.RESULTS, d, from })),
+    transport.on(MSG.BYE, (_d, from) => {
+      byes.add(from);
+      checkDepartures();
+    }),
     transport.on('presence', (list) => onPresence(list)),
     transport.on('status', (s) => emit('status', s)),
   ];
 
+  // presence bookkeeping: who is listed now, since when a racer is missing, who said bye
+  const present = new Set(Object.keys(grid));
+  const lastMeta = new Map(); // peer -> last presence meta (election of a briefly missing host)
+  const absentSince = new Array(8).fill(null);
+  const byes = new Set();
+  const departed = new Array(8).fill(false);
+
   function onPresence(list) {
     if (disposed) return;
-    const ids = new Set(list.map((p) => p.id));
-    // departures: humans become bots (simulated by the host from where they are)
+    present.clear();
+    for (const p of list) {
+      present.add(p.id);
+      if (p.id in grid) lastMeta.set(p.id, p);
+    }
+    const t = now();
     for (let s = 0; s < 8; s++) {
-      if (kinds[s] !== 'human' || ids.has(peerOfSlot[s])) continue;
+      const peer = peerOfSlot[s];
+      if (!peer || s === mySlot) continue;
+      if (present.has(peer)) absentSince[s] = null;
+      else if (absentSince[s] === null) absentSince[s] = t;
+    }
+    checkDepartures();
+  }
+
+  /** Missing humans past the grace (or who said bye) become bots; then elect the host. */
+  function checkDepartures() {
+    if (disposed) return;
+    const t = now();
+    for (let s = 0; s < 8; s++) {
+      if (kinds[s] !== 'human' || absentSince[s] === null) continue;
+      const peer = peerOfSlot[s];
+      if (!byes.has(peer) && t - absentSince[s] < LEAVE_GRACE_MS) continue;
+      // departure: the human becomes a bot (simulated by the host from where they are)
       kinds[s] = 'bot';
+      departed[s] = true;
       const k = race.karts[kartOf(s)];
       k.puppetGone = true;
       if (k.puppet) k.puppet = 'bot';
-      emit('left', { peerId: peerOfSlot[s], slot: s, kartId: k.id });
+      emit('left', { peerId: peer, slot: s, kartId: k.id });
     }
-    const racers = list.filter((p) => p.id in grid);
+    elect();
+  }
+
+  /** Host = earliest joiner among the racers still here (listed, or missing < the grace). */
+  function elect() {
+    const racers = [];
+    for (const id of Object.keys(grid)) {
+      const s = grid[id];
+      const here = id === selfId || (kinds[s] === 'human' && (present.has(id) || absentSince[s] !== null));
+      if (!here) continue;
+      racers.push(lastMeta.get(id) || (id === selfId && transport.me) || { id, joinedAt: Infinity });
+    }
     const nh = electHost(racers);
     if (nh && nh !== hostId) {
       const prev = hostId;
+      const wasHost = isHost();
       hostId = nh;
+      if (wasHost && !isHost()) dropBots();
       emit('host', { hostId, prev });
     }
     if (isHost()) adoptBots();
+  }
+
+  /** A departed human is back (same peer: a reconnect, not a reload): their kart again. */
+  function rejoin(s) {
+    const k = race.karts[kartOf(s)];
+    if (k.finished && !k.puppet) return; // the host's bot already finished it: keep that
+    kinds[s] = 'human';
+    departed[s] = false;
+    absentSince[s] = null;
+    byes.delete(peerOfSlot[s]);
+    if (!k.puppet) makePuppet(race, k.id, { kind: 'human' });
+    else k.puppet = 'human';
+    k.puppetGone = false;
+    buffers[s] = makeBuffer(s);
+    emit('back', { peerId: peerOfSlot[s], slot: s, kartId: k.id });
+    elect(); // a returning earlier joiner is the host again
+  }
+
+  /** No longer the host (the real host is back after I lost sight of it): bots are puppets again. */
+  function dropBots() {
+    for (let s = 0; s < 8; s++) {
+      if (kinds[s] !== 'bot' || s === mySlot) continue;
+      const k = race.karts[kartOf(s)];
+      if (k.puppet || k.finished) continue;
+      makePuppet(race, k.id, { kind: 'bot', botSkill: k.botSkill });
+      buffers[s] = makeBuffer(s);
+    }
   }
 
   /** As host: simulate every bot slot locally (first race start, migration, departures). */
@@ -315,6 +395,7 @@ export function createNetRace(opts) {
         const msg = decodeStateMsg(m.d);
         if (!msg) continue;
         const tick = unwrapTick(msg.state.tick, race.tick);
+        if (kinds[fromSlot] === 'bot' && departed[fromSlot] && present.has(m.from) && !byes.has(m.from)) rejoin(fromSlot);
         if (kinds[fromSlot] === 'human') {
           buffers[fromSlot].push(tick, msg.state, race.tick);
           const k = race.karts[kartOf(fromSlot)];
@@ -690,6 +771,7 @@ export function createNetRace(opts) {
 
   // ---------------------------------------------------------------- per tick
   function beforeTick(input) {
+    if (absentSince.some((a) => a !== null)) checkDepartures();
     drainInbox();
     const display = race.tick + 1;
     for (let s = 0; s < 8; s++) {
@@ -756,6 +838,7 @@ export function createNetRace(opts) {
     },
     /** After the race (step() no longer advances): keep the network going (results). */
     poll() {
+      if (absentSince.some((a) => a !== null)) checkDepartures();
       drainInbox();
       afterTick();
     },

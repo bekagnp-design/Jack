@@ -185,3 +185,95 @@ test('shared clock: ticksDue follows the start time; rates fit the Supabase budg
   for (const x of nets) x.dispose();
   hub.advance(10);
 });
+
+test('a guest reconnecting mid-race stays human; one gone longer becomes a bot and is human again on return', async () => {
+  const { hub, nets, transports } = await setup({ loss: 0.05, seed: 2024 });
+  const [host, b, c] = nets;
+  const cSlot = c.mySlot;
+  const kind = (n) => n.remoteKarts().find((r) => r.slot === cSlot);
+  const left = [];
+  const back = [];
+  host.onEvent((type, d) => (type === 'left' ? left.push(d.slot) : type === 'back' ? back.push(d.slot) : null));
+  let phase = 0;
+  let at = 0;
+  const drop = () => {
+    transports[2].leave();
+    transports[2].room = null;
+  };
+  const rejoin = () => transports[2].join('RACE01', PROFILES[2]);
+  const seen = [];
+  run(hub, nets, {
+    until: () => [host, b, c].every((n) => n.standings().final),
+    onFrame: (t) => {
+      const tick = host.race.tick;
+      if (phase === 0 && tick >= 600) {
+        phase = 1;
+        at = t;
+        drop(); // a short reconnect (1.2 s, under LEAVE_GRACE_MS)
+      } else if (phase === 1 && t - at >= 1200) {
+        phase = 2;
+        rejoin();
+      } else if (phase === 2 && t - at >= 3000) {
+        phase = 3;
+        seen.push(['short', kind(host).kind, kind(host).simulatedHere, kind(b).kind]);
+        at = t;
+        drop(); // a long drop (5 s): a bot takes over
+      } else if (phase === 3 && t - at >= 5000) {
+        phase = 4;
+        seen.push(['long', kind(host).kind, kind(host).simulatedHere, kind(b).kind]);
+        rejoin();
+        at = t;
+      } else if (phase === 4 && t - at >= 1500) {
+        phase = 5;
+        seen.push(['back', kind(host).kind, kind(host).simulatedHere, kind(b).kind]);
+      }
+    },
+  });
+  assert.deepEqual(seen, [
+    ['short', 'human', false, 'human'],
+    ['long', 'bot', true, 'bot'],
+    ['back', 'human', false, 'human'],
+  ]);
+  assert.deepEqual(left, [cSlot]);
+  assert.deepEqual(back, [cSlot]);
+  // C never stopped driving its own kart and finished; everyone agrees on the standings
+  assert.equal(c.race.karts[c.race.playerId].finished, true);
+  assert.equal(key(b.standings()), key(host.standings()));
+  assert.equal(key(c.standings()), key(host.standings()));
+  for (const n of nets) n.dispose();
+});
+
+test('the host losing sight of everybody for a while hands the bots back when the room reappears', async () => {
+  const { hub, nets, transports } = await setup({ loss: 0.05, seed: 31337 });
+  const [host, b, c] = nets;
+  const hosts = [];
+  b.onEvent((type, d) => type === 'host' && hosts.push(d.hostId));
+  let phase = 0;
+  let at = 0;
+  run(hub, nets, {
+    until: () => [host, b, c].every((n) => n.standings().final),
+    onFrame: (t) => {
+      if (phase === 0 && host.race.tick >= 600) {
+        phase = 1;
+        at = t;
+        // B is cut off (its socket reconnects for 5 s): it sees nobody, everybody misses it
+        transports[1].leave();
+        transports[1].room = null;
+        transports[1].list = [transports[1].me];
+        transports[1]._emit('presence', [{ ...transports[1].me }]);
+      } else if (phase === 1 && t - at >= 5000) {
+        phase = 2;
+        assert.equal(b.isHost(), true, 'alone, B simulates the bots');
+        transports[1].join('RACE01', PROFILES[1]);
+      }
+    },
+  });
+  assert.equal(phase, 2);
+  assert.equal(b.isHost(), false);
+  assert.deepEqual(hosts, ['bbbbbb', 'aaaaaa']);
+  const bot = b.race.karts[b.kartOf(0)];
+  assert.ok(bot.puppet === 'bot' || bot.finished, 'bots are the host\'s puppets again on B');
+  assert.equal(key(b.standings()), key(host.standings()));
+  assert.equal(key(c.standings()), key(host.standings()));
+  for (const n of nets) n.dispose();
+});

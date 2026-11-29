@@ -325,7 +325,7 @@ async function loadOnline() {
       hooks: {
         onRaceStart: (go, ctx) => startOnlineRace(go, ctx),
         onLobby: () => {
-          // the host took everybody back to the lobby
+          // the host took everybody back to the lobby (also emitted on the host itself)
           if (net || ui.screen === 'results' || ui.screen === 'hud') leaveNetRace();
           online.showLobby();
         },
@@ -425,6 +425,7 @@ function netFrame() {
   }
   if (ms > 0) {
     ui.netNote(`${ui.tr('net_get_ready')} ${Math.ceil(ms / 1000)}`, 'big');
+    ui.drawMap?.(curSnap, PLAYER_ID);
     return 1;
   }
   if (ui.screen === 'hud') {
@@ -832,6 +833,7 @@ if (TEST_MODE) {
         items: race && net ? race.items.map((it) => ({ id: it.id, type: it.type, owner: it.owner, net: it.net || null })) : [],
         standings: st && { final: st.final, rows: st.rows.map((r) => ({ rank: r.rank, slot: r.slot, name: r.name, isHuman: r.isHuman, finishTick: r.finishTick, estimated: r.estimated })) },
         events: netLog.slice(),
+        trail: online?.trail?.slice() ?? [],
         stats: net ? net.stats() : null,
       };
     },

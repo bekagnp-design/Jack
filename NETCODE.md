@@ -14,6 +14,9 @@ src/net/room.js        rooms: codes / links, lobby, host election + migration, c
 src/net/interp.js      puppet buffers: interpolation ~100 ms behind, extrapolation, snapping
 src/net/race-net.js    the online race core the game loop drives (no rendering / UI)
 src/sim/puppet.js      sim side: remote karts as puppets, remote items / hits / skills
+src/online.js          game glue (lazy chunk): transport + room per lobby visit, lobby view,
+                       share, start / back-to-lobby; main.js runs the race loop
+src/ui/lobby.js(.css)  lobby screens (home / join by code / connecting / error / room)
 tests/net-*.test.js    protocol, room, interp + puppets, headless 3-client races
 ```
 
@@ -52,14 +55,23 @@ Interface (all three implementations):
 `NetError.code` / friendly `message` (show the message as is, or map the code in i18n):
 `unavailable` (library failed to load / not configured), `unreachable` (join timed out
 after 10 s, e.g. no network or supabase.co blocked), `refused` (plan limits:
-too_many_connections / tenant events), `offline` (connection lost for good), `bad_code`,
-`full`, `closed`.
+too_many_connections / too many channels / rate limits / tenant events, `isRefusal()`),
+`offline` (connection lost for good), `bad_code`, `full`, `closed` (also what a join still in
+flight ends with when `leave()` is called: back pressed while connecting never leaves a
+half-open channel or a ghost presence behind).
+
+SupabaseTransport details (QA round): `presence()` always lists me (my own entry from my
+local meta, also right after a (re)subscribe before my track is synced: a list without me
+made the room / race elect another host for a moment); `track()` is coalesced to one
+publish per 200 ms (newest meta wins; rapid ready toggling burned ~26 presence msgs/s,
+the Free plan allows 20/s per project); a track that never answers fails the join at the
+10 s join timeout.
 
 Reconnects: supabase-js reconnects the socket and rejoins the channel by itself
 (`status` -> `reconnecting` -> `online`, presence is tracked again). A channel that ends up
 `CLOSED` is rejoined with backoff 1/2/4/8/15 s; after that, or after 30 s of
 `reconnecting`, `status` becomes `offline`. The race keeps running locally meanwhile
-(puppets extrapolate 2 intervals, then hold); show a small "Reconnecting..." banner.
+(puppets extrapolate, then hold); show a small "Reconnecting..." banner.
 
 Dev / test: `?net=local` uses BroadcastChannel (two tabs of the same browser play
 together), `?netloss=0.2` drops 20 % of incoming broadcast messages (presence is never lost, as on Supabase), `?netlag=120` adds 120 ms
@@ -74,7 +86,7 @@ roomCodeFromUrl(location.search, tgStartParam)   // ?room=K7QX2M or Telegram sta
 room.link()  /  telegramShareUrl(room.link())    // share
 room.on('change', (s) => renderLobby(s))         // s = room.state()
 room.on('start', (go) => startOnlineRace(go))
-room.on('full' | 'waiting' | 'host' | 'lobby' | 'clock', ...)
+room.on('full' | 'waiting' | 'host' | 'lobby' | 'clock' | 'unready', ...)   // unready: host changed track / laps after I was ready
 room.setReady(bool); room.setProfile(patch)
 room.setConfig({ track, laps })            // host only (returns false otherwise)
 room.start({ hz })                         // host only: GO
@@ -154,14 +166,15 @@ grace timer ends its race at once (`race.phase = 'finished'`).
   skills, reset) and sends a 17-byte state at `hz` (default 15 Hz).
 - **Puppets.** Remote karts are `kart.puppet = 'human' | 'bot'` (sim/puppet.js):
   kinematic, pose from `interp.js` ~1.5 send intervals behind (7 ticks at 15 Hz, bots
-  13), extrapolated along the heading over gaps (2 intervals max, then hold), small
+  13), extrapolated over gaps along the arc of their last turn rate (at least 24 ticks,
+  `EXTRAP_MIN_TICKS`, or 2 intervals + 4, then hold), small
   corrections blended, > 6 m snapped, reset teleports never smeared. race.step skips their
   input / physics / laps; they push the local kart softly (kart.js `collidePuppet`). Flags
   carry shield / spin / boost / slow / air / gas / brake / reverse / drift / reset
   parachute / ghost / bounce / ram, so audio, FX and the parachute animate on puppets.
 - **Bots.** The host simulates them and broadcasts all of them in one message at hz/2.
   Bot looks / names are canonical (`botLooks(seed, humanHeroes)`), same on every client.
-- **Events** ride along with the next state message (each tuple twice, for loss; overflow
+- **Events** ride along with the next state message (each tuple three times, for loss; overflow
   in an extra `ev` message, < 1/s) and are re-created locally, scheduled for the moment the
   puppet that caused them is displayed: item use (rocket / oil / bomb / ball / trap with a
   network id `{owner slot, seq}`), turbo / shield, box pickups, skills, hits, bomb blasts,
@@ -177,6 +190,12 @@ grace timer ends its race at once (`race.phase = 'finished'`).
 - **Leaving.** A human who leaves becomes a bot driven by the host from where they are.
   When the host leaves, the next joiner becomes host and takes over all bots (fresh item
   ids) and the results. A human silent for 10 s no longer holds the race end.
+  A racer missing from presence is only treated as gone after `LEAVE_GRACE_MS` (3 s) or
+  at once on their BYE (`room.leave()`), so a reconnect (Supabase presence leave + join,
+  a mobile network switch) does not hand a live player's kart to the bot brain. A departed
+  racer whose states arrive again under the same peer id (a long reconnect, not a reload)
+  is human again (`'back'` event), and a client that lost sight of everybody and made
+  itself host hands the bots back (puppets again) when the earlier host reappears.
 
 ## Messages
 
@@ -256,12 +275,80 @@ fake supabase-js incl. errors / reconnects), `tests/net-room.test.js` (lobby, el
 migration, clock sync, cap, late joiner over LocalTransport), `tests/net-interp.test.js`
 (buffers, puppets, remote items / hits / skills) and `tests/net-race.test.js` (3 clients
 over the in-memory hub with 60 ms latency, 40 ms jitter, 20 % loss: identical final
-standings, budgets; host leaving mid-race).
+standings, budgets; host leaving mid-race; a guest reconnecting for 1.2 s / 5 s; a host
+cut off for 5 s) and `tests/net-supabase.test.js` (SupabaseTransport against a fake
+supabase-js: subscribe never answering / TIMED_OUT / CLOSED / CHANNEL_ERROR texts, late
+SUBSCRIBED, `leave()` while loading / subscribing / waiting for presence, a track that
+never answers, presence incl. me, track coalescing, rejoin backoff, a room on top).
+
+### Adversarial browser QA (Playwright, `?net=local`, Nov 2026)
+
+All with identical final standings on every page and everybody back in the lobby:
+6 and 8 pages in one room; a guest closing the tab mid-race and coming back with the same
+name (waits with the "race in progress" banner, races the next one); a late joiner; the
+host closing its tab mid-race (the next joiner takes over bots + results ~5 s later, then
+runs race 2 with all four); 30 % loss + 200 ms lag, two races (about one 8-16 m snap
+per 4 s sample of a remote kart; one page sometimes misses a rocket); a CPU-throttled
+(4x) guest at 1.7 fps (software GL) and a 4x-throttled host; 25 ready clicks in 1 s
+(state converges everywhere); the host changing track / laps while guests are ready
+(guests are un-readied with a toast, `'unready'`) and starting right after (everyone
+races the new track); a duplicate tab (two "Beka" cards, works); a mistyped code (you
+end up host of an empty room; a toast says nobody is there yet).
+
+Measured per page during a race (sliding 1 s windows over every BroadcastChannel post):
+host with bots ~20-22 msgs/s avg, peak 25; guests ~13-15 avg, peak 17; 8 humans (no
+bots) host 14 avg / peak 17. Largest envelopes: `st` 198 B, `go` 195 B (8 humans),
+`rs` 162 B, `ev` 156 B, `bt` 148 B, `po` 81 B, `pi` 62 B: all under 200 B. Lobby
+presence is ~1/s per member (LocalTransport heartbeat).
 
 Manual: `npm run dev`, open two tabs with `?net=local` (add `&netloss=0.2&netlag=120` to
 feel a bad network).
 
-## Integration checklist (main.js / ui)
+## Integration checklist (main.js / ui) - done
+
+All six points below are wired (round 3 online integration):
+
+- Title: "Play with friends" (cyan cartoon button under RACE; greyed with a "Coming soon"
+  badge when `!netAvailable()`, e.g. `?net=off`). `?room=CODE` or the Telegram start_param
+  `room_CODE` opens the lobby and joins straight away. `src/online.js` (+ lobby UI, room,
+  race-net) is a separate lazy chunk; supabase-js stays a further lazy chunk.
+- Lobby (`ui/lobby.js`, Georgian + English, text >= 14 px): home (editable name, default
+  Telegram first name or `Player####`, saved in `be.netname`; Create room / Join with code),
+  join (big 6-character field, any case / dashes), connecting, friendly errors
+  (`net_err_<NetError code>`: unavailable / unreachable / refused / offline / bad_code /
+  full / closed) with Try again, room: code in big letters, Share (navigator.share, else
+  copy), Telegram (t.me/share, `openTelegramLink` inside Telegram), Copy link (toast), up to
+  8 player cards (hero portrait via `heroFace`, name, ready tick, host crown, connection dot:
+  my clock RTT to the host), my hero stepper + name field, ready toggle (guests), host:
+  track (3 cards) / laps 1-5 (saved `be.netlaps`) / START (1 human: "Start with bots" +
+  confirm; not everyone ready: confirm "start anyway"). Banners: waiting (late joiner),
+  `roomFits()` false ("big rooms need the paid server"), reconnecting / connection lost.
+- Race (main.js `startOnlineRace` / `netFrame`): `createNetRace`, `ticksDue()` (<= 8 per
+  frame, up to 240 when more than 30 ticks behind, e.g. a tab back from the background),
+  `net.step` + the usual event fan-out, render alpha from the shared clock, "Get ready! N"
+  note while `msToStart() > 0`, no replay / best time / local stats online, pause only shows
+  the overlay (the clock cannot stop; tab hidden does not pause), HUD note "Reconnecting..."
+  / "Connection lost" / "Waiting for the others...", toasts for 'left' and 'host'.
+- Results: `net.onEvent('results')` -> `ui.showResults(net.result())` (friends marked);
+  online buttons: host "Back to lobby" (`room.backToLobby()`), guests "Lobby" (local lobby
+  view; they follow the host's LOBBY anyway), "Leave" (room.leave -> menu). Pause "Quit"
+  and the Telegram back button leave the room too; `pagehide` leaves the room.
+- Robustness added during integration: GO and LOBBY are re-sent after 350 / 900 ms (guests
+  dedupe), a guest still "racing" whose host's presence says lobby (5 s after GO) returns
+  too; race-net spaces its state / bot sends in wall-clock time (no bursts when a client
+  catches up many ticks in one frame); puppet buffers adapt their delay to the measured
+  arrival lateness (`interp.js`, up to +36 ticks) so a 120 ms link interpolates instead of
+  extrapolate-and-snap; events are repeated 3x; LocalTransport loss no longer drops presence.
+- QA hooks (`?test=1`): `__game.online()` (room, link, mySlot, remote karts, puppet poses,
+  items, standings, remote events seen, stats, trail), `__game.render(false)` (skip the 3D
+  draw: several pages on one software GPU), `press()` queues the edge online.
+  Playwright: one context, 3 pages 844x390 `?net=local&test=1` (A creates, B joins by link,
+  C types the code), Lake Forest 1 lap, autopilot, two races, then again with
+  `&netloss=0.2&netlag=120`: identical final standings on every page, remote kart motion
+  sampled per frame without jumps, A's rocket / skill seen on B and C.
+
+### Original checklist
+
 
 1. Menu: "Play with friends" (hidden when `!netAvailable()`): create room / join by code;
    auto-join on `roomCodeFromUrl(location.search, Telegram start_param)`.

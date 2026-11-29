@@ -20,11 +20,14 @@
 //     setPreview(fn)         // garage 3D preview hook, see handlers.preview
 //     getSettings(), setLanguage('ka'|'en'), getLanguage(), toast(text), haptic(kind), dispose()
 //     showTracks(), getTrackId(), setTrackId(id)   // track select (lake | moon | city)
+//     online: tr(key, vars), addScreen(name, el, back), showScreen(name),
+//             setOnline(on, {isHost, note}), netNote(text, kind)   (src/online.js, ui/lobby.js)
 //   }
 //   handlers: { onStart(livery, trackId), onRestart(), onMenu(), onToggleMusic(on), onToggleSfx(on),
 //     onQuality?(level), onLanguage?(lang), onPause?(paused), onLiveryChange?(livery),
 //     onToggleAutoGas?(on), volumes?: {engine: 0..1}, onVolume?(name, v), onVolumeCommit?(name, v),
 //     onTrackChange?(trackId), track?,
+//     netAvailable?: bool, onFriends?(), onNetLobby?(), onNetLeave?(),
 //     preview?(hostElement, livery) -> {update(livery), dispose()} | void }
 //   livery = garage selection {character, body, color, coin, number} (roster.js
 //   sanitizeSelection); persisted in localStorage 'be.livery', the track in 'be.track'.
@@ -376,6 +379,8 @@ export function createUI(root, handlers = {}) {
     // paint
     for (const b of colorsEl.children) b.classList.toggle('is-on', b.dataset.v.toLowerCase() === livery.color.toLowerCase());
     for (const b of coinsEl.children) b.classList.toggle('is-on', b.dataset.v === livery.coin);
+    // the sticker art's own ticker is tiny: name the picked coin next to the heading
+    setText($('coinTicker'), COINS.find((c) => c.id === livery.coin)?.ticker || '');
     setText($('num'), livery.number);
     $('numRange').value = String(livery.number);
 
@@ -1150,7 +1155,7 @@ export function createUI(root, handlers = {}) {
         return `<tr class="${r.isPlayer ? 'is-you' : ''}${r.isHuman && !r.isPlayer ? ' is-human' : ''}">
           <td><span class="be-rank r${r.rank}">${r.rank}</span></td>
           <td class="be-res-kart">${resultPortrait(r)}</td>
-          <td class="be-res-name">${escapeHtml(r.isPlayer ? (result.online ? r.name : tgUserName() || r.name) || tr('lb_you') : r.name)} <small>${r.isHuman && !r.isPlayer ? '' : '#' + (r.livery?.number ?? '')}</small></td>
+          <td class="be-res-name">${escapeHtml(r.isPlayer ? (result.online ? r.name : tgUserName() || (r.name === 'You' ? '' : r.name)) || tr('lb_you') : r.name)} <small>${r.isHuman && !r.isPlayer ? '' : '#' + (r.livery?.number ?? '')}</small></td>
           <td class="be-res-time">${time}${r.estimated ? ` <small>${tr('est')}</small>` : ''}</td>
           <td class="be-res-best">${r.bestLapTicks > 0 ? formatTime(r.bestLapTicks) : '--'}</td></tr>`;
       })
@@ -1226,6 +1231,15 @@ export function createUI(root, handlers = {}) {
     layoutRects: (w, h) => layoutRects(w, h, { autoGas: settings.autoGas }),
     getLivery: () => ({ ...livery }),
     setLivery: (l) => updateLivery(l, { silent: true }),
+    /** Draw only the minimap (online "Get ready" wait: the HUD is not updated yet, the map should not be empty). */
+    drawMap(snap, playerId = 0) {
+      const tk = getTrack();
+      if (tk && !minimap.hasTrack) {
+        minimap.setTrack(tk);
+        R.mini.classList.add('is-on');
+      }
+      if (minimap.hasTrack && snap) minimap.draw(snap, playerId);
+    },
     setTrack(tk) {
       track = tk;
       minimap.setTrack(tk);
@@ -1378,7 +1392,7 @@ const TEMPLATE = /* html */ `
       <div class="be-pane be-pane-paint be-scroll">
         <h3 data-t="colour"></h3>
         <div class="be-swatches" data-r="colors"></div>
-        <h3 data-t="coin"></h3>
+        <h3 class="be-coinhead"><span data-t="coin"></span><span class="be-ticker" data-r="coinTicker"></span></h3>
         <div class="be-coins" data-r="coins"></div>
         <h3 data-t="number"></h3>
         <div class="be-number">
@@ -1406,9 +1420,9 @@ const TEMPLATE = /* html */ `
   <div class="be-rows be-scroll">
     <div class="be-row"><span data-t="music"></span><button class="be-tog" data-a="toggle" data-k="music"><i></i><b class="be-tog-label"></b></button></div>
     <div class="be-row"><span data-t="sfx"></span><button class="be-tog" data-a="toggle" data-k="sfx"><i></i><b class="be-tog-label"></b></button></div>
-    <div class="be-row be-row-wide be-row-vol"><span data-t="engine_vol"></span><input class="be-range be-vol" data-r="engineVol" type="range" min="0" max="100" step="5" value="35" aria-label="engine volume" /><b class="be-vol-val" data-r="engineVolVal">35%</b></div>
+    <div class="be-row be-row-vol"><span data-t="engine_vol"></span><input class="be-range be-vol" data-r="engineVol" type="range" min="0" max="100" step="5" value="35" aria-label="engine volume" /><b class="be-vol-val" data-r="engineVolVal">35%</b></div>
     <div class="be-row"><span data-t="haptics"></span><button class="be-tog" data-a="toggle" data-k="haptics"><i></i><b class="be-tog-label"></b></button></div>
-    <div class="be-row be-row-hint"><span><span data-t="auto_gas"></span><small data-t="auto_gas_hint"></small></span><button class="be-tog" data-a="toggle" data-k="autoGas"><i></i><b class="be-tog-label"></b></button></div>
+    <div class="be-row be-row-wide be-row-hint"><span><span data-t="auto_gas"></span><small data-t="auto_gas_hint"></small></span><button class="be-tog" data-a="toggle" data-k="autoGas"><i></i><b class="be-tog-label"></b></button></div>
     <div class="be-row be-row-wide"><span data-t="quality"></span><div class="be-seg">
       <button data-a="quality" data-v="low" data-t="q_low"></button><button data-a="quality" data-v="medium" data-t="q_medium"></button><button data-a="quality" data-v="high" data-t="q_high"></button>
     </div></div>

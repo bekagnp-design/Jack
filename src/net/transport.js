@@ -329,6 +329,11 @@ export class SupabaseTransport extends BaseTransport {
     this._leaving = false;
     this._retry = 0;
     this._timers = new Set();
+    this.trackGapMs = opts.trackGapMs ?? 200;
+    this._lastTrack = -Infinity;
+    this._trackTimer = null;
+    this._abortSub = null;
+    this._wake = null;
   }
 
   async join(roomCode, me) {
@@ -343,18 +348,24 @@ export class SupabaseTransport extends BaseTransport {
       try {
         ({ createClient } = await this.loadClient());
       } catch (e) {
+        if (this._leaving) throw this._closedError();
         this._setStatus('offline', 'unavailable');
         throw netError('unavailable', e);
       }
+      // leave() while the library was loading: do not connect at all
+      if (this._leaving) throw this._closedError();
       this.client = createClient(this.url, this.key, {
         auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
         realtime: { params: { eventsPerSecond: this.maxPerSec } },
       });
     }
+    if (this._leaving) throw this._closedError();
     try {
       await this._subscribe();
     } catch (e) {
+      const left = this._leaving;
       await this._teardown();
+      if (left) throw this._closedError();
       this._setStatus('offline', e.code);
       throw e;
     }
@@ -365,11 +376,23 @@ export class SupabaseTransport extends BaseTransport {
         const off = this.on('presence', () => {
           this._clear(t);
           off();
+          this._wake = null;
           resolve();
         });
+        // leave() clears every timer: it must still end this wait
+        this._wake = () => {
+          off();
+          resolve();
+        };
       });
+      this._wake = null;
     }
+    if (this._leaving || !this.ch) throw this._closedError();
     this._syncPresence();
+  }
+
+  _closedError() {
+    return netError('closed');
   }
 
   /** Create the channel and wait for SUBSCRIBED (first join and manual rejoins). */
@@ -385,8 +408,15 @@ export class SupabaseTransport extends BaseTransport {
       const timer = this._timeout(() => {
         if (done) return;
         done = true;
+        this._abortSub = null;
         reject(netError('unreachable'));
       }, this.joinTimeoutMs);
+      // leave() while (re)subscribing: settle now (it clears the timeout above)
+      this._abortSub = () => {
+        if (done) return;
+        done = true;
+        reject(this._closedError());
+      };
       ch.subscribe(async (status, err) => {
         if (this.ch !== ch) return; // an old channel after a rejoin
         if (status === 'SUBSCRIBED') {
@@ -403,17 +433,19 @@ export class SupabaseTransport extends BaseTransport {
           }
           if (!done) {
             done = true;
+            this._abortSub = null;
             this._clear(timer);
-            resolve();
+            if (this._leaving) reject(this._closedError());
+            else resolve();
           }
           return;
         }
         if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
           if (!done) {
             done = true;
+            this._abortSub = null;
             this._clear(timer);
-            const text = String((err && err.message) || err || '');
-            reject(netError(/too_many|limit|tenant/i.test(text) ? 'refused' : 'unreachable', err));
+            reject(netError(isRefusal(err) ? 'refused' : 'unreachable', err));
             return;
           }
           // supabase-js retries by itself; give up after giveUpMs
@@ -430,6 +462,7 @@ export class SupabaseTransport extends BaseTransport {
           this.joined = false;
           if (!done) {
             done = true;
+            this._abortSub = null;
             this._clear(timer);
             reject(netError('unreachable'));
             return;
@@ -480,11 +513,33 @@ export class SupabaseTransport extends BaseTransport {
   track(patch) {
     if (!this.me) return;
     Object.assign(this.me, patch);
-    if (this.joined && this.ch) {
-      try {
-        this.ch.track(this.me)?.catch?.(() => {});
-      } catch {}
+    this._pushTrack();
+    // my own entry follows at once (as on LocalTransport); the others see it after the sync
+    if (this.joined && this._list.length) this._syncPresence();
+  }
+
+  /**
+   * Publish my meta, at most once per trackGapMs (the newest meta wins): rapid ready /
+   * hero toggling must not burn the project's presence budget (Free: 20 presence msgs/s).
+   * (Re)subscribing tracks this.me anyway, so nothing is lost while not joined.
+   */
+  _pushTrack(force = false) {
+    if (!this.joined || !this.ch) return;
+    const wait = this._lastTrack + this.trackGapMs - this.now();
+    if (wait > 0 && !force) {
+      if (!this._trackTimer) {
+        this._trackTimer = setTimeout(() => {
+          this._trackTimer = null;
+          this._pushTrack(true);
+        }, wait);
+        this._trackTimer.unref?.();
+      }
+      return;
     }
+    this._lastTrack = this.now();
+    try {
+      this.ch.track(this.me)?.catch?.(() => {});
+    } catch {}
   }
 
   async leave() {
@@ -492,7 +547,19 @@ export class SupabaseTransport extends BaseTransport {
     for (const t of this._timers) clearTimeout(t);
     this._timers.clear();
     this._giveUp = null;
-    if (!this.ch) return;
+    clearTimeout(this._trackTimer);
+    this._trackTimer = null;
+    // a join still in flight ends with NetError 'closed' instead of hanging
+    const abort = this._abortSub;
+    this._abortSub = null;
+    abort?.();
+    const wake = this._wake;
+    this._wake = null;
+    wake?.();
+    if (!this.ch) {
+      if (this.status !== 'idle' && this.status !== 'closed') this._setStatus('closed');
+      return;
+    }
     try {
       await this.ch.untrack();
     } catch {}
@@ -531,9 +598,20 @@ export class SupabaseTransport extends BaseTransport {
   _syncPresence() {
     if (!this.ch) return;
     const state = this.ch.presenceState() || {};
-    this._list = parsePresenceState(state);
+    // members incl. me, like every transport: right after a (re)subscribe the synced state
+    // may not hold my own (re)tracked entry yet, and a list without me would make the room
+    // and the race elect another host for a moment (and hand the bots over)
+    const list = parsePresenceState(state).filter((m) => m.id !== this.me.id);
+    list.push({ ...this.me });
+    this._list = list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     this._emit('presence', this.presence());
   }
+}
+
+/** A subscribe error caused by the plan's limits (too many connections / channels / events). */
+export function isRefusal(err) {
+  const text = String((err && (err.message || err.reason)) || err || '');
+  return /too[\s_]?many|limit|tenant|quota|capacity/i.test(text);
 }
 
 /**

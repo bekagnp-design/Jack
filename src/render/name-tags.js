@@ -4,7 +4,8 @@
 // fully visible between NEAR_FULL and FAR_FULL metres from the camera and fading out to
 // FAR_HIDE. Canvas sprite 256 x 64, 40 px weight 900 text with an 8 px ink stroke, a thin
 // colour bar in the hero accent under it. Constant size on screen (sizeAttenuation off:
-// the name is ~14 px tall on a 390 px phone screen), scaled down a little with distance;
+// the sprite is 6.8% of the view height: name text >= 14 px on a 360 px phone), a little
+// smaller with distance;
 // tags that would overlap a nearer one on screen are skipped (no pile-up on the grid).
 //
 //   createNameTags(scene, {getKartObject(id)}) -> {sync(snapshot, camera, playerId, dt), reset(), dispose(), setVisible(on)}
@@ -18,6 +19,7 @@ const NEAR_HIDE = 3.5; // m: closer than this the tag would cover the kart
 const NEAR_FULL = 6;
 const FAR_FULL = 26;
 const FAR_HIDE = 42;
+const TAG_SCREEN_H = 0.068; // sprite height as a fraction of the view height (~24 px of 360)
 const LIFT = 1.95; // m above the kart origin (over the hero's head)
 const INK = '#1b1030';
 const MAX_CHARS = 12;
@@ -135,7 +137,9 @@ export function createNameTags(scene, { getKartObject } = {}) {
       const { k, obj, d } = near[i];
       const lift0 = LIFT + ((k.resetTicks ?? 0) > 0 ? 1.4 : 0);
       tmp.set(obj.position.x, obj.position.y + lift0, obj.position.z).project(camera);
-      const h0 = 0.07 * (1 - 0.22 * Math.min(1, Math.max(0, (d - NEAR_FULL) / (FAR_HIDE - NEAR_FULL))));
+      // sprite height = TAG_SCREEN_H of the view height (fov independent), a little smaller far
+      // away: the 40 px name in the 64 px canvas stays >= 14 CSS px on a 360 px tall phone
+      const h0 = TAG_SCREEN_H * 2 * tanHalf * (1 - 0.1 * Math.min(1, Math.max(0, (d - NEAR_FULL) / (FAR_HIDE - NEAR_FULL))));
       // NDC box (sizeAttenuation off: NDC height = scale / tan(fov / 2)), width 4 x height / aspect
       const bh = h0 / tanHalf;
       const bw = (bh * 4) / (camera.aspect || 1);
@@ -154,7 +158,7 @@ export function createNameTags(scene, { getKartObject } = {}) {
       const fadeOut = d <= FAR_FULL ? 1 : Math.max(0, 1 - (d - FAR_FULL) / (FAR_HIDE - FAR_FULL));
       // (a kart hanging under the RESET parachute: the tag sits above the canopy)
       s.material.opacity = Math.max(0, Math.min(1, fadeIn * fadeOut)) * (k.finished ? 0.6 : 1);
-      // screen-space size (fraction of the view height): ~20 px tall on a 390 px screen up close
+      // screen-space size (fraction of the view height): ~24 px tall on a 360 px screen
       s.scale.set(h0 * 4, h0, 1);
       s.position.set(obj.position.x, obj.position.y + lift0, obj.position.z);
       s.visible = s.material.opacity > 0.02;

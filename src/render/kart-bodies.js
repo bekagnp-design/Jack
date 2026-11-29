@@ -915,7 +915,9 @@ const BUILDERS = {
     decals.push(['ticker', 0.84, 0.18, [-0.857, 0.68, 0], 'up', 0, 0.12]);
     const plates = [];
     sideDecals(plates, 'ticker', 0.46, 0.115, 0.04, 0.26, 0.676);
-    plates.push(['ticker', 0.56, 0.14, [-0.915, 0.47, 0], 'back']);
+    // back: the race number (the rear wing right above already shows the ticker to the
+    // chase camera; two identical ticker plates stacked read as clutter)
+    plates.push(['num', 0.2, 0.2, [-0.915, 0.43, 0], 'back']);
     return { seat: [-0.24, 0.27], steer, decals, plates };
   },
 

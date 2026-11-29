@@ -6,7 +6,9 @@
 //   room.on('change', (s) => ...)          // lobby state changed (see state())
 //   room.on('start', (go) => ...)          // race starts: {startAtLocal, seed, track, laps, hz,
 //                                          //   grid: {peerId: slot}, mySlot, hostId, players}
-//   room.on('full' | 'host' | 'lobby' | 'waiting' | 'clock', ...)
+//   room.on('full' | 'host' | 'lobby' | 'waiting' | 'clock' | 'unready', ...)
+//                                          // 'unready': the host changed track / laps after
+//                                          // I was ready; my ready was reset
 //                                          // 'waiting': a race is running that I am not in
 //                                          // (joined late): spectate the lobby until it ends
 //   room.setReady(true); room.setProfile({...}); room.setConfig({track, laps}) (host)
@@ -165,6 +167,8 @@ export function createRoom(opts) {
   let joined = false; // transport.join resolved (it waits for the first member list)
   let waiting = false; // joined while the host races: wait for the next race
   let lastWaitGo = '';
+  let hostSeenRacing = false; // host presence said 'racing' during my current race
+  let cfgSeen = false; // the current host's config has arrived (later changes un-ready me)
   let repeatTimers = [];
   /** Send now and again after REPEAT_MS (a newer repeat series cancels the older one). */
   function sendRepeated(type, d) {
@@ -252,12 +256,26 @@ export function createRoom(opts) {
         clock = { offset: 0, rtt: 0 };
       }
     } else if (host) {
-      if (host.cfg && typeof host.cfg.track === 'string') cfg = { track: host.cfg.track, laps: host.cfg.laps | 0 || DEFAULT_CFG.laps };
+      if (prevHost !== hostId) cfgSeen = false;
+      if (host.cfg && typeof host.cfg.track === 'string') {
+        const next = { track: host.cfg.track, laps: host.cfg.laps | 0 || DEFAULT_CFG.laps };
+        const changed = next.track !== cfg.track || next.laps !== cfg.laps;
+        cfg = next;
+        // the host changed track / laps after I said ready: ready again for the new race
+        if (changed && cfgSeen && me.ready && phase === 'lobby') {
+          me.ready = false;
+          transport.track({ ready: false });
+          emit('unready', { ...cfg });
+        }
+        cfgSeen = true;
+      }
       if (prevHost !== hostId) startPings();
     }
     if (prevHost && prevHost !== hostId) emit('host', hostId, prevHost);
-    // a lost LOBBY broadcast: the host's presence says it is back in the lobby
-    if (phase === 'racing' && hostId !== id && host && host.phase === 'lobby' && prevHost === hostId && lastGo && now() - lastGo.startAtLocal > 5000) {
+    // a lost LOBBY broadcast: the host's presence went racing -> lobby during my race
+    // (only a change seen during this race counts: GO may overtake the host's 'racing')
+    if (phase === 'racing' && host && host.phase === 'racing') hostSeenRacing = true;
+    if (phase === 'racing' && hostSeenRacing && hostId !== id && host && host.phase === 'lobby' && prevHost === hostId && lastGo && now() - lastGo.startAtLocal > 5000) {
       phase = 'lobby';
       waiting = false;
       emit('lobby', state());
@@ -312,8 +330,8 @@ export function createRoom(opts) {
     }
     waiting = false;
     phase = 'racing';
+    hostSeenRacing = false;
     me.ready = false;
-    transport.track({ ready: false });
     lastGo = {
       startAtLocal: d.at - clock.offset,
       startAtHost: d.at,
@@ -326,6 +344,8 @@ export function createRoom(opts) {
       hostId,
       players: state().players,
     };
+    // after lastGo / phase are set: track() can call onPresence synchronously
+    transport.track({ ready: false });
     emit('start', { ...lastGo });
     emit('change', state());
   }
