@@ -2581,3 +2581,20 @@
   .be-menu .be-logo { grid-template-columns: minmax(0, 1fr); }
 }
 .be-menu .be-menu-row .be-btn { font-size: clamp(14px, 3.4vh, 16px); padding-left: 0.25em; padding-right: 0.25em; letter-spacing: -0.01em; }
+
+/* garage driver card on very short phone screens (Safari with the tab bar: 270-320 px tall):
+   compact card so the hero name, description and skill never clip */
+@media (max-height: 330px) {
+  .be-herocard { padding: 4px 8px; gap: 3px 10px; }
+  .be-hero-face { max-height: 62px; margin-left: 42px; }
+  .be-hero-txt { gap: 2px; margin-right: 46px; }
+  .be-hero-name { font-size: 20px; -webkit-text-stroke: 4px var(--ink); }
+  .be-hero-top { gap: 6px; flex-wrap: nowrap; min-width: 0; }
+  .be-hero-top .be-ticker { flex: none; }
+  .be-hero-line { font-size: 14px; line-height: 1.15; -webkit-line-clamp: 2; }
+  .be-hero-count { top: 3px; right: 56px; font-size: 14px; }
+  .be-hero-skill { padding: 3px 10px 3px 4px; gap: 8px; }
+  .be-hero-skill-icon { width: 30px; height: 30px; padding: 3px; }
+  .be-hero-skill-txt b { font-size: 15px; }
+  .be-hero-skill-txt small { font-size: 14px; -webkit-line-clamp: 1; }
+}

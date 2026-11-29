@@ -126,6 +126,52 @@ export function createKartPreview(host, livery, opts = {}) {
   // hero's face is always on show (a full turntable spent half the time on its back).
   const YAW0 = -0.3;
   let t = 0;
+  // drag / swipe on the kart spins it by hand (full 360 degrees, with a little inertia);
+  // after a couple of idle seconds it eases back to the gentle sway
+  let userYaw = 0;
+  let spinVel = 0;
+  let dragging = false;
+  let lastX = 0;
+  let lastMove = 0;
+  let idleFor = 99;
+  let auto = 1;
+  canvas.style.touchAction = 'none';
+  canvas.style.cursor = 'grab';
+  const onDown = (e) => {
+    dragging = true;
+    lastX = e.clientX;
+    spinVel = 0;
+    idleFor = 0;
+    lastMove = performance.now();
+    try { canvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    canvas.style.cursor = 'grabbing';
+    e.preventDefault();
+  };
+  const onMove = (e) => {
+    if (!dragging) return;
+    const now = performance.now();
+    const dx = e.clientX - lastX;
+    lastX = e.clientX;
+    const d = dx * 0.012;
+    userYaw += d;
+    const dtm = Math.max(1, now - lastMove) / 1000;
+    spinVel = d / dtm * 0.6 + spinVel * 0.4;
+    lastMove = now;
+    idleFor = 0;
+    e.preventDefault();
+  };
+  const onUp = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    if (performance.now() - lastMove > 90) spinVel = 0; // finger rested before lifting: no fling
+    canvas.style.cursor = 'grab';
+    try { canvas.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+  };
+  canvas.addEventListener('pointerdown', onDown);
+  canvas.addEventListener('pointermove', onMove);
+  canvas.addEventListener('pointerup', onUp);
+  canvas.addEventListener('pointercancel', onUp);
+  canvas.addEventListener('lostpointercapture', onUp);
   const idle = { speed: 0, steer: 0, onGround: true, throttle: 0.3, place: 0 };
   function loop(now) {
     raf = requestAnimationFrame(loop);
@@ -133,7 +179,19 @@ export function createKartPreview(host, livery, opts = {}) {
     last = now;
     t += dt;
     if (kart) {
-      kart.rotation.y = YAW0 + Math.sin(t * 0.5) * 0.55;
+      if (!dragging) {
+        userYaw += spinVel * dt;
+        spinVel *= Math.pow(0.04, dt); // inertia fades in about a second
+        idleFor += dt;
+      }
+      const interacting = dragging || idleFor < 2.2;
+      auto += ((interacting ? 0 : 1) - auto) * Math.min(1, dt * 2.5);
+      if (!interacting) {
+        // wrap to the nearest turn, then ease back to the 3/4 front view
+        userYaw = ((userYaw + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+        userYaw -= userYaw * Math.min(1, dt * 1.6);
+      }
+      kart.rotation.y = YAW0 + userYaw + Math.sin(t * 0.5) * 0.55 * auto;
       // idle hero life: blink, engine bob, a little wheel wiggle
       idle.steer = Math.sin(now / 900) * 0.35;
       kart.userData.update?.(idle, dt);
@@ -158,6 +216,11 @@ export function createKartPreview(host, livery, opts = {}) {
     },
     dispose() {
       cancelAnimationFrame(raf);
+      canvas.removeEventListener('pointerdown', onDown);
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerup', onUp);
+      canvas.removeEventListener('pointercancel', onUp);
+      canvas.removeEventListener('lostpointercapture', onUp);
       ro?.disconnect();
       if (kart) kart.userData.dispose?.();
       disc.traverse((o) => {
