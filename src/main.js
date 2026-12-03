@@ -125,6 +125,8 @@ const ui = createUI(uiRoot, {
   onLanguage: () => {
     online?.applyLang();
     quick?.refreshLang();
+    // keep the KartCoin site (index.html) in the same language as the quick race
+    if (QUICK) try { localStorage.setItem('kc.lang', ui.getLanguage()); } catch {}
   },
   onStart: (livery, trackId) => startRace(livery, trackId),
   onRestart: () => (QUICK ? quickAgain() : startRace(ui.getLivery())), // same track (quick: same seed)
@@ -161,8 +163,14 @@ ui.setTrack(track);
 {
   const l = URLP.get('lang');
   if (l === 'ka' || l === 'en') ui.setLanguage(l);
-  // KartCoin is Georgian first: the quick race starts in Georgian unless a language was chosen
-  else if (QUICK && !(loadJSON('be.settings') || {}).lang) ui.setLanguage('ka');
+  // KartCoin is Georgian first: the quick race follows the site's language (localStorage kc.lang,
+  // src/site/i18n.js), else Georgian unless a game language was chosen
+  else if (QUICK) {
+    let siteLang = null;
+    try { siteLang = localStorage.getItem('kc.lang'); } catch {}
+    if (siteLang === 'ka' || siteLang === 'en') ui.setLanguage(siteLang);
+    else if (!(loadJSON('be.settings') || {}).lang) ui.setLanguage('ka');
+  }
 }
 // auto-gas is applied inside ui.getInput() (gas = !brake); main only mirrors the flag for QA
 let autoGasOn = !!ui.getSettings().autoGas;
@@ -465,10 +473,15 @@ function quickCard() {
   let newBest = false;
   if (quickOpts.daily) {
     const prev = loadJSON(K_QBEST(quickOpts.key)) || {};
-    best = Math.max(score, prev.score | 0);
+    best = finished ? Math.max(score, prev.score | 0) : prev.score | 0; // a DNF is not a daily best
     newBest = finished && score > (prev.score | 0) && (prev.score | 0) > 0;
-    if (score > (prev.score | 0)) saveJSON(K_QBEST(quickOpts.key), { score, team, at: Date.now() });
+    if (finished && score > (prev.score | 0)) saveJSON(K_QBEST(quickOpts.key), { score, team, at: Date.now() });
   }
+  // device totals for the site's "Me" screen (src/site/store.js localStats reads kc.stats {races, best})
+  const stats = loadJSON('kc.stats') || {};
+  stats.races = (Number(stats.races) || 0) + 1;
+  if (finished) stats.best = Math.max(Number(stats.best) || 0, score);
+  saveJSON('kc.stats', stats);
   return {
     finished, place, finishTicks, coins, score, team, best, newBest,
     daily: quickOpts.daily,
