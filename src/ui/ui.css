@@ -2374,6 +2374,23 @@
 .be-rotate p {
   max-width: 280px;
   margin: 0;
+  line-height: 1.35;
+}
+.be-rotate p.be-rotate-alt {
+  margin-top: -16px;
+  font-size: 15px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.62);
+}
+.be-phone svg {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 46px;
+  height: 46px;
+  margin: -25px 0 0 -23px;
+  color: var(--fire2);
+  transform: rotate(90deg);
 }
 .be-phone {
   width: 54px;

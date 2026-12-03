@@ -5,6 +5,9 @@
 //
 // Flow: title -> (garage: driver / kart body / paint) -> track select -> race -> results ->
 // retry (same track) / garage / menu.
+// KartCoin quick race (race.html?quick=1&team=PEPE&daily=1&from=site, SITE.md): no title /
+// garage; the team's hero, cartoon mode, 1 lap, daily seed + track; start card -> race ->
+// quick result card (src/quick/) -> again (same seed, no reload) / share / back to the site.
 // Not sim code: Date.now / performance.now / Math.random are fine here.
 
 import { createRace, step, snapshot } from './sim/race.js';
@@ -12,7 +15,7 @@ import { buildTrack } from './sim/track.js';
 import { trackById } from './sim/tracks/index.js';
 import { createRecorder } from './sim/replay.js';
 import { botInput } from './sim/ai.js';
-import { DT } from './sim/constants.js';
+import { DT, COUNTDOWN_TICKS } from './sim/constants.js';
 import { createRenderer } from './render/index.js';
 import { createKartPreview } from './render/preview.js';
 import { createUI } from './ui/index.js';
@@ -22,6 +25,11 @@ import { applyLineup } from './lineup.js';
 import { netAvailable } from './net/config.js';
 import { roomCodeFromUrl } from './net/room.js';
 import { getMode, setMode as storeMode, modeParam, physicsForMode } from './mode.js';
+import { parseQuickParams, teamLivery, quickRaceOptions, leagueMode } from './quick/params.js';
+import { createQuick } from './quick/index.js';
+import { submitQuick, loadLeague } from './quick/league-client.js';
+import { quickScore } from './kc/daily.js';
+import { trackInfo } from './ui/roster.js';
 
 const MAX_STEPS_PER_FRAME = 5; // avoid a spiral of death on slow phones
 const PLAYER_ID = 0;
@@ -55,13 +63,20 @@ try {
 } catch {}
 
 // ------------------------------------------------------------------ modules
+// KartCoin quick race (?quick=1): params + today's race options (seed, track, 1 lap)
+const QP = parseQuickParams(location.search);
+const QUICK = QP.quick;
+const quickOpts = QUICK ? quickRaceOptions(QP) : null;
+let quick = null; // createQuick() overlay (quick mode only, created at boot)
+let quickRun = null; // per quick race: {seed, livery, finishAt, shown, submitted, submitP, card}
 let canvas = document.getElementById('game');
 const uiRoot = document.getElementById('ui');
 // garage track select persists 'be.track' (ui/index.js); unknown ids -> Lake Forest
-let track = buildTrack(trackById(loadJSON('be.track')));
+let track = buildTrack(trackById(QUICK ? quickOpts.trackId : loadJSON('be.track')));
 const RENDER_OPTS = { maxDpr: 1.75, playerId: PLAYER_ID, governor: true }; // governor: realistic-mode stepwise auto quality (REALISM.md 3.10)
-// graphics / HUD / audio style (REALISM.md 1): ?mode= wins for this page load, else be.mode
-let curMode = modeParam(location.search) ?? getMode();
+// graphics / HUD / audio style (REALISM.md 1): ?mode= wins for this page load, else be.mode;
+// the quick race is always cartoon (Crazy Chicken Kart feel), without storing it
+let curMode = QUICK ? 'cartoon' : modeParam(location.search) ?? getMode();
 let renderer = createRenderer(canvas, track, { quality: 'medium', mode: curMode, ...RENDER_OPTS });
 const audio = createAudio();
 const URLP = new URLSearchParams(location.search);
@@ -77,7 +92,7 @@ let running = false; // sim ticking
 let paused = false;
 let resultShown = false;
 let lastReplay = null;
-let raceOpts = { physics: 'arcade' }; // option of the race on screen (replay header)
+let raceOpts = { physics: 'arcade', laps: 3 }; // options of the race on screen (replay header)
 
 // quality state
 let quality = 'medium';
@@ -106,10 +121,14 @@ const ui = createUI(uiRoot, {
   onFriends: () => openOnline(),
   onNetLobby: () => netBackToLobby(),
   onNetLeave: () => leaveOnline(),
-  onLanguage: () => online?.applyLang(),
+  quick: QUICK, // quick race: no GAS / BRAKE / look-back hints in the HUD
+  onLanguage: () => {
+    online?.applyLang();
+    quick?.refreshLang();
+  },
   onStart: (livery, trackId) => startRace(livery, trackId),
-  onRestart: () => startRace(ui.getLivery()), // same track
-  onMenu: () => (net ? leaveOnline() : goMenu()),
+  onRestart: () => (QUICK ? quickAgain() : startRace(ui.getLivery())), // same track (quick: same seed)
+  onMenu: () => (QUICK ? quickBack() : net ? leaveOnline() : goMenu()),
   onToggleMusic: (on) => audio.setMusic(on),
   onToggleSfx: (on) => audio.setSfx(on),
   onToggleAutoGas: (on) => {
@@ -142,6 +161,8 @@ ui.setTrack(track);
 {
   const l = URLP.get('lang');
   if (l === 'ka' || l === 'en') ui.setLanguage(l);
+  // KartCoin is Georgian first: the quick race starts in Georgian unless a language was chosen
+  else if (QUICK && !(loadJSON('be.settings') || {}).lang) ui.setLanguage('ka');
 }
 // auto-gas is applied inside ui.getInput() (gas = !brake); main only mirrors the flag for QA
 let autoGasOn = !!ui.getSettings().autoGas;
@@ -294,14 +315,17 @@ function switchTrack(id) {
   renderer.resize?.();
 }
 
-function startRace(livery, trackId) {
+/**
+ * @param {Object} [o] quick race: {seed, laps, hold}; hold = build the grid, wait for the start tap
+ */
+function startRace(livery, trackId, o = {}) {
   audio.unlock();
   if (trackId) switchTrack(trackId);
-  const seed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0; // future: server seed
+  const seed = o.seed ?? (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0; // future: server seed
   livery = livery || ui.getLivery();
   const physics = physicsForMode(curMode); // offline races follow the mode; carried in the replay header
-  race = createRace({ seed, track, player: { livery, name: tgUserName() || undefined }, botCount: 7, physics });
-  raceOpts = { physics };
+  race = createRace({ seed, track, player: { livery, name: tgUserName() || undefined }, botCount: 7, physics, laps: o.laps });
+  raceOpts = { physics, laps: race.laps };
   ui.setRacePhysics?.(physics);
   audio.setBody?.(livery.body);
   audio.setCamera?.(ui.getCameraMode?.());
@@ -319,8 +343,16 @@ function startRace(livery, trackId) {
   resetQualityWindow();
   renderer.reset?.();
   renderer.setCameraMode?.('chase');
-  ui.showHud();
   audio.setTrack?.(track.id);
+  if (QUICK) quickRaceCreated(livery, seed);
+  if (o.hold) {
+    // quick race: the grid behind the start card; quickBegin() starts the clock
+    running = false;
+    ui.hideAll();
+    audio.setScene?.('menu');
+    return;
+  }
+  ui.showHud();
   audio.setScene?.('race', { restart: true });
 }
 
@@ -332,6 +364,7 @@ function setPaused(on) {
     return;
   }
   paused = !!on;
+  quick?.setPaused(paused);
   acc = 0;
   last = performance.now();
   if (race.phase !== 'finished') audio.setScene?.(paused ? 'pause' : 'race');
@@ -349,7 +382,13 @@ function finishIfDone() {
     log: recorder.toBase64(),
     hash: result?.hash,
     physics: raceOpts.physics,
+    laps: raceOpts.laps,
   };
+  if (QUICK) {
+    running = false;
+    quickRaceEnded();
+    return;
+  }
   // best time per track and physics (local)
   if (result && result.playerFinishTick >= 0) {
     const best = loadJSON(K_BEST(track.id, raceOpts.physics)) || {};
@@ -369,6 +408,140 @@ function finishIfDone() {
   running = false;
   ui.showResults(result);
   audio.setScene?.('results');
+}
+
+// ------------------------------------------------------------------ quick race (KartCoin)
+const QUICK_CARD_DELAY_MS = 1500; // the FINISH banner plays before the result card
+const K_QBEST = (key) => `kc.best.${key}`; // best daily score per UTC day (local)
+
+/** startRace() hook: a fresh quick race on screen (the same seed again for AGAIN). */
+function quickRaceCreated(livery, seed) {
+  quickRun = { seed, livery, finishAt: -1, shown: false, submitted: false, submitP: null, card: null };
+  quick.raceStarted();
+}
+
+// the team's hero in its flavour kart; a livery the player saved in the garage for the same
+// hero keeps its own body / paint (the raw be.livery: never the garage's defaults)
+const quickLivery = () => teamLivery(QP.team, loadJSON('be.livery'));
+
+function quickPrepare() {
+  const livery = quickLivery();
+  startRace(livery, quickOpts.trackId, { seed: quickOpts.seed, laps: quickOpts.laps, hold: true });
+  quick.showStart({ livery, opts: quickOpts });
+  // the league client (supabase-js) loads while the start card is up, not mid-race
+  setTimeout(() => loadLeague(), 1200);
+}
+
+/** Start tap: the clock runs (the countdown 3-2-1-GO stays). */
+function quickBegin() {
+  if (!race || running || race.phase === 'finished') return;
+  audio.unlock?.();
+  acc = 0;
+  last = performance.now();
+  running = true;
+  paused = false;
+  ui.showHud();
+  audio.setScene?.('race', { restart: true });
+}
+
+/** Per frame while a quick race is on screen: ⚡ button, hints, the result card after the finish. */
+function quickFrame() {
+  if (!quick || !race || !quickRun || !curSnap) return;
+  quick.update(curSnap, PLAYER_ID);
+  const k = race.karts[PLAYER_ID];
+  if (k.finished && quickRun.finishAt < 0) quickRun.finishAt = performance.now();
+  if (!quickRun.shown && quickRun.finishAt >= 0 && performance.now() - quickRun.finishAt > QUICK_CARD_DELAY_MS) quickShowResult();
+}
+
+function quickCard() {
+  const k = race.karts[PLAYER_ID];
+  const finished = !!k.finished;
+  const place = finished ? k.place : race.result?.playerRank ?? k.place;
+  const finishTicks = finished ? k.finishTick - COUNTDOWN_TICKS : -1;
+  const coins = quick.coins;
+  const score = quickScore({ place, finishTicks, coins, laps: race.laps });
+  const team = quickRun.livery.coin;
+  let best = 0;
+  let newBest = false;
+  if (quickOpts.daily) {
+    const prev = loadJSON(K_QBEST(quickOpts.key)) || {};
+    best = Math.max(score, prev.score | 0);
+    newBest = finished && score > (prev.score | 0) && (prev.score | 0) > 0;
+    if (score > (prev.score | 0)) saveJSON(K_QBEST(quickOpts.key), { score, team, at: Date.now() });
+  }
+  return {
+    finished, place, finishTicks, coins, score, team, best, newBest,
+    daily: quickOpts.daily,
+    livery: quickRun.livery,
+    trackName: trackInfo(ui.getLanguage?.() || 'ka', track.id).name,
+  };
+}
+
+function quickShowResult() {
+  if (!quickRun || quickRun.shown) return;
+  quickRun.shown = true;
+  quickRun.card = quickCard();
+  ui.hideAll();
+  quick.showResult({ ...quickRun.card, submit: quickRun.submitted ? quickRun.submitState || 'saving' : 'saving' });
+  if (!quickRun.card.finished) quick.setSubmit('error', quick.tr('dnf'));
+  audio.setScene?.('results');
+}
+
+/** The race is over (naturally or fast-forwarded): replay header ready -> submit once. */
+function quickRaceEnded() {
+  if (!quickRun) return;
+  if (!quickRun.shown) quickShowResult();
+  quickSubmit();
+}
+
+function quickSubmit() {
+  const run = quickRun;
+  if (!run || run.submitted || !run.card) return;
+  run.submitted = true;
+  if (!run.card.finished) return; // a DNF is not a league result
+  const c = run.card;
+  run.submitP = submitQuick({
+    team: c.team,
+    score: c.score,
+    place: c.place,
+    finishMs: Math.round((c.finishTicks * 1000) / 60),
+    hash: lastReplay?.hash || race?.result?.hash || '',
+    mode: leagueMode(quickOpts),
+  }).then((r) => {
+    run.submitState = r.state;
+    if (quickRun === run && quick.state === 'result') quick.setSubmit(r.state, r.error);
+    else if (r.state === 'saved') quick.toast(quick.tr('saved'));
+    return r;
+  });
+}
+
+/** Finish the race on screen at once (headless, no fx): the result + hash are needed now. */
+function quickFinalize() {
+  if (!race || !quickRun) return;
+  if (race.phase !== 'finished' && quickRun.finishAt >= 0) {
+    while (race.phase !== 'finished') {
+      const idle = { left: false, right: false, gas: true, brake: false, useItem: false, useSkill: false, lookBack: false, reset: false };
+      recorder.push(idle);
+      step(race, idle);
+    }
+    prevSnap = curSnap = snapshot(race);
+    finishIfDone();
+  }
+}
+
+/** AGAIN: the same seed, same track, no reload (< 1 s). */
+function quickAgain() {
+  quickFinalize();
+  quick.hideResult();
+  startRace(quickRun?.livery || quickLivery(), track.id, { seed: quickOpts.seed, laps: quickOpts.laps });
+}
+
+/** BACK TO SITE: finish + submit first (up to 2.5 s), then leave. */
+async function quickBack() {
+  quickFinalize();
+  const p = quickRun?.submitP;
+  if (p) await Promise.race([p, new Promise((r) => setTimeout(r, 2500))]);
+  location.href = './';
 }
 
 // ------------------------------------------------------------------ online
@@ -622,7 +795,7 @@ function autopilotInput() {
 }
 
 function liveInput() {
-  const i = autopilot ? autopilotInput() : ui.getInput();
+  const i = autopilot ? autopilotInput() : QUICK ? quick.getInput(ui.getInput()) : ui.getInput();
   if (pendingPress) {
     i[pendingPress] = true;
     pendingPress = null;
@@ -640,9 +813,11 @@ function simTick(input) {
     audio.event(e);
     renderer.event(e);
     ui.event(e, PLAYER_ID);
+    quick?.event(e);
   }
 }
 
+let booted = 0; // frames drawn (the boot splash of race.html fades after the first ones)
 function frame(now) {
   requestAnimationFrame(frame);
   const frameMs = now - last;
@@ -666,11 +841,13 @@ function frame(now) {
     if (race.phase !== 'finished') audio.update(curSnap, PLAYER_ID);
     finishIfDone();
   }
+  if (QUICK) quickFrame();
   // the garage has its own small 3D preview: skip the big scene there (one GPU view at a time)
   if (curSnap && ui.screen !== 'garage' && !qaNoRender) {
     const alpha = netAlpha >= 0 ? netAlpha : running && !paused ? Math.min(1, acc / DT) : 1;
     renderer.setState(prevSnap, curSnap, alpha, PLAYER_ID);
   }
+  if (booted < 3 && ++booted === 3) document.getElementById('boot')?.classList.add('is-gone');
 }
 
 // ------------------------------------------------------------------ platform events
@@ -695,10 +872,21 @@ try {
 } catch {}
 
 // ------------------------------------------------------------------ boot
-makeIdleScene();
-renderer.setCameraMode?.('orbit');
-ui.showMenu();
-audio.setScene?.('menu');
+if (QUICK) {
+  quick = createQuick({
+    root: uiRoot,
+    params: QP,
+    getLang: () => ui.getLanguage?.() || 'ka',
+    setLang: (l) => ui.setLanguage(l),
+    hooks: { onStart: () => quickBegin(), onAgain: () => quickAgain(), onBack: () => quickBack() },
+  });
+  quickPrepare();
+} else {
+  makeIdleScene();
+  renderer.setCameraMode?.('orbit');
+  ui.showMenu();
+  audio.setScene?.('menu');
+}
 requestAnimationFrame(frame);
 
 // ?room=CODE or the Telegram start_param room_CODE: straight into that room's lobby
@@ -707,7 +895,7 @@ requestAnimationFrame(frame);
   try {
     startParam = tg?.initDataUnsafe?.start_param || null;
   } catch {}
-  const code = NET_ON ? roomCodeFromUrl(location.search, startParam) : null;
+  const code = NET_ON && !QUICK ? roomCodeFromUrl(location.search, startParam) : null;
   if (code) openOnline(code);
 }
 
@@ -819,10 +1007,26 @@ if (TEST_MODE) {
           : null,
       };
     },
-    /** Start a race directly (skips menus). */
+    /** Start a race directly (skips menus). Quick mode: tap the start card (today's race). */
     start(trackId = 'lake') {
-      startRace(ui.getLivery(), trackId);
+      if (QUICK) quick.begin();
+      else startRace(ui.getLivery(), trackId);
       return this.state();
+    },
+    /** Quick race QA only: draw the result card with patched numbers (screenshots of every place). */
+    quickPreview(patch = {}) {
+      if (!QUICK || !quickRun) return null;
+      quickRun.shown = true;
+      quickRun.card = { ...quickCard(), ...patch };
+      ui.hideAll();
+      quick.showResult({ ...quickRun.card, submit: patch.submit || 'saving' });
+      return quickRun.card;
+    },
+    /** Quick race QA: overlay state, steering side, coins, the result card data. */
+    quick() {
+      return QUICK
+        ? { state: quick.state, steer: quick.steer, coins: quick.coins, opts: quickOpts, card: quickRun?.card ?? null, submitted: !!quickRun?.submitted, submitState: quickRun?.submitState ?? null, laps: race?.laps ?? null }
+        : null;
     },
     /** Let the bot brain drive the player inside the normal real-time loop. */
     autopilot(on = true) {

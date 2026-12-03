@@ -31,7 +31,9 @@ import {
   ITEM_CODE,
   KART_COUNT,
   LAPS,
+  MAX_LAPS,
   MAX_RACE_TICKS,
+  MIN_LAPS,
 } from './constants.js';
 import { createRng } from './rng.js';
 import { clamp, cos, q, sin } from './math.js';
@@ -57,6 +59,17 @@ export const RACE_END_GRACE_TICKS = 10 * 60;
 /** @typedef {import('./track.js').Track} Track */
 
 /**
+ * The race-length option: an integer MIN_LAPS..MAX_LAPS, anything else (missing, 0, NaN,
+ * "x") -> `fallback` (the track's laps, 3). Same answer on every client and the verifier.
+ * @param {*} v
+ * @param {number} [fallback=LAPS]
+ */
+export function normalizeLaps(v, fallback = LAPS) {
+  const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+  return Number.isInteger(n) && n >= MIN_LAPS && n <= MAX_LAPS ? n : fallback;
+}
+
+/**
  * @typedef {Object} Input
  * @property {boolean} left
  * @property {boolean} right
@@ -78,7 +91,7 @@ export const RACE_END_GRACE_TICKS = 10 * 60;
  * @param {Track|import('./track.js').TrackDef} opts.track  built track or a definition
  * @param {{livery?:{color:string, coin:string, number:number}, name?:string}} [opts.player]
  * @param {number} [opts.botCount=7]
- * @param {number} [opts.laps]
+ * @param {number} [opts.laps]  race length option (normalizeLaps); missing = the track's laps (3)
  * @param {number} [opts.playerGridSlot]  0 = pole; default = last slot
  * @param {'arcade'|'real'} [opts.physics]  physics profile (profiles.js); missing = 'arcade' (old logs)
  * @returns {RaceState}
@@ -137,7 +150,7 @@ export function createRace(opts) {
   const state = {
     tick: 0,
     seed,
-    laps: opts.laps ?? track.laps ?? LAPS,
+    laps: normalizeLaps(opts.laps, track.laps ?? LAPS),
     track,
     rng,
     karts,

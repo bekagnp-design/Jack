@@ -28,6 +28,7 @@
 //     onToggleAutoGas?(on), volumes?: {engine: 0..1}, onVolume?(name, v), onVolumeCommit?(name, v),
 //     onTrackChange?(trackId), track?,
 //     netAvailable?: bool, onFriends?(), onNetLobby?(), onNetLeave?(),
+//     quick?: bool  (KartCoin one-thumb quick race: no GAS / BRAKE / look-back coach or hints),
 //     preview?(hostElement, livery) -> {update(livery), dispose()} | void }
 //   livery = garage selection {character, body, color, coin, number} (roster.js
 //   sanitizeSelection); persisted in localStorage 'be.livery', the track in 'be.track'.
@@ -130,6 +131,7 @@ export function createUI(root, handlers = {}) {
     tgLanguageCode: tgLanguageCode(),
     navigatorLanguage: typeof navigator !== 'undefined' ? navigator.language : null,
   });
+  const quickMode = !!handlers.quick;
   let previewFn = handlers.preview || null;
   let previewInst = null;
   let track = handlers.track || null;
@@ -175,6 +177,7 @@ export function createUI(root, handlers = {}) {
     document.documentElement.lang = lang;
     wrap.dataset.lang = lang;
     for (const n of wrap.querySelectorAll('[data-t]')) n.textContent = tr(n.dataset.t);
+    setText($('rotateAlt'), t(lang === 'ka' ? 'en' : 'ka', 'rotate')); // both languages on the rotate prompt
     for (const n of wrap.querySelectorAll('[data-lang-btn]')) n.classList.toggle('is-on', n.dataset.langBtn === lang);
     renderItemName();
     renderHudLang();
@@ -854,7 +857,7 @@ export function createUI(root, handlers = {}) {
   // ---- first-race coach card (GAS, BRAKE = reverse when stopped, RESET), dismissed by GAS
   let coachDone = !!load(K_COACH);
   function showCoach() {
-    hud.classList.toggle('is-coach', !coachDone);
+    hud.classList.toggle('is-coach', !coachDone && !quickMode);
   }
   function dismissCoach() {
     if (coachDone || screen !== 'hud' || !hud.classList.contains('is-coach')) return;
@@ -1320,7 +1323,7 @@ export function createUI(root, handlers = {}) {
       renderHudLang();
     }
     // first time the player stops: tell them how to reverse (hold BRAKE), max 3 times ever
-    if (snap.phase === 'racing' && !me.finished && !resetting && (me.spinTicks | 0) <= 0) {
+    if (!quickMode && snap.phase === 'racing' && !me.finished && !resetting && (me.spinTicks | 0) <= 0) {
       if (Math.abs(me.speed) > 4) {
         hs.moved = true;
         hs.stillTicks = -1;
@@ -1340,7 +1343,7 @@ export function createUI(root, handlers = {}) {
     }
 
     // rear-view hint: the first time a kart sits close behind, point at the look-back button
-    if (!rearHintShown && !lookedBack && snap.phase === 'racing' && !me.finished && me.lap >= 1) {
+    if (!quickMode && !rearHintShown && !lookedBack && snap.phase === 'racing' && !me.finished && me.lap >= 1) {
       for (const k of snap.karts) {
         if (k.id === me.id || k.finished) continue;
         const gap = me.progress - k.progress;
@@ -1862,5 +1865,5 @@ const TEMPLATE = /* html */ `
   <div class="be-res-right be-scroll"><table class="be-res-table"><tbody data-r="resTable"></tbody></table></div>
 </section>
 
-<div class="be-rotate"><div class="be-phone"></div><p data-t="rotate"></p></div>
+<div class="be-rotate"><div class="be-phone"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15l2.2-4.6A2 2 0 0 1 8 9.3h6.4a2 2 0 0 1 1.6.8L19 14h1v3H4z" fill="currentColor"/><circle cx="8" cy="17.5" r="2.4" fill="currentColor"/><circle cx="17" cy="17.5" r="2.4" fill="currentColor"/></svg></div><p data-t="rotate"></p><p class="be-rotate-alt" data-r="rotateAlt"></p></div>
 `;
