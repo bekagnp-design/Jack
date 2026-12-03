@@ -24,7 +24,8 @@
 //   oil_spin -> REKT | turbo -> TO THE MOON (+ speed lines while the player boosts) |
 //   shield_block -> HODL! | countdown GO -> GM | big player bump -> BONK! |
 //   overtake -> coin rain (+ ZOOM for the player) | finish -> WAGMI / NGMI + confetti |
-//   spinning karts -> dizzy stars | grass/kerb/landing -> cartoon dust puffs.
+//   spinning karts -> dizzy stars | grass/kerb/landing -> cartoon dust puffs |
+//   Crazy Kart impact stars (comic.starBurst) on hits, bombs, ball hits, big bumps, pickups.
 //
 // Everything is pooled and drawn with a handful of draw calls (outlines +1 each, hidden
 // on 'low'):
@@ -798,6 +799,7 @@ export function createFx(scene, opts = {}) {
     burst: (...a) => (realMode ? undefined : comicBase.burst(...a)),
     coinRain: (...a) => (realMode ? undefined : comicBase.coinRain(...a)),
     dizzy: (...a) => (realMode ? undefined : comicBase.dizzy(...a)),
+    starBurst: (...a) => (realMode ? undefined : comicBase.starBurst?.(...a)), // cartoon only
     speedLines: (b) => comicBase.speedLines(realMode ? 0 : b),
     confetti: (p, o = {}) => (realMode && (o.count ?? 0) < 30 ? undefined : comicBase.confetti(p, o)),
     dust: (p, o = {}) => {
@@ -1109,6 +1111,7 @@ export function createFx(scene, opts = {}) {
           const y = (at.y ?? k?.y ?? 0) + 1.1;
           sparkle(at.x, y, at.z, 22, [[1, 0.85, 0.2], [0.4, 0.9, 1], [1, 0.4, 0.7], [0.5, 1, 0.5]], 5, 0.35);
           if (isPlayer(e.kartId) || nearPlayer(at.x, at.z, 25)) comic.confetti({ x: at.x, y: y - 1.5, z: at.z }, { count: 16, spread: 2.2, up: 4 });
+          if (isPlayer(e.kartId)) comic.starBurst?.({ x: at.x, y, z: at.z }, { count: 6, speed: 3.4, size: 1.8, life: 0.5 });
         }
         break;
       }
@@ -1151,6 +1154,7 @@ export function createFx(scene, opts = {}) {
           if (e.cause === 'rocket') {
             explosion(k.x, k.y, k.z, 2.6);
             comic.burst('POW', k);
+            comic.starBurst?.({ x: k.x, y: k.y + 0.9, z: k.z }, { count: 10, speed: 5.5 });
           } else if (e.cause === 'ball' || e.cause === 'skill') {
             // ball_hit / skills-fx draw their own burst
           } else if (e.cause === 'trap') {
@@ -1159,6 +1163,7 @@ export function createFx(scene, opts = {}) {
           } else if (e.cause !== 'bomb') {
             sparkle(k.x, k.y + 0.6, k.z, 16, [[1, 0.7, 0.2]], 5, 0.25);
             comic.burst('BONK!', k, null, { size: 0.85 });
+            comic.starBurst?.({ x: k.x, y: k.y + 0.9, z: k.z }, { count: 7 });
           }
           comic.dizzy(e.kartId, { x: k.x, y: k.y + 1.55, z: k.z }, 0.6);
         }
@@ -1176,6 +1181,7 @@ export function createFx(scene, opts = {}) {
         const y = groundY(e.x, e.z, it?.trackIndex);
         explosion(e.x, y, e.z, BOMB_BLAST_RADIUS);
         comic.burst('BOOM', { x: e.x, y: y + 0.6, z: e.z }, null, { size: 1.3 });
+        comic.starBurst?.({ x: e.x, y: y + 0.8, z: e.z }, { count: 12, speed: 7, size: 3.4 });
         break;
       }
       case 'collide': {
@@ -1193,6 +1199,7 @@ export function createFx(scene, opts = {}) {
           if (time - f.bonkT > 1.5) {
             f.bonkT = time;
             comic.burst('BONK!', { x, y: a.y, z }, null, { size: 0.8 });
+            comic.starBurst?.({ x, y: a.y + 0.6, z }, { count: 5, speed: 3.5, size: 1.8, life: 0.45 });
           }
         }
         break;
@@ -1257,7 +1264,10 @@ export function createFx(scene, opts = {}) {
         const at = k || { x: e.x, y: groundY(e.x, e.z, null, 0), z: e.z };
         sparkle(at.x, at.y + 0.7, at.z, 22, [[1, 0.6, 0.15], [1, 0.95, 0.8], [1, 0.3, 0.4]], 6, 0.26);
         comic.dust({ x: at.x, y: at.y + 0.5, z: at.z }, { count: 5, colors: ['#ff8a1c', '#fff3d6'], size: 0.42, spread: 0.5, rise: 1.2, speed: 2.5, life: 0.5 });
-        if (e.kartId == null || isPlayer(e.kartId) || isPlayer(e.by) || nearPlayer(at.x, at.z, 35)) comic.burst('BONK!', at, null, { size: 1.05 });
+        if (e.kartId == null || isPlayer(e.kartId) || isPlayer(e.by) || nearPlayer(at.x, at.z, 35)) {
+          comic.burst('BONK!', at, null, { size: 1.05 });
+          comic.starBurst?.({ x: at.x, y: at.y + 0.8, z: at.z }, { count: 8 });
+        }
         if (k) comic.dizzy(e.kartId, { x: k.x, y: k.y + 1.55, z: k.z }, 0.6);
         ballState.delete(e.item);
         break;

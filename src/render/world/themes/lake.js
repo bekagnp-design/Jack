@@ -15,7 +15,7 @@
 import * as THREE from 'three';
 import { KERB_WIDTH } from '../../../sim/track.js';
 import { themePalette, makeToonMaterial, addOutline, removeOutline } from '../../toon.js';
-import { buildSky, SKY } from '../sky.js';
+import { buildSky, SKY, SUNNY_SKY } from '../sky.js';
 import { buildClouds } from '../clouds.js';
 import { buildHeightfield, buildTerrainMesh } from '../terrain.js';
 import { asphaltTexture, kerbTexture, grassTexture } from '../textures.js';
@@ -32,6 +32,7 @@ import { worldTime, worldHype } from '../toonfx.js';
 import { createPlacer } from '../placement.js';
 import { buildLakeProps } from '../props.js';
 import { createFireworks } from '../fireworks.js';
+import { buildCrazyKart } from '../crazykart.js';
 
 export const THEME_ID = 'lake';
 
@@ -69,7 +70,7 @@ export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } 
   root.name = 'world-lake';
   scene.add(root);
 
-  const sky = buildSky();
+  const sky = buildSky({ palette: SUNNY_SKY }); // Crazy Kart sunny day (cartoon; realistic swaps its own sky in)
   root.add(sky);
   const clouds = buildClouds(track);
   root.add(clouds.group);
@@ -83,7 +84,8 @@ export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } 
 
   const curvS = smoothCurvature(track);
   const limits = outerLimits(track, curvS, (i) => track.pw[i] + KERB_WIDTH + track.pr[i] + 2.5);
-  const road = buildRoad(track, { asphaltMap: asphaltTexture(anisotropy), kerbMap: kerbTexture(anisotropy), grassMap, curvS, limits });
+  const kerbMap = kerbTexture(anisotropy);
+  const road = buildRoad(track, { asphaltMap: asphaltTexture(anisotropy), kerbMap, grassMap, curvS, limits });
   root.add(road);
 
   const waterMat = createWaterMaterial({ sunDir: SKY.sunDir, theme: 'lake' });
@@ -122,6 +124,11 @@ export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } 
   // lively props (arches, flags, balloons, animals, windmill, waterfall, crowd, flowers)
   const props = buildLakeProps(track, heightAt, placer, { quality, seats, naturalHeight: hf.natural });
   root.add(props.group);
+
+  // Crazy Kart trackside (cartoon only; realism.js detaches it in the realistic preset).
+  // Built before the forest so trees keep clear of the cones, bales, flags and crowd blobs.
+  const crazy = buildCrazyKart(track, heightAt, { theme: 'lake', quality, placer, curvS, kerbMap, reserve: seats.map((st) => ({ x: st.x, z: st.z, r: 1.6 })) });
+  root.add(crazy.group);
 
   const forest = createForest(track, heightAt, quality, { exclude: placer.reserved });
   root.add(forest.group);
@@ -187,6 +194,7 @@ export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } 
   function setQuality(level) {
     forest.setQuality(level);
     props.setQuality(level);
+    crazy.setQuality(level);
     fireworks.setQuality(level);
     applyOutlines(level);
   }
@@ -215,20 +223,23 @@ export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } 
     dispose,
     sky,
     sunDir: SKY.sunDir.clone(),
-    fogColor: new THREE.Color(P.fog),
+    fogColor: new THREE.Color(SUNNY_SKY.fog), // cartoon only: realistic sets its own fog colour
     background: new THREE.Color(P.fog),
     lighting: {
       hemiSky: P.ambientSky,
       hemiGround: P.ambientGround,
-      hemiIntensity: 1.25,
-      sunColor: P.sun,
-      sunIntensity: 2.5,
+      // warm, high-key Crazy Kart sunshine (cartoon only; realistic sets its own lights)
+      hemiIntensity: 1.35,
+      sunColor: '#ffe7b0',
+      sunIntensity: 2.6,
       toneMapping: 'neutral',
       exposure: 1.0,
     },
     forest,
     fireworks,
+    cartoonExtras: crazy.group,
     stats: () => ({
+      crazyKart: crazy.stats(),
       trees: forest.count,
       visibleTrees: forest.stats(),
       barriers: barriers.userData.counts,

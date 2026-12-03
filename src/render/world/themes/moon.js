@@ -27,6 +27,7 @@ import { moonCraters, buildMoonHeightfield, buildMoonTerrainMesh, regolithTextur
 import { buildMoonRoad, buildMoonBarriers } from './moon/road.js';
 import { planMoonSite, buildMoonProps, buildMoonRocks, buildLaunches } from './moon/props.js';
 import { createLights, createPuffs, createDust } from './moon/fx.js';
+import { buildCrazyKart } from '../crazykart.js';
 
 export const THEME_ID = 'moon';
 
@@ -94,6 +95,10 @@ export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } 
   const lightList = [...barriers.lights, ...props.lights];
   const launches = buildLaunches(track, heightAt, site, puffs, lightList, { outline: OUTLINE[quality] ? 0.08 : 0 });
   root.add(launches.group);
+  // Crazy Kart trackside (cartoon only; realism.js detaches it in the realistic preset)
+  const crazy = buildCrazyKart(track, heightAt, { theme: 'moon', quality, curvS, reserve: [...site.flats.map((f) => ({ x: f.x, z: f.z, r: f.r + 2 })), ...seats.map((st) => ({ x: st.x, z: st.z, r: 1.6 }))] });
+  root.add(crazy.group);
+
   const lights = createLights(lightList);
   root.add(lights.points);
   const dust = createDust(DUST.high);
@@ -195,6 +200,7 @@ export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } 
     level = lv;
     applyOutlines(lv);
     fireworks.setQuality(lv);
+    crazy.setQuality(lv);
     dust.setCount(DUST[lv] ?? DUST.medium);
     puffs.setBudget(PUFFS[lv] ?? PUFFS.medium);
   }
@@ -236,14 +242,17 @@ export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } 
     lighting: {
       hemiSky: P.ambientSky,
       hemiGround: P.ambientGround,
-      hemiIntensity: 1.15,
+      // a touch brighter for the Crazy Kart look (cartoon only; realistic sets its own lights)
+      hemiIntensity: 1.35,
       sunColor: P.sun,
-      sunIntensity: 2.7,
+      sunIntensity: 2.9,
       toneMapping: 'neutral',
-      exposure: 1.0,
+      exposure: 1.08,
     },
     fireworks,
+    cartoonExtras: crazy.group,
     stats: () => ({
+      crazyKart: crazy.stats(),
       rocks: rocks.count,
       craters: craters.length,
       decals: Math.min(decals.length, DECALS[level] ?? DECALS.medium),

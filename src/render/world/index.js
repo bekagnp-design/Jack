@@ -87,6 +87,8 @@ export function buildWorld(scene, track, { quality = 'medium', anisotropy = 4 } 
     lighting,
     forest: theme.forest,
     fireworks: theme.fireworks,
+    // cartoon-only dressing (Crazy Kart trackside): realism.js detaches it in the realistic preset
+    cartoonExtras: theme.cartoonExtras || null,
     stats: () => theme.stats?.() || {},
   };
 }

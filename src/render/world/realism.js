@@ -317,6 +317,9 @@ export function createRealism(ctx) {
     if (next !== 'realistic' && next !== 'cartoon') return readyPromise;
     if (next === mode) return readyPromise;
     mode = next;
+    // cartoon-only dressing (Crazy Kart trackside) leaves the scene before any conversion, so
+    // the realistic preset renders exactly as it did without it; it comes back for cartoon
+    setCartoonExtras(next !== 'realistic');
     if (next === 'realistic') {
       const k = ensureKit();
       Object.assign(F, defaultsFor(ctx.getQuality()));
@@ -354,6 +357,18 @@ export function createRealism(ctx) {
       for (const m of mats) m.needsUpdate = true;
     });
     return readyPromise;
+  }
+
+  let extrasParent = null;
+  function setCartoonExtras(on) {
+    const ex = world.cartoonExtras;
+    if (!ex) return;
+    if (!on && ex.parent) {
+      extrasParent = ex.parent;
+      extrasParent.remove(ex);
+    } else if (on && !ex.parent && extrasParent) {
+      extrasParent.add(ex);
+    }
   }
 
   /** After a theme rebuilt / re-outlined meshes (quality change): convert the new ones again. */

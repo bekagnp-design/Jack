@@ -86,7 +86,7 @@ export function outerLimits(track, curvS, want) {
   return lim;
 }
 
-function stripGeometry(track, cols, opts) {
+export function stripGeometry(track, cols, opts) {
   // cols: array of functions (i) -> [lateral, dy, u]; builds a strip with cols.length verts across
   const n = track.n;
   const m = cols.length;

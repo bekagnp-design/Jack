@@ -20,6 +20,9 @@
 //                                                  rise=1.2, speed=1.5, life=0.6, vx, vz}
 //     dizzy(key, position, hold=0.25)          ring of 5 stars circling `position`; call each
 //                                              frame while dizzy, it fades when not refreshed
+//     starBurst(position, o?)                  Crazy Kart impact stars: ~8 fat stars pop out,
+//                                              spin, arc and shrink (~0.6 s); same mesh as dizzy
+//                                              o: {count=8, speed=4.5, life=0.6, size=2.6}
 //     speedLines(amount 0..1)                  screen-space radial streaks (turbo); eased
 //     update(dt), clear(), dispose(), activeCount() -> number, setQuality(level), group
 //   }
@@ -66,6 +69,7 @@ const MAX_CONFETTI = 240;
 const MAX_DUST = 160;
 const MAX_DIZZY = 8;
 const STARS_PER_RING = 5;
+const MAX_BURST_STARS = 48; // flying stars of starBurst() (share the dizzy stars' mesh)
 const MAX_EFFECTS = 64;
 
 // atlas layout: 2 x 8 cells of 512 x 128 (12 fixed words + 4 dynamic cells)
@@ -531,7 +535,7 @@ export function createComic(parent, camera = null, opts = {}) {
 
   // ---- dizzy stars ----
   const starMat = makeToonMaterial({ color: FX.star, emissive: '#6a5200', emissiveIntensity: 0.5, rim: 0.4 });
-  const stars = new THREE.InstancedMesh(own(starGeometry()), starMat, MAX_DIZZY * STARS_PER_RING);
+  const stars = new THREE.InstancedMesh(own(starGeometry()), starMat, MAX_DIZZY * STARS_PER_RING + MAX_BURST_STARS);
   stars.name = 'comicStars';
   stars.frustumCulled = false;
   stars.count = 0;
@@ -539,6 +543,7 @@ export function createComic(parent, camera = null, opts = {}) {
   addOutline(stars, { thickness: 0.02 });
   group.add(stars);
   const dizzyRings = new Map(); // key -> {x,y,z, hold, fade, age}
+  const burstPool = makePool(MAX_BURST_STARS, () => ({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, s: 1, spin: 0, ry: 0 }));
 
   // ---- speed lines (clip-space overlay) ----
   const speedMat = own(
@@ -676,6 +681,29 @@ export function createComic(parent, camera = null, opts = {}) {
     const p = P(position);
     r.x = p.x; r.y = p.y; r.z = p.z;
     r.hold = Math.max(r.hold, hold);
+  }
+
+  /** Crazy Kart impact: fat yellow stars pop out of `position`, spin, arc and shrink (~0.6 s). */
+  function starBurst(position, o = {}) {
+    const p = P(position);
+    const count = Math.max(3, nCount(o.count ?? 8));
+    const sp = o.speed ?? 4.5;
+    const life = o.life ?? 0.6;
+    const size = o.size ?? 2.6;
+    const a0 = rnd() * Math.PI * 2;
+    for (let i = 0; i < count; i++) {
+      const st = take(burstPool);
+      const a = a0 + (i / count) * Math.PI * 2 + (rnd() - 0.5) * 0.4;
+      const up = 0.35 + rnd() * 0.65;
+      Object.assign(st, {
+        t: 0,
+        ttl: life * (0.8 + rnd() * 0.4),
+        x: p.x, y: p.y, z: p.z,
+        vx: Math.cos(a) * sp * (0.7 + rnd() * 0.5), vy: sp * up, vz: Math.sin(a) * sp * (0.7 + rnd() * 0.5),
+        s: size * (0.75 + rnd() * 0.5), spin: (rnd() < 0.5 ? -1 : 1) * (8 + rnd() * 6), ry: rnd() * 6,
+      });
+    }
+    addEffect(life * 1.2);
   }
 
   function speedLines(amount) {
@@ -860,6 +888,23 @@ export function createComic(parent, camera = null, opts = {}) {
         setM(stars, n++, r.x + Math.cos(a) * rad, r.y + Math.sin(a * 2 + i) * 0.07, r.z + Math.sin(a) * rad, 0, -a + r.age * 4, 0, Math.max(0.001, s));
       }
     }
+    for (const st of burstPool.items) {
+      if (st.ttl <= 0) continue;
+      st.t += dt;
+      if (st.t >= st.ttl) {
+        st.ttl = 0;
+        continue;
+      }
+      st.vy -= 6 * dt;
+      st.x += st.vx * dt;
+      st.y += st.vy * dt;
+      st.z += st.vz * dt;
+      st.ry += st.spin * dt;
+      const k = st.t / st.ttl;
+      // pop in with an overshoot, hold, then shrink away (no alpha: stays crisp and cheap)
+      const sc = st.s * (k < 0.2 ? easeOutBack(k / 0.2) : 1 - Math.max(0, (k - 0.55) / 0.45));
+      setM(stars, n++, st.x, st.y, st.z, 0, st.ry, 0, Math.max(0.001, sc));
+    }
     stars.count = n;
     stars.visible = n > 0;
     if (n) stars.instanceMatrix.needsUpdate = true;
@@ -868,7 +913,7 @@ export function createComic(parent, camera = null, opts = {}) {
   function clear() {
     wordList.length = 0;
     effects.length = 0;
-    for (const p of [coinPool, confPool, dustPool]) for (const it of p.items) it.ttl = 0;
+    for (const p of [coinPool, confPool, dustPool, burstPool]) for (const it of p.items) it.ttl = 0;
     dizzyRings.clear();
     speedTarget = speedAmount = 0;
     update(0);
@@ -894,6 +939,7 @@ export function createComic(parent, camera = null, opts = {}) {
     confetti: confettiFn,
     dust: dustFn,
     dizzy,
+    starBurst,
     speedLines,
     update,
     clear,
