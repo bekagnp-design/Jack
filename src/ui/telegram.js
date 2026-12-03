@@ -35,6 +35,38 @@ export function tgUserName() {
   }
 }
 
+const isLandscape = () => {
+  try {
+    return window.innerWidth > window.innerHeight;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Telegram's lockOrientation() locks the orientation the app is in RIGHT NOW. The race page is
+ * opened from the portrait site, so locking at boot would freeze it in portrait behind the
+ * "rotate your phone" screen. Lock only once the phone is actually landscape.
+ */
+export function lockWhenLandscape(tg) {
+  if (!tg?.lockOrientation) return;
+  if (isLandscape()) {
+    call(() => tg.lockOrientation());
+    return;
+  }
+  call(() => tg.unlockOrientation?.());
+  let done = false;
+  const check = () => {
+    if (done || !isLandscape()) return;
+    done = true;
+    call(() => window.removeEventListener('resize', check));
+    call(() => tg.offEvent?.('viewportChanged', check));
+    call(() => tg.lockOrientation());
+  };
+  call(() => window.addEventListener('resize', check));
+  call(() => tg.onEvent?.('viewportChanged', check));
+}
+
 /**
  * Set up the WebApp and keep `--sa-top/right/bottom/left` CSS variables on `root` equal to
  * max(device safe area, Telegram safe area + content safe area).
@@ -50,7 +82,7 @@ export function initTelegram(root) {
     call(() => tg.isVersionAtLeast?.('6.1') && tg.setBackgroundColor?.('#0b0f1a'));
     if (isMobileTg && tg.isVersionAtLeast?.('8.0')) {
       call(() => tg.requestFullscreen?.());
-      call(() => tg.lockOrientation?.());
+      lockWhenLandscape(tg);
     }
   }
 

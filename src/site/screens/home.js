@@ -5,6 +5,7 @@ import { escapeHtml, formatCountdown, msToUtcMidnight, leagueDay, placeOf, playU
 import { trackKey } from '../i18n.js';
 import { ICONS, teamEmblem } from '../ui.js';
 import { startPreview } from '../preview.js';
+import { localStats } from '../store.js';
 import { sourceBar, disclaimer, coinRow, listHead, rowsSkeleton, standingRow, standingsSkeleton, emptyState } from './common.js';
 
 function todayTrack() {
@@ -51,18 +52,30 @@ export function render(ctx) {
     <div class="hero-cv-wrap" data-keep="${escapeHtml(keep)}"><canvas class="hero-cv" role="img" aria-label="${escapeHtml(t('preview_label'))}"></canvas></div>
     <div class="hero-meta">
       <a class="hm hm-team" href="#/me" aria-label="${escapeHtml(t('your_team'))}: ${escapeHtml(my.ticker)}"><span class="hm-k">${escapeHtml(t('your_team'))}</span><span class="hm-v"><span class="hm-emb">${teamEmblem(my.ticker)}</span><b>${escapeHtml(my.ticker)}</b></span></a>
-      <div class="hm"><span class="hm-k">${escapeHtml(t('place_today'))}</span><span class="hm-v">${placeHtml}</span></div>
+      <div class="hm hm-place"><span class="hm-k">${escapeHtml(t('place_today'))}</span><span class="hm-v">${placeHtml}</span></div>
       <div class="hm"><span class="hm-k">${escapeHtml(t('ends_in'))}</span><span class="hm-v"><b class="num" data-countdown>${formatCountdown(msToUtcMidnight())}</b></span></div>
     </div>
-    <a class="btn-play" href="${escapeHtml(playUrl(my.ticker))}">${ICONS.play}<span>${escapeHtml(t('play_cta'))}</span><small>${escapeHtml(t('play_len'))}</small></a>
+    <div class="hero-cta"><a class="btn-play" href="${escapeHtml(playUrl(my.ticker))}">${ICONS.play}<span>${escapeHtml(t('play_cta'))}</span><small>${escapeHtml(t('play_len'))}</small></a><a class="btn-ghost" href="#/league">${ICONS.league}<span>${escapeHtml(t('nav_league'))}</span></a></div>
   </section>`;
+
+  // summary tiles: races today (league, honest '—' when offline) + this device's record
+  const stats = localStats();
+  const racesToday = !st || st.status === 'loading'
+    ? '<span class="sk sk-m"></span>'
+    : st.source === 'offline'
+      ? '—'
+      : groupInt(st.rows.reduce((a, r) => a + (Number(r.races) || 0), 0));
+  html += `<div class="tiles home-tiles">
+    <div class="tile"><span class="k">${escapeHtml(t('races_today'))}</span><span class="v num">${racesToday}</span></div>
+    <a class="tile" href="#/me"><span class="k">${escapeHtml(t('your_record'))}</span><span class="v num">${stats.best ? `${groupInt(stats.best)} <small class="muted">${escapeHtml(t('pts'))}</small>` : '—'}</span></a>
+  </div>`;
 
   // teams today
   html += `<div class="h2"><h2>${escapeHtml(t('teams_today'))}</h2><a href="#/league">${escapeHtml(t('see_all'))}${ICONS.chev}</a></div>`;
   if (!st || st.status === 'loading') {
     html += `<div class="list">${standingsSkeleton(3)}</div>`;
   } else if (st.source === 'offline') {
-    html += emptyState(ctx, { title: t('league_offline_t'), body: t('league_offline_b'), retry: true });
+    html += emptyState(ctx, { title: t('league_offline_t'), body: t('league_offline_b'), retry: true, busy: st.status === 'refreshing' });
   } else if (!st.rows.length) {
     html += emptyState(ctx, { icon: ICONS.flag, title: t('league_empty_t'), body: t('league_empty_b') });
   } else {

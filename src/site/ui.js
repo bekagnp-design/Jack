@@ -2,6 +2,7 @@
 import { emblemSvg } from '../emblems.js';
 import { coinById } from '../sim/liveries.js';
 import { escapeHtml, sparkPoints, pctLabel, trend } from './logic.js';
+import { formatPrice } from '../kc/market.js';
 
 const svg = (body, cls = 'ic', vb = '0 0 24 24') =>
   `<svg class="${cls}" viewBox="${vb}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
@@ -64,6 +65,15 @@ export function coinAvatar(coin, team, size = 32) {
   const img = typeof coin?.image === 'string' && /^https:\/\//.test(coin.image) ? coin.image : '';
   if (!img) return fallback;
   return `<span class="av av-img" style="${style}"><img src="${escapeHtml(img)}" alt="" width="${size}" height="${size}" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-fb="${escapeHtml(fb)}"></span>`;
+}
+
+const SUB0 = 0x2080; // '₀'
+/**
+ * Price as HTML: formatPrice's subscript zero count ($0.0₉921) rendered as a readable
+ * small digit (.zs) instead of a Unicode subscript glyph, which is ~7px tall on phones.
+ */
+export function priceHtml(x) {
+  return escapeHtml(formatPrice(x)).replace(/[\u2080-\u2089]+/g, (m) => `<span class="zs">${Array.from(m, (c) => c.codePointAt(0) - SUB0).join('')}</span>`);
 }
 
 /** Colour-coded change pill ("▲ 3.21%"). */

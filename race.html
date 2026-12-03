@@ -18,7 +18,7 @@
     <meta name="description" content="KartCoin Race: one-lap meme-coin kart race. Race for your team in the daily league." />
     <link rel="manifest" href="/manifest-race.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="/race-icon.svg" />
-    <link rel="apple-touch-icon" href="/race-icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/race-icon-180.png" />
     <title>KartCoin Race</title>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <style>
@@ -57,6 +57,16 @@
         text-align: center; font-size: 18px; padding: 24px; gap: 8px;
       }
       #rotate small { color: #8a8f99; font-size: 15px; }
+      /* rotate prompt: "full screen" tap (Android Chrome turns the page with Fullscreen + lock) */
+      .be-rotate-fs {
+        display: flex; flex-direction: column; align-items: center; gap: 2px;
+        min-width: 220px; padding: 14px 26px; border: 0; border-radius: 16px; cursor: pointer;
+        background: linear-gradient(135deg, #ffc93a, #ffb21e 40%, #ff6a00); color: #1a0f00;
+        font: 900 19px/1.15 system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans Georgian', sans-serif;
+        box-shadow: 0 10px 26px rgba(255, 130, 0, 0.35), inset 0 -3px 0 rgba(0, 0, 0, 0.15);
+      }
+      .be-rotate-fs small { font-size: 14px; font-weight: 750; opacity: 0.75; }
+      .be-rotate-fs:active { transform: scale(0.97); }
       @media (orientation: portrait) and (max-width: 900px) {
         #rotate { display: flex; }
       }

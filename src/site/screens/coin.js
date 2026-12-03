@@ -1,8 +1,8 @@
 // COIN page: price, timeframe chart with touch crosshair, stats, league team card.
-import { formatPrice, formatUsd } from '../../kc/market.js';
+import { formatUsd } from '../../kc/market.js';
 import { teamByCgId } from '../../kc/teams.js';
 import { escapeHtml, chartGeometry, downsample, nearestIndex, seriesChange, placeOf, playUrl, groupInt } from '../logic.js';
-import { ICONS, coinAvatar, pctPill, pctText, teamEmblem } from '../ui.js';
+import { ICONS, priceHtml, coinAvatar, pctPill, pctText, teamEmblem } from '../ui.js';
 import { sourceBar, disclaimer, playerRow, emptyState } from './common.js';
 
 export const TIMEFRAMES = Object.freeze([['1D', 1], ['7D', 7], ['30D', 30], ['1Y', 365]]);
@@ -31,6 +31,13 @@ function fmtTime(ctx, ms, days) {
   }
 }
 
+/** Anchor a label to its point and keep it inside the chart box: the label is shifted left
+ *  by the same share of its own width as its point's share of the chart width. */
+function labPos(x) {
+  const p = Math.max(0, Math.min(100, x)).toFixed(2);
+  return `left:${p}%;transform:translateX(-${p}%)`;
+}
+
 function chartHtml(ctx, coin, ch) {
   const { t } = ctx;
   if (!ch || (ch.status === 'loading' && !ch.points.length)) return `<div class="chart chart-sk" aria-hidden="true"><span class="sk"></span></div>`;
@@ -50,8 +57,8 @@ function chartHtml(ctx, coin, ch) {
       <path d="${g.area}" fill="url(#cg-fill)"/>
       <path d="${g.line}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
     </svg>
-    <span class="ch-lab ch-hi num" style="left:${Math.min(80, Math.max(0, pctX(g.maxI) - 10))}%;top:${Math.max(0, pctY(g.maxI) - 9)}%">${escapeHtml(t('high'))} ${escapeHtml(formatPrice(g.max))}</span>
-    <span class="ch-lab ch-lo num" style="left:${Math.min(80, Math.max(0, pctX(g.minI) - 10))}%;top:${Math.min(92, pctY(g.minI) + 2)}%">${escapeHtml(t('low'))} ${escapeHtml(formatPrice(g.min))}</span>
+    <span class="ch-lab ch-hi num" style="${labPos(pctX(g.maxI))};top:${Math.max(0, pctY(g.maxI) - 9)}%">${escapeHtml(t('high'))} ${priceHtml(g.max)}</span>
+    <span class="ch-lab ch-lo num" style="${labPos(pctX(g.minI))};top:${Math.min(92, pctY(g.minI) + 2)}%">${escapeHtml(t('low'))} ${priceHtml(g.min)}</span>
     <span class="xh-line" hidden></span><span class="xh-dot" hidden></span>
     <span class="xh-tip num" hidden></span>
   </div>${note ? `<p class="chart-note">${ICONS.info}<span>${escapeHtml(note)}</span></p>` : ''}`;
@@ -83,12 +90,15 @@ export function render(ctx, route) {
 
   const ch = store.state.charts[`${route.id}|${days}`];
   let change = days === 1 ? coin.ch24h : days === 7 ? coin.ch7d : null;
-  if (change == null && ch?.points?.length > 1) change = seriesChange(ch.points[0][1], ch.points[ch.points.length - 1][1]);
+  // 30D / 1Y: only from a real price history; a sample or sparkline-based series would show the
+  // 7-day move under a 30-day / 1-year label (honest-data rule), so the pill stays neutral then.
+  const realChart = ch?.source === 'live' || ch?.source === 'cache';
+  if (change == null && realChart && ch.points.length > 1) change = seriesChange(ch.points[0][1], ch.points[ch.points.length - 1][1]);
   const sym = String(coin.symbol || '').toUpperCase();
   let html = back;
   html += `<div class="cp-h">${coinAvatar(coin, team, 48)}<div class="cp-t"><h1 class="cp-name">${escapeHtml(coin.name)}</h1>
     <div class="cp-sub"><span>${escapeHtml(sym)}</span>${coin.rank ? `<span class="chip-s num">#${escapeHtml(coin.rank)}</span>` : ''}${coin.solana ? '<span class="chip-s sol">◎ Solana</span>' : ''}${team ? `<span class="chip-s kart">${ICONS.checker}${escapeHtml(t('league_team'))}</span>` : ''}</div></div></div>`;
-  html += `<div class="price-row"><span class="price num" data-price>${escapeHtml(formatPrice(coin.price))}</span>${pctPill(change)}<span class="muted tfk">${escapeHtml(t('tf_' + tf))}</span></div>`;
+  html += `<div class="price-row"><span class="price num" data-price>${priceHtml(coin.price)}</span>${pctPill(change)}<span class="muted tfk">${escapeHtml(t('tf_' + tf))}</span></div>`;
   html += `<div class="chart-wrap">${chartHtml(ctx, coin, ch)}</div>`;
   html += `<div class="tf" role="group" aria-label="${escapeHtml(t('timeframe'))}">${TIMEFRAMES.map(([k]) => `<button type="button" data-tf="${k}" class="${k === tf ? 'on' : ''}" aria-pressed="${k === tf}">${escapeHtml(t('tf_' + k))}</button>`).join('')}</div>`;
   html += team ? teamCard(ctx, team) : `<div class="card nt"><span class="nt-ic">${ICONS.flag}</span><div><b>${escapeHtml(t('not_team_title'))}</b><p>${escapeHtml(t('not_team_body'))}</p></div></div>`;
@@ -158,7 +168,7 @@ export function mount(root, ctx, route) {
     const dot = chart.querySelector('.xh-dot');
     const tip = chart.querySelector('.xh-tip');
     const priceEl = root.querySelector('[data-price]');
-    const basePrice = priceEl?.textContent || '';
+    const basePrice = priceEl?.innerHTML || '';
     const days = daysOf(ctx.ui.coin.tf);
     const show = (clientX) => {
       const r = chart.getBoundingClientRect();
@@ -172,14 +182,17 @@ export function mount(root, ctx, route) {
       line.style.left = `${lx}%`;
       dot.style.left = `${lx}%`;
       dot.style.top = `${ly}%`;
-      tip.innerHTML = `<b>${escapeHtml(formatPrice(g.points[i][1]))}</b><small>${escapeHtml(fmtTime(ctx, g.points[i][0], days))}</small>`;
-      tip.style.left = `${Math.min(78, Math.max(0, lx - 11))}%`;
-      if (priceEl) priceEl.textContent = formatPrice(g.points[i][1]);
+      tip.innerHTML = `<b>${priceHtml(g.points[i][1])}</b><small>${escapeHtml(fmtTime(ctx, g.points[i][0], days))}</small>`;
+      const cw = r.width;
+      const tw = tip.offsetWidth;
+      const px = (lx / 100) * cw;
+      tip.style.left = `${Math.max(8, Math.min(cw - tw - 8, px - tw / 2))}px`;
+      if (priceEl) priceEl.innerHTML = priceHtml(g.points[i][1]);
     };
     const hide = () => {
       line.hidden = dot.hidden = tip.hidden = true;
       chart.classList.remove('xh-on');
-      if (priceEl) priceEl.textContent = basePrice;
+      if (priceEl) priceEl.innerHTML = basePrice;
     };
     const down = (e) => { chart.setPointerCapture?.(e.pointerId); show(e.clientX); };
     const move = (e) => { if (e.pointerType === 'mouse' || e.buttons || e.pressure > 0) show(e.clientX); };

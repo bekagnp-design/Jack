@@ -89,9 +89,12 @@ export function createStore() {
       emit();
     },
 
+    /** Save through league.setPlayer and show what was actually stored (an empty name keeps
+     *  the old one there, so the screen must not show '' either). */
     savePlayer(patch) {
-      try { setPlayer(patch); } catch { /* ignore */ }
-      state.player = { ...readPlayer(), ...patch };
+      let saved = false;
+      try { setPlayer(patch); saved = true; } catch { /* ignore */ }
+      state.player = saved ? readPlayer() : { ...state.player, ...patch };
       emit();
     },
 

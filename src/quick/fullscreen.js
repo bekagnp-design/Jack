@@ -4,7 +4,7 @@
 //   iPhone Safari:     no Fullscreen API for pages -> a one-time "Add to Home Screen" hint
 // Every call is wrapped: an unsupported API is a silent no-op.
 
-import { getTg } from '../ui/telegram.js';
+import { getTg, lockWhenLandscape } from '../ui/telegram.js';
 
 const K_IOS_HINT = 'kc.iosHint';
 
@@ -46,7 +46,7 @@ function telegramFullscreen(tg) {
   safe(() => (tg.isVersionAtLeast?.('7.7') ?? true) && tg.disableVerticalSwipes?.());
   if (tg.isVersionAtLeast?.('8.0') ?? true) {
     safe(() => !tg.isFullscreen && tg.requestFullscreen?.());
-    safe(() => tg.lockOrientation?.());
+    safe(() => lockWhenLandscape(tg));
   }
 }
 

@@ -25,7 +25,7 @@ import { COUNTDOWN_TICKS } from '../sim/constants.js';
 import { qt } from './strings.js';
 import { createCoinCounter, shareLink } from './params.js';
 import { msToNextDay } from '../kc/daily.js';
-import { goFullscreen, wantsIosHint, dismissIosHint } from './fullscreen.js';
+import { goFullscreen, wantsIosHint, dismissIosHint, isFullscreen, canFullscreen } from './fullscreen.js';
 
 const K_TUTORIAL = 'kc.quickTutorial';
 const HINT_FADE_TICKS = 3 * 60; // hints fade 3 s after GO
@@ -155,8 +155,17 @@ export function createQuick({ root, params = {}, getLang = () => 'ka', setLang =
   window.addEventListener('blur', releaseAll);
 
   // ⚡: the held item first, else the hero skill (decided from the latest snapshot)
+  // the sim ignores item / skill while the kart hangs under the reset parachute, spins or has
+  // finished (src/sim/race.js, skills.js canUseSkill): no "fired" feedback then
+  const boltBlocked = () => !!me && ((me.resetTicks | 0) > 0 || (me.spinTicks | 0) > 0 || !!me.finished);
   function fireBolt() {
     if (!active) return;
+    if (boltBlocked()) {
+      R.bolt.classList.remove('is-fire', 'is-nope');
+      restart(R.bolt, 'is-nope');
+      haptic('light');
+      return;
+    }
     const hasItem = !!(me && me.item);
     if (hasItem) queued.item = true;
     else queued.skill = true;
@@ -325,7 +334,7 @@ export function createQuick({ root, params = {}, getLang = () => 'ka', setLang =
       ready = !activeSk && !!me.skillReady;
       ring = activeSk ? 100 : Math.round(Math.max(0, Math.min(1, me.skillCharge01 || 0)) * 100);
     }
-    const racing = lastPhase === 'racing' && !me.finished;
+    const racing = lastPhase === 'racing' && !me.finished && !boltBlocked();
     if (kind !== boltKind) {
       boltKind = kind;
       R.boltIcon.innerHTML = icon;
@@ -380,6 +389,16 @@ export function createQuick({ root, params = {}, getLang = () => 'ka', setLang =
     const txt = st === 'saved' ? tr('saved') : st === 'offline' ? tr('offline') : st === 'error' ? tr('not_saved', { why: res.submitError || '?' }) : tr('saving');
     return `<span class="kcq-save is-${esc(st)}"><i></i>${esc(txt)}</span>`;
   }
+  // "+N points to TEAM" only once the league confirmed it (honest labels): pending while saving,
+  // grey "not counted" when offline / refused / did not finish
+  function pointsChip() {
+    if (!res) return '';
+    const v = { n: fmtInt(res.score), team: res.team };
+    const st = res.submit;
+    if (!res.finished || st === 'offline' || st === 'error') return `<div class="kcq-points is-not" data-q="points">${esc(tr('points_not', v))}</div>`;
+    if (st === 'saved') return `<div class="kcq-points is-saved" data-q="points">${esc(tr('points_to', v))} ✓</div>`;
+    return `<div class="kcq-points is-pending" data-q="points">${esc(tr('points_pending', v))}</div>`;
+  }
   function renderResult(animate) {
     if (!res) return;
     const h = heroRec(res.livery.character);
@@ -394,7 +413,7 @@ export function createQuick({ root, params = {}, getLang = () => 'ka', setLang =
           </div>
           <div class="kcq-headline">${esc(headline(lang, place, res.finished))}</div>
           <div class="kcq-score"><b data-q="score">${animate ? '0' : fmtInt(res.score)}</b><small>${esc(tr('score'))}</small></div>
-          <div class="kcq-points">${esc(tr('points_to', { n: fmtInt(res.score), team: res.team }))}</div>
+          ${pointsChip()}
           ${res.best ? `<div class="kcq-best ${res.newBest ? 'is-new' : ''}">${esc(res.newBest ? tr('new_best') : tr('best_today', { n: fmtInt(res.best) }))}</div>` : ''}
         </div>
         <div class="kcq-res-r">
@@ -461,12 +480,18 @@ export function createQuick({ root, params = {}, getLang = () => 'ka', setLang =
     res.submitError = error;
     const box = R.result.querySelector('[data-q="save"]');
     if (box) box.innerHTML = submitLine();
+    const chip = R.result.querySelector('[data-q="points"]');
+    if (chip) chip.outerHTML = pointsChip();
   }
   R.result.addEventListener('click', (e) => {
     const b = e.target.closest('[data-qa]');
     if (!b || !res) return;
     haptic('select');
-    if (b.dataset.qa === 'again') hooks.onAgain?.();
+    if (b.dataset.qa === 'again') {
+      // a back gesture often leaves full screen mid-race: ask again (this is a user gesture)
+      if (!isFullscreen() && canFullscreen()) goFullscreen().catch(() => {});
+      hooks.onAgain?.();
+    }
     else if (b.dataset.qa === 'share') share();
     else if (b.dataset.qa === 'back') hooks.onBack?.();
   });

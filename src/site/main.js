@@ -7,7 +7,7 @@ import { t as tr, loadLang, saveLang } from './i18n.js';
 import { parseHash, tabFor } from './router.js';
 import { createStore } from './store.js';
 import { escapeHtml, formatCountdown, msToUtcMidnight, playUrl, searchCoins } from './logic.js';
-import { ICONS, LOGO_MARK, coinAvatar, pctPill } from './ui.js';
+import { ICONS, LOGO_MARK, coinAvatar, pctPill, priceHtml } from './ui.js';
 import * as home from './screens/home.js';
 import * as markets from './screens/markets.js';
 import * as coin from './screens/coin.js';
@@ -33,6 +33,7 @@ const ctx = {
     markets: { filter: 'all', sort: 'rank', dir: 1, q: '', userSorted: false },
     coin: { tf: '1D' },
     league: { period: 'day' },
+    me: { savedAt: 0, nameNote: '' },
   },
   rerender: () => schedule(),
 };
@@ -130,6 +131,7 @@ function paint() {
   keep.forEach((n) => n.__stop?.());
   cleanup = screen.mount?.(view, ctx, route) || null;
   paintChrome(route);
+  setTitle();
   if (fid) {
     const el = document.getElementById(fid);
     if (el) {
@@ -157,28 +159,43 @@ function schedule() {
 
 const TITLES = { home: 'nav_home', markets: 'nav_markets', coin: 'nav_markets', league: 'nav_league', me: 'nav_me' };
 
+/** Tab / Telegram title for the current route and language (called on every paint, so a
+ *  language switch or a price update is reflected too). */
+function setTitle() {
+  let title = ctx.t(TITLES[route.name] || 'nav_home');
+  if (route.name === 'coin') {
+    const c = store.state.markets.coins.find((x) => x.id === route.id);
+    title = c ? `${String(c.symbol).toUpperCase()} ${formatPrice(c.price)}` : route.id;
+  }
+  const s = `KartCoin · ${title}`;
+  if (document.title !== s) document.title = s;
+}
+
 function go() {
   const prev = route;
   scrolls.set(routeKey(prev), window.scrollY);
   route = parseHash(location.hash);
   const screen = SCREENS[route.name] || home;
   screen.load?.(store, route, ctx);
-  let title = ctx.t(TITLES[route.name] || 'nav_home');
-  if (route.name === 'coin') {
-    const c = store.state.markets.coins.find((x) => x.id === route.id);
-    title = c ? `${String(c.symbol).toUpperCase()} ${formatPrice(c.price)}` : route.id;
-  }
-  document.title = `KartCoin · ${title}`;
   paint();
   const back = scrolls.get(routeKey(route));
   window.scrollTo(0, route.name !== 'coin' && route.name !== 'me' && back ? back : 0);
   if (routeKey(prev) !== routeKey(route)) view.focus({ preventScroll: true });
 }
 
-let inAppNavs = 0;
+// In-app history depth lives in history.state, so browser back/forward (which restore the
+// entry's own state) cannot confuse it: depth 0 = the entry the site was opened on.
+const depthOf = (s) => (s && Number.isInteger(s.kcDepth) && s.kcDepth >= 0 ? s.kcDepth : null);
+let depth = 0;
 store.subscribe(() => schedule());
 window.addEventListener('hashchange', () => {
-  inAppNavs++;
+  const d = depthOf(history.state);
+  if (d === null) {
+    depth += 1; // a new entry (link / tab / location.hash): one deeper than where we were
+    try { history.replaceState({ ...(history.state || {}), kcDepth: depth }, ''); } catch { /* ignore */ }
+  } else {
+    depth = d; // back / forward to an entry we already numbered
+  }
   go();
 });
 
@@ -195,10 +212,7 @@ document.addEventListener('click', (e) => {
     for (const p of ['day', 'week']) if (store.state.standings[p]) store.loadStandings(p);
   } else if (act === 'back') {
     // only go "back" inside the site; a deep link opened directly goes to Markets
-    if (inAppNavs > 0) {
-      inAppNavs = Math.max(-1, inAppNavs - 2); // the hashchange of this back step adds 1
-      history.back();
-    }
+    if ((depthOf(history.state) ?? 0) > 0) history.back();
     else location.hash = '#/markets';
   }
 });
@@ -237,7 +251,7 @@ function renderSearch() {
   sdres.innerHTML = (q.trim() ? '' : `<p class="sd-h">${escapeHtml(ctx.t('search_hint'))}</p>`) + (list.length
     ? list.map((c) => {
       const team = teamByCgId(c.id);
-      return `<a class="sd-row" href="#/coin/${encodeURIComponent(c.id)}">${coinAvatar(c, team, 28)}<span class="sd-n"><b>${escapeHtml(String(c.symbol).toUpperCase())}</b><small>${escapeHtml(c.name)}</small></span><span class="sd-p num">${escapeHtml(formatPrice(c.price))}${pctPill(c.ch24h)}</span></a>`;
+      return `<a class="sd-row" href="#/coin/${encodeURIComponent(c.id)}">${coinAvatar(c, team, 28)}<span class="sd-n"><b>${escapeHtml(String(c.symbol).toUpperCase())}</b><small>${escapeHtml(c.name)}</small></span><span class="sd-p num">${priceHtml(c.price)}${pctPill(c.ch24h)}</span></a>`;
     }).join('')
     : `<p class="sd-empty">${escapeHtml(ctx.t('search_empty'))}</p>`);
 }
@@ -297,5 +311,6 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // ---------------------------------------------------------------- boot
-if (!location.hash) history.replaceState(null, '', '#/');
+depth = depthOf(history.state) ?? 0;
+try { history.replaceState({ ...(history.state || {}), kcDepth: depth }, '', location.hash ? undefined : '#/'); } catch { /* ignore */ }
 go();

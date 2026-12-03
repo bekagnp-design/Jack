@@ -726,6 +726,17 @@
   border: 2px solid rgba(22, 199, 132, 0.6);
   color: #6bf0b4;
 }
+.kcq-points.is-pending {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #e8e8ee;
+}
+.kcq-points.is-not {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #a9adb8;
+  font-size: 14px;
+}
 .kcq-best {
   font-size: 13px;
   font-weight: 700;

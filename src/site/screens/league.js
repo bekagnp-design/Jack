@@ -29,12 +29,12 @@ export function render(ctx) {
 
   html += `<div class="h2"><h2>${escapeHtml(t('standings'))}</h2>${offline ? `<span class="badge-off">${escapeHtml(t('offline_badge'))}</span>` : ''}</div>`;
   if (!st || st.status === 'loading') html += `<div class="list">${standingsSkeleton(6)}</div>`;
-  else if (offline) html += emptyState(ctx, { title: t('league_offline_t'), body: t('league_offline_b'), retry: true });
+  else if (offline) html += emptyState(ctx, { title: t('league_offline_t'), body: t('league_offline_b'), retry: true, busy: st.status === 'refreshing' });
   else {
     const rows = fullStandings(st.rows, TEAMS.map((x) => x.ticker));
     const top = rows[0]?.points || 0;
     if (!st.rows.length) html += emptyState(ctx, { icon: ICONS.flag, title: t('league_empty_t'), body: t('league_empty_b') });
-    html += `<div class="list">${rows.map((r, i) => standingRow(ctx, r, i, top, my)).join('')}</div>`;
+    else html += `<div class="list">${rows.map((r, i) => standingRow(ctx, r, i, top, my)).join('')}</div>`;
   }
 
   html += `<div class="h2"><h2>${escapeHtml(t('top_players'))}</h2></div>`;

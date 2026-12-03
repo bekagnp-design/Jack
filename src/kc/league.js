@@ -31,7 +31,10 @@ const HASH_RE = /^[A-Za-z0-9_:.+/=-]+$/;
 // (mirrors kc_private.kc_submit so what the player sees is what the board shows)
 const SPACE_RE = /[\s\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/g;
 // eslint-disable-next-line no-control-regex
-const INVISIBLE_RE = /[\u0000-\u001f\u007f-\u009f\u00ad\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0]/g;
+// + U+034F (grapheme joiner), U+17B4/17B5 (Khmer inherent vowels), U+FFFC, tag characters
+const INVISIBLE_RE = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufffc\u{E0000}-\u{E007F}]/gu;
+// a name needs at least one visible letter or digit (the server checks [[:alnum:]] the same way)
+const VISIBLE_RE = /[\p{L}\p{N}]/u;
 
 export const isUuid = (s) => typeof s === 'string' && UUID_RE.test(s);
 
@@ -48,7 +51,8 @@ export function sanitizeName(name) {
   let s = String(name).replace(SPACE_RE, ' ').replace(INVISIBLE_RE, '');
   s = s.replace(/ {2,}/g, ' ').trim();
   // Postgres counts characters (code points), not UTF-16 units
-  return Array.from(s).slice(0, LIMITS.nameMax).join('').trim();
+  s = Array.from(s).slice(0, LIMITS.nameMax).join('').trim();
+  return VISIBLE_RE.test(s) ? s : '';
 }
 
 /** RFC 4122 v4 uuid: crypto.randomUUID, else getRandomValues, else Math.random. */

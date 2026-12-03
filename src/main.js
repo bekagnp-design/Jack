@@ -19,13 +19,14 @@ import { DT, COUNTDOWN_TICKS } from './sim/constants.js';
 import { createRenderer } from './render/index.js';
 import { createKartPreview } from './render/preview.js';
 import { createUI } from './ui/index.js';
-import { tgUserName } from './ui/telegram.js';
+import { tgUserName, getTg } from './ui/telegram.js';
 import { createAudio } from './audio/index.js';
 import { applyLineup } from './lineup.js';
 import { netAvailable } from './net/config.js';
 import { roomCodeFromUrl } from './net/room.js';
 import { getMode, setMode as storeMode, modeParam, physicsForMode } from './mode.js';
-import { parseQuickParams, teamLivery, quickRaceOptions, leagueMode } from './quick/params.js';
+import { parseQuickParams, teamLivery, teamHero, quickRaceOptions, leagueMode } from './quick/params.js';
+import { goFullscreen, canFullscreen } from './quick/fullscreen.js';
 import { createQuick } from './quick/index.js';
 import { submitQuick, loadLeague } from './quick/league-client.js';
 import { quickScore } from './kc/daily.js';
@@ -66,7 +67,8 @@ try {
 // KartCoin quick race (?quick=1): params + today's race options (seed, track, 1 lap)
 const QP = parseQuickParams(location.search);
 const QUICK = QP.quick;
-const quickOpts = QUICK ? quickRaceOptions(QP) : null;
+// daily options are re-read before each daily start (the page can stay open past UTC midnight)
+let quickOpts = QUICK ? quickRaceOptions(QP) : null;
 let quick = null; // createQuick() overlay (quick mode only, created at boot)
 let quickRun = null; // per quick race: {seed, livery, finishAt, shown, submitted, submitP, card}
 let canvas = document.getElementById('game');
@@ -424,15 +426,28 @@ const K_QBEST = (key) => `kc.best.${key}`; // best daily score per UTC day (loca
 
 /** startRace() hook: a fresh quick race on screen (the same seed again for AGAIN). */
 function quickRaceCreated(livery, seed) {
-  quickRun = { seed, livery, finishAt: -1, shown: false, submitted: false, submitP: null, card: null };
+  quickRun = { seed, livery, opts: quickOpts, finishAt: -1, shown: false, submitted: false, submitP: null, card: null };
   quick.raceStarted();
 }
 
 // the team's hero in its flavour kart; a livery the player saved in the garage for the same
 // hero keeps its own body / paint (the raw be.livery: never the garage's defaults)
-const quickLivery = () => teamLivery(QP.team, loadJSON('be.livery'));
+// no ?team= (e.g. the installed home-screen app): the league team picked on the site
+// (kc.player, src/kc/league.js) before the garage hero
+const quickTeam = () => QP.team || (teamHero(String(loadJSON('kc.player')?.team || '').toUpperCase()) ? String(loadJSON('kc.player').team).toUpperCase() : '');
+const quickLivery = () => teamLivery(quickTeam(), loadJSON('be.livery'));
+
+/** Daily race: a new UTC day since the options were made -> today's seed + track. */
+function refreshQuickOpts() {
+  if (!quickOpts?.daily) return false;
+  const fresh = quickRaceOptions(QP);
+  if (fresh.key === quickOpts.key) return false;
+  quickOpts = fresh;
+  return true;
+}
 
 function quickPrepare() {
+  refreshQuickOpts();
   const livery = quickLivery();
   startRace(livery, quickOpts.trackId, { seed: quickOpts.seed, laps: quickOpts.laps, hold: true });
   quick.showStart({ livery, opts: quickOpts });
@@ -443,6 +458,11 @@ function quickPrepare() {
 /** Start tap: the clock runs (the countdown 3-2-1-GO stays). */
 function quickBegin() {
   if (!race || running || race.phase === 'finished') return;
+  if (refreshQuickOpts()) {
+    // the start card sat past UTC midnight: race today's daily race, not yesterday's
+    startRace(quickRun?.livery || quickLivery(), quickOpts.trackId, { seed: quickOpts.seed, laps: quickOpts.laps });
+    return;
+  }
   audio.unlock?.();
   acc = 0;
   last = performance.now();
@@ -469,13 +489,14 @@ function quickCard() {
   const coins = quick.coins;
   const score = quickScore({ place, finishTicks, coins, laps: race.laps });
   const team = quickRun.livery.coin;
+  const opts = quickRun.opts || quickOpts; // the options this race was started with
   let best = 0;
   let newBest = false;
-  if (quickOpts.daily) {
-    const prev = loadJSON(K_QBEST(quickOpts.key)) || {};
+  if (opts.daily) {
+    const prev = loadJSON(K_QBEST(opts.key)) || {};
     best = finished ? Math.max(score, prev.score | 0) : prev.score | 0; // a DNF is not a daily best
     newBest = finished && score > (prev.score | 0) && (prev.score | 0) > 0;
-    if (finished && score > (prev.score | 0)) saveJSON(K_QBEST(quickOpts.key), { score, team, at: Date.now() });
+    if (finished && score > (prev.score | 0)) saveJSON(K_QBEST(opts.key), { score, team, at: Date.now() });
   }
   // device totals for the site's "Me" screen (src/site/store.js localStats reads kc.stats {races, best})
   const stats = loadJSON('kc.stats') || {};
@@ -484,7 +505,7 @@ function quickCard() {
   saveJSON('kc.stats', stats);
   return {
     finished, place, finishTicks, coins, score, team, best, newBest,
-    daily: quickOpts.daily,
+    daily: opts.daily,
     livery: quickRun.livery,
     trackName: trackInfo(ui.getLanguage?.() || 'ka', track.id).name,
   };
@@ -519,7 +540,7 @@ function quickSubmit() {
     place: c.place,
     finishMs: Math.round((c.finishTicks * 1000) / 60),
     hash: lastReplay?.hash || race?.result?.hash || '',
-    mode: leagueMode(quickOpts),
+    mode: leagueMode(run.opts || quickOpts),
   }).then((r) => {
     run.submitState = r.state;
     if (quickRun === run && quick.state === 'result') quick.setSubmit(r.state, r.error);
@@ -546,7 +567,8 @@ function quickFinalize() {
 function quickAgain() {
   quickFinalize();
   quick.hideResult();
-  startRace(quickRun?.livery || quickLivery(), track.id, { seed: quickOpts.seed, laps: quickOpts.laps });
+  refreshQuickOpts();
+  startRace(quickRun?.livery || quickLivery(), quickOpts.daily ? quickOpts.trackId : track.id, { seed: quickOpts.seed, laps: quickOpts.laps });
 }
 
 /** BACK TO SITE: finish + submit first (up to 2.5 s), then leave. */
@@ -876,6 +898,16 @@ document.addEventListener('visibilitychange', () => {
   else last = performance.now();
 });
 window.addEventListener('pagehide', autoPause);
+// turned to portrait mid-race: the rotate prompt hides the track, so pause (the 1-lap quick race
+// would otherwise be lost, and still scored, behind it)
+try {
+  const portrait = window.matchMedia('(orientation: portrait) and (max-width: 900px)');
+  const onPortrait = () => {
+    if (portrait.matches) autoPause();
+  };
+  portrait.addEventListener?.('change', onPortrait);
+  window.addEventListener('orientationchange', () => setTimeout(onPortrait, 50));
+} catch {}
 // leaving the page leaves the room (the others see a bot take over)
 window.addEventListener('pagehide', (e) => {
   if (!e.persisted && online?.inRoom) online.room?.leave().catch(() => {});
@@ -884,7 +916,25 @@ try {
   tg?.onEvent?.('deactivated', autoPause);
 } catch {}
 
+// Rotate prompt: on Android (auto-rotate off) the page only turns with Fullscreen +
+// orientation lock, which need a tap. iPhone Safari / Telegram keep the plain prompt.
+function addRotateFullscreen() {
+  if (getTg() || !canFullscreen()) return;
+  const box = document.querySelector('.be-rotate');
+  if (!box || box.querySelector('.be-rotate-fs')) return;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'be-rotate-fs';
+  b.innerHTML = '<span lang="ka">სრულ ეკრანზე</span><small lang="en">Full screen</small>';
+  b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    goFullscreen().catch(() => {});
+  });
+  box.append(b);
+}
+
 // ------------------------------------------------------------------ boot
+addRotateFullscreen();
 if (QUICK) {
   quick = createQuick({
     root: uiRoot,

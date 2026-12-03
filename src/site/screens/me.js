@@ -21,7 +21,7 @@ export function render(ctx) {
     <label for="me-name">${escapeHtml(t('name'))}</label>
     <div class="name-row"><input id="me-name" name="name" maxlength="20" autocomplete="nickname" spellcheck="false" placeholder="${escapeHtml(t('name_ph'))}" value="${escapeHtml(p.name)}">
     <button type="submit" class="btn-sm primary">${escapeHtml(t('save'))}</button></div>
-    <small class="muted" id="me-name-hint" aria-live="polite">${escapeHtml(t('name_hint'))}</small>
+    ${nameHint(ctx)}
   </form>`;
 
   html += `<div class="h2"><h2>${escapeHtml(t('pick_team'))}</h2></div><p class="h2-sub">${escapeHtml(t('pick_team_sub'))}</p>`;
@@ -42,6 +42,17 @@ export function render(ctx) {
   return html;
 }
 
+const SAVED_MS = 2500;
+
+/** Hint under the name field; shows the save result for a moment (survives the re-render). */
+function nameHint(ctx) {
+  const ui = ctx.ui.me || {};
+  const fresh = Date.now() - (ui.savedAt || 0) < SAVED_MS;
+  const note = fresh ? ui.nameNote : '';
+  const cls = note === 'saved' ? 'ok' : note === 'name_empty' ? 'warn' : 'muted';
+  return `<small class="${cls}" id="me-name-hint" aria-live="polite">${escapeHtml(ctx.t(note || 'name_hint'))}</small>`;
+}
+
 export function mount(root, ctx) {
   const onClick = (e) => {
     const b = e.target.closest('[data-team]');
@@ -56,11 +67,18 @@ export function mount(root, ctx) {
     e.preventDefault();
     const input = f.querySelector('input');
     const name = cleanName(input.value);
-    input.value = name;
-    ctx.store.savePlayer({ name });
+    if (!ctx.ui.me) ctx.ui.me = {};
+    const before = ctx.store.state.player.name;
+    if (name) ctx.store.savePlayer({ name });
+    const after = ctx.store.state.player.name || '';
+    input.value = after;
+    // the league keeps the old name when nothing visible is left (e.g. only symbols)
+    const ok = !!name && (after !== before || after === name);
+    ctx.ui.me.savedAt = Date.now();
+    ctx.ui.me.nameNote = ok ? 'saved' : 'name_empty';
     ctx.rerender();
-    const hint = root.querySelector('#me-name-hint');
-    if (hint) hint.textContent = ctx.t('saved');
+    clearTimeout(ctx.ui.me.timer);
+    ctx.ui.me.timer = setTimeout(() => ctx.rerender(), SAVED_MS + 50);
   };
   root.addEventListener('click', onClick);
   root.addEventListener('submit', onSubmit);

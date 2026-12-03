@@ -2,7 +2,7 @@
 import { formatPrice, formatUsd } from '../../kc/market.js';
 import { teamByCgId, teamByTicker } from '../../kc/teams.js';
 import { escapeHtml, clockTime, groupInt } from '../logic.js';
-import { ICONS, coinAvatar, pctPill, sparkSvg, teamEmblem, medal, skeletonRows } from '../ui.js';
+import { ICONS, priceHtml, coinAvatar, pctPill, sparkSvg, teamEmblem, medal, skeletonRows } from '../ui.js';
 import { hrefFor } from '../router.js';
 
 /** Data status line: source dot + label, updated time, refresh button. */
@@ -36,7 +36,7 @@ export function coinRow(ctx, c, i, { showRank = true } = {}) {
     <span class="rk num">${showRank ? escapeHtml(c.rank ?? i + 1) : i + 1}</span>
     <span class="cn"><span class="av-wrap">${coinAvatar(c, team, 32)}${team ? `<i class="av-team" title="${escapeHtml(ctx.t('league_team'))}">${ICONS.checker}<span class="sr-only">${escapeHtml(ctx.t('league_team'))}</span></i>` : ''}</span><span class="cn-t"><b>${sym}</b><small class="num">${escapeHtml(formatUsd(c.mcap))}</small></span></span>
     ${sparkSvg(c.spark)}
-    <span class="pr"><b class="num">${escapeHtml(formatPrice(c.price))}</b>${pctPill(c.ch24h)}</span>
+    <span class="pr"><b class="num">${priceHtml(c.price)}</b>${pctPill(c.ch24h)}</span>
   </a>`;
 }
 
@@ -61,11 +61,13 @@ export function rowsSkeleton(n) {
 /** League standings row. */
 export function standingRow(ctx, r, i, top, myTeam) {
   const team = teamByTicker(r.team);
-  const pct = top > 0 ? Math.max(2, Math.round((r.points / top) * 100)) : 0;
+  const scored = Number(r.points) > 0;
+  // no medal, rank or bar for 0 points (nobody "wins" bronze with nothing)
+  const pct = scored && top > 0 ? Math.max(2, Math.round((r.points / top) * 100)) : 0;
   const mine = myTeam === r.team;
   const href = team ? hrefFor('coin', team.cgId) : '#/league';
   return `<a class="lg${mine ? ' mine' : ''}" href="${href}">
-    ${medal(i)}
+    ${scored ? medal(i) : '<span class="rk num" aria-label="—">–</span>'}
     <span class="lg-emb">${team ? teamEmblem(team.ticker) : ''}</span>
     <span class="lg-main"><span class="lg-name"><b>${escapeHtml(r.team)}</b>${team ? `<small>${escapeHtml(team.name)}</small>` : ''}${mine ? `<i class="mine-pill">${escapeHtml(ctx.t('your_team'))}</i>` : ''}</span>
       <span class="bar" aria-hidden="true"><i style="width:${pct}%;--tc:${escapeHtml(team?.color || '#ffb21e')}"></i></span>
@@ -91,8 +93,11 @@ export function standingsSkeleton(n) {
 }
 
 /** Empty / offline state card. */
-export function emptyState(ctx, { icon = ICONS.info, title, body, retry = false }) {
-  return `<div class="empty">${icon}<b>${escapeHtml(title)}</b><p>${escapeHtml(body)}</p>${retry ? `<button type="button" class="btn-sm" data-act="retry-league">${ICONS.refresh}<span>${escapeHtml(ctx.t('try_again'))}</span></button>` : ''}</div>`;
+export function emptyState(ctx, { icon = ICONS.info, title, body, retry = false, busy = false }) {
+  const btn = retry
+    ? `<button type="button" class="btn-sm${busy ? ' spin' : ''}" data-act="retry-league"${busy ? ' disabled aria-busy="true"' : ''}>${ICONS.refresh}<span>${escapeHtml(ctx.t(busy ? 'checking' : 'try_again'))}</span></button>`
+    : '';
+  return `<div class="empty">${icon}<b>${escapeHtml(title)}</b><p>${escapeHtml(body)}</p>${btn}</div>`;
 }
 
 export { escapeHtml };
