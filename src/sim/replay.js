@@ -6,9 +6,11 @@
 //   v2: + bit4 = gas, bit5 = brake, bit6 = useSkill, bit7 = reset   (REPLAY_VERSION = 2)
 // Encoded as a base64 string for transport (encodeLog/decodeLog).
 //
-// Replay header: { v, seed, track, livery, log, hash, physics }. A missing `v` means version 1.
+// Replay header: { v, seed, track, livery, log, hash, physics, laps }. A missing `v` means version 1.
 // `physics` ('arcade' | 'real', profiles.js) is the race option that selects the physics
 // profile; a missing / unknown value means 'arcade', so every old log keeps its physics.
+// `laps` (1..9, race.js normalizeLaps) is the race-length option (KartCoin quick race = 1);
+// a missing / invalid value means the track's default (3), so every old log keeps its length.
 // A v1 log replays as AUTO-GAS (gas held every tick, no brake / skill / reset) under the
 // CURRENT rules: result hashes of races recorded before round 3 are not reproduced.
 
@@ -17,6 +19,7 @@ import { MAX_RACE_TICKS } from './constants.js';
 import { TRACKS as TRACK_LIST } from './tracks/index.js';
 import { buildTrack } from './track.js';
 import { normalizePhysics } from './profiles.js';
+import { normalizeLaps } from './race.js';
 
 /** Track definitions by id (every registered track can be verified). */
 export const TRACKS = Object.freeze(Object.fromEntries(TRACK_LIST.map((t) => [t.id, t])));
@@ -31,6 +34,22 @@ export function replayVersion(header) {
 /** Physics profile id of a replay header (missing / unknown = 'arcade'). */
 export function replayPhysics(header) {
   return normalizePhysics(header?.physics);
+}
+
+/** Race length of a replay header: 1..9, or undefined (= the track's default, 3 laps). */
+export function replayLaps(header) {
+  return normalizeLaps(header?.laps, 0) || undefined;
+}
+
+/** record() / verify() options for a replay header (version, physics, laps, track, livery). */
+export function replayOptions(header) {
+  return {
+    version: replayVersion(header),
+    physics: replayPhysics(header),
+    laps: replayLaps(header),
+    trackId: header?.track,
+    player: header?.livery ? { livery: header.livery } : undefined,
+  };
 }
 
 /** One byte per tick (always the v2 layout; a v1 reader only looks at bits 0-3). */
@@ -129,6 +148,7 @@ export function decodeLog(str) {
  * @param {{version?:number, physics?:'arcade'|'real', trackId?:string, track?:Object, player?:Object, botCount?:number, playerGridSlot?:number, laps?:number}} [opts]
  *   version: replay version of the log (default REPLAY_VERSION; pass replayVersion(header))
  *   physics: physics profile of the race (pass replayPhysics(header)); default 'arcade'
+ *   laps: race length (pass replayLaps(header)); default = the track's laps (3)
  * @returns {import('./race.js').RaceResult}
  */
 export function record(seed, inputLog, opts = {}) {

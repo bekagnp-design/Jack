@@ -5,6 +5,11 @@ export const DT = 1 / 60;
 export const KART_COUNT = 8;
 export const BOT_COUNT = 7;
 export const LAPS = 3;
+/** Race-length option `laps` (deterministic, carried in the replay header): allowed range and
+ *  the one-lap KartCoin quick race. A missing / invalid value means the track default (3). */
+export const MIN_LAPS = 1;
+export const MAX_LAPS = 9;
+export const QUICK_LAPS = 1;
 export const COUNTDOWN_TICKS = 3 * TICK_RATE; // "3, 2, 1, GO" then racing
 /** After the player finishes, the race ends when all karts finish or this many ticks pass. */
 export const FINISH_GRACE_TICKS = 12 * TICK_RATE;

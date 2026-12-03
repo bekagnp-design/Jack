@@ -1,0 +1,17 @@
+{
+  "name": "KartCoin Race",
+  "short_name": "KartCoin",
+  "description": "One-lap meme-coin kart race for your team in the KartCoin daily league.",
+  "start_url": "./race.html?quick=1&daily=1&from=site",
+  "scope": "./",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "landscape",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "lang": "ka",
+  "icons": [
+    { "src": "race-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "race-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}
