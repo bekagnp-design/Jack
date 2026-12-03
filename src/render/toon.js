@@ -90,7 +90,7 @@ export function makeGradientTexture(bands = 3) {
   const cached = gradientCache.get(n);
   if (cached) return cached;
   const data = new Uint8Array(n * 4);
-  const lo = 0.42; // shadow band brightness
+  const lo = 0.5; // shadow band brightness (high-key Crazy Kart look: coloured, sunny shadows)
   for (let i = 0; i < n; i++) {
     const t = n === 1 ? 1 : i / (n - 1);
     // ease so mid bands sit nearer the light: chunkier lit area, crisp shadow edge

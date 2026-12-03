@@ -26,6 +26,7 @@ import { createBoardBuilder, buildBanners } from '../banners.js';
 import { buildGantry, buildPaddock } from '../gantry.js';
 import { createPlacer } from '../placement.js';
 import { createFireworks } from '../fireworks.js';
+import { buildCrazyKart } from '../crazykart.js';
 import { buildCrowd } from '../props.js';
 import { worldTime, worldHype } from '../toonfx.js';
 import { hex } from '../builder.js';
@@ -197,6 +198,10 @@ export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } 
   const crowd = buildCrowd(allSeats, { outline: quality === 'high' ? 0.03 : 0, keep: low ? 0.35 : quality === 'medium' ? 0.5 : 0.62, seed: 2026 });
   if (crowd) root.add(crowd.mesh);
 
+  // Crazy Kart trackside (cartoon only; realism.js detaches it in the realistic preset)
+  const crazy = buildCrazyKart(track, heightAt, { theme: 'city', quality, placer, curvS, reserve: allSeats.map((st) => ({ x: st.x, z: st.z, r: 1.2 })) });
+  root.add(crazy.group);
+
   // big static meshes
   const structMat = makeToonMaterial({ vertexColors: true, rim: 0.3, shared: false, name: 'structures' });
   const structMesh = new THREE.Mesh(structure.build(), structMat);
@@ -307,6 +312,7 @@ export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } 
   function setQuality(level) {
     fireworks.setQuality(level);
     applyOutlines(level);
+    crazy.setQuality(level);
   }
 
   function dispose() {
@@ -337,14 +343,17 @@ export function buildTheme(scene, track, quality = 'medium', { anisotropy = 4 } 
     lighting: {
       hemiSky: P.ambientSky,
       hemiGround: '#3a2a5e',
-      hemiIntensity: 1.7,
+      // a touch brighter for the Crazy Kart look (cartoon only; realistic sets its own lights)
+      hemiIntensity: 1.9,
       sunColor: P.sun,
-      sunIntensity: 2.1,
+      sunIntensity: 2.2,
       toneMapping: 'neutral',
-      exposure: 1.12,
+      exposure: 1.2,
     },
     fireworks,
+    cartoonExtras: crazy.group,
     stats: () => ({
+      crazyKart: crazy.stats(),
       trees: 0,
       visibleTrees: { near: [0], far: 0 },
       rocks: 0,

@@ -17,6 +17,20 @@ export const SKY = {
   sunColor: P.sun,
 };
 
+/**
+ * Crazy Kart sunny day (lake, cartoon preset only): deeper saturated blue overhead, a bright
+ * clean horizon and a warm butter-yellow glow on the sun side. Only the sky dome's uniforms
+ * use it (SKY itself stays as it was: mountains bake their haze from SKY.horizon and the
+ * realistic preset reuses those meshes).
+ */
+export const SUNNY_SKY = {
+  ...SKY,
+  zenith: '#1e88ff',
+  horizon: '#b6e8ff',
+  band: '#fff1c4',
+  fog: '#b6e5fb',
+};
+
 export function buildSky({ radius = 1800, palette = SKY } = {}) {
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -47,8 +61,9 @@ export function buildSky({ radius = 1800, palette = SKY } = {}) {
         vec3 col;
         if (h > 0.0) {
           col = mix(uHorizon, uZenith, smoothstep(0.0, 0.75, pow(h, 0.7)));
-          // soft candy band hugging the horizon
-          col = mix(col, uBand, 0.45 * (1.0 - smoothstep(0.0, 0.12, h)));
+          // soft candy band hugging the horizon, warmer on the sun side
+          float sunSide = max(dot(normalize(d.xz + vec2(1e-4)), normalize(uSunDir.xz + vec2(1e-4))), 0.0);
+          col = mix(col, uBand, (0.38 + 0.3 * sunSide) * (1.0 - smoothstep(0.0, 0.16 + 0.1 * sunSide, h)));
         } else {
           col = mix(uHorizon, uGround, clamp(-h * 4.0, 0.0, 1.0));
         }
