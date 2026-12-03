@@ -5,7 +5,7 @@
 //     group,               // THREE.Group 'crazy-kart', userData.cartoonOnly = true
 //     update(time),        // no per-frame CPU work today (all animation runs on the GPU)
 //     setQuality(level),   // outlines on medium/high, horizon clouds off on low
-//     stats() -> {cones, stacks, flags, tubeMen, coins, crowd, kerbs, clouds}
+//     stats() -> {cones, stacks, flags, tubeMen, coins, crowd, balloons, kerbs, clouds}
 //   }
 //   opts: { theme: 'lake'|'moon'|'city', quality, placer? (placement.js; a fresh one is made
 //           when missing), curvS? (road.js smoothCurvature), kerbMap? (lake straight kerbs),
@@ -14,8 +14,8 @@
 // What it adds (all merged / instanced, no external assets):
 //   life mesh (1 draw + 1 outline)  traffic-cone pyramids on corner apexes, hay bales /
 //       hazard barrels stacked behind the outside tyre walls, tall waving flags all round the
-//       lap, chequered flags on the start gantry, wacky waving tube men at the start, candy
-//       bleachers with awnings, the coin sticks
+//       lap, balloon bunches along the straights, chequered flags on the start gantry, wacky
+//       waving tube men at the start, candy bleachers with awnings, the coin sticks
 //   coins (1 instanced + 1 outline) giant spinning KartCoin "K" coins on sticks around the lap
 //       and one on top of the start gantry
 //   crowd (1 instanced, props.js)   cheering critter blobs on the bleachers (medium / high)
@@ -178,6 +178,27 @@ function checkerFlag(put, lx, ly, lz, ph) {
       sq.dispose();
     }
   }
+}
+
+/** A bunch of party balloons tied to a peg just behind the barrier (they bob and drift). */
+function balloonBunch(pb, x, y, z, rand, cols) {
+  const n = 4 + Math.floor(rand() * 3);
+  const ph0 = rand() * 6.28;
+  for (let k = 0; k < n; k++) {
+    const a = (k / n) * Math.PI * 2 + rand();
+    const d = 0.3 + rand() * 0.25;
+    const bx = x + Math.cos(a) * d;
+    const bz = z + Math.sin(a) * d;
+    const by = y + 2.6 + rand() * 0.9;
+    const ph = ph0 + k * 0.7;
+    const sw = (vy) => [ph, 0, 0, Math.max(0, (vy - y) / (by - y)) * 0.2];
+    pb.add(PRIM.sphereLo, { pos: [bx, by, bz], scale: [0.38, 0.46, 0.38], color: cols[Math.floor(rand() * cols.length)], animFn: (vx, vy) => sw(vy) });
+    pb.add(PRIM.tiny, { pos: [bx, by - 0.47, bz], scale: [0.06, 0.07, 0.06], color: cols[k % cols.length], animFn: (vx, vy) => sw(vy) });
+    const len = Math.hypot(bx - x, by - 0.45 - y, bz - z);
+    const dir = new THREE.Vector3(bx - x, by - 0.45 - y, bz - z).normalize();
+    pb.add(PRIM.stem, { pos: [(bx + x) / 2, (y + by - 0.45) / 2, (bz + z) / 2], quat: new THREE.Quaternion().setFromUnitVectors(UP, dir), scale: [0.012, len, 0.012], color: CREAM, animFn: (vx, vy) => sw(vy) });
+  }
+  pb.add(PRIM.cylLo, { pos: [x, y + 0.15, z], scale: [0.1, 0.3, 0.1], color: 0x4a2a7a });
 }
 
 /** Wacky waving inflatable tube man: the higher up, the wilder it flails. */
@@ -433,13 +454,21 @@ export function buildCrazyKart(track, heightAt, opts = {}) {
   const kit = KART_KITS[theme] || KART_KITS.lake;
   const placer = opts.placer || createPlacer(track, heightAt);
   for (const c of opts.reserve || []) placer.reserve(c.x, c.z, c.r);
+  // trackside banner boards (banners.js: wl + 1.6 out, ~6 m wide) keep their space too
+  for (const bn of track.banners || []) {
+    const i = bn.i;
+    const off = (track.pw[i] + KERB_WIDTH + track.pr[i] + 1.6) * bn.side;
+    const bx = track.px[i] + track.nx[i] * off;
+    const bz = track.pz[i] + track.nz[i] * off;
+    for (const e of [-1, 0, 1]) placer.reserve(bx + track.tx[i] * e * 2.4, bz + track.tz[i] * e * 2.4, 1.9);
+  }
   const low = quality === 'low';
   const rand = prng(theme === 'moon' ? 515 : theme === 'city' ? 717 : 313);
   const group = new THREE.Group();
   group.name = 'crazy-kart';
   group.userData.cartoonOnly = true;
   const pb = new PartBuilder();
-  const counts = { cones: 0, stacks: 0, flags: 0, tubeMen: 0, coins: 0, crowd: 0, kerbs: false, clouds: false };
+  const counts = { cones: 0, stacks: 0, flags: 0, tubeMen: 0, coins: 0, crowd: 0, balloons: 0, kerbs: false, clouds: false };
   const L = track.length;
   const nearStart = (s) => {
     const w = ((s % L) + L) % L;
@@ -448,7 +477,7 @@ export function buildCrazyKart(track, heightAt, opts = {}) {
   const groundY = (sp) => Math.max(sp.y, sp.roadY - 0.35);
 
   // where each kind of prop went (tests + QA close-ups): {x, y, z}
-  const spots = { cones: [], stacks: [], flags: [], tubeMen: [], crowd: [], coins: [] };
+  const spots = { cones: [], stacks: [], flags: [], tubeMen: [], crowd: [], coins: [], balloons: [] };
   const corners = findCorners(track, curvS, theme === 'moon' ? 1 / 130 : 1 / 70);
   const seats = [];
 
@@ -543,6 +572,22 @@ export function buildCrazyKart(track, heightAt, opts = {}) {
       break;
     }
     fi++;
+  }
+
+  // --- balloon bunches along the straights, between the flags
+  const balloonStep = low ? 110 : 55;
+  let bi = 0;
+  for (let s = 68; s < L - 40; s += balloonStep) {
+    const sd = bi++ % 2 ? -1 : 1;
+    for (const side of [sd, -sd]) {
+      const sp = placer.beside(s, side, 0.9, 0.5);
+      if (!sp) continue;
+      balloonBunch(pb, sp.x, groundY(sp), sp.z, rand, kit.flags);
+      placer.reserve(sp.x, sp.z, 0.9);
+      spots.balloons.push({ x: sp.x, y: groundY(sp), z: sp.z });
+      counts.balloons++;
+      break;
+    }
   }
 
   // --- start: chequered flags on the gantry pillars + wacky tube men either side

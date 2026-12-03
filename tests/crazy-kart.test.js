@@ -34,6 +34,7 @@ for (const def of TRACKS) {
     assert.ok(st.tubeMen >= 2, 'tube men at the start');
     assert.ok(st.coins >= 3, 'spinning coins');
     assert.ok(st.crowd > 0, 'crowd blobs');
+    assert.ok(st.balloons >= 4, `balloon bunches (${st.balloons})`);
     assert.ok(KART_KITS[theme], 'theme kit');
   });
 
@@ -42,7 +43,7 @@ for (const def of TRACKS) {
     const ck = buildCrazyKart(t, roadHeight(t), { theme, quality: 'high' });
     const probe = createPlacer(t, roadHeight(t));
     const sp = ck.group.userData.spots;
-    for (const kind of ['cones', 'stacks', 'flags', 'tubeMen', 'crowd']) {
+    for (const kind of ['cones', 'stacks', 'flags', 'tubeMen', 'crowd', 'balloons']) {
       for (const p of sp[kind]) {
         const c = probe.trackClearance(p.x, p.z);
         assert.ok(c > 0.3, `${kind} at (${p.x.toFixed(1)}, ${p.z.toFixed(1)}) is ${c.toFixed(2)} m from the wall line`);
