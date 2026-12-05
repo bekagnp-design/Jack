@@ -42,3 +42,18 @@ Founder's binding choices (asked and answered 5 Dec 2026):
 - Testnet only: STE has no value; nothing is sold. A real launch needs legal advice (token could be a security; rewards-for-actions rules), an external security audit of the chain, and real validators.
 - A new chain with 4 permissioned validators is only as safe as those operators; decentralisation grows with independent validators/staking.
 - Media on our servers is a central point; content hashes on chain make tampering detectable, and the storage interface allows IPFS later.
+
+## CHANGE 5 Dec 2026: "Proof of Taste" mining (SUPERSEDES the genesis allocation, welcome bonus, fixed per-action STE amounts and the 400M-pool emission above)
+Founder's answers: **100% mined, no premine** (like Bitcoin/TAO), **halving every 4 years**, daily split **45 / 40 / 15**, **no welcome bonus**.
+- Genesis: ZERO token balances. No team, treasury, liquidity or airdrop allocations. Validators, registrar and moderation oracle keys are listed in genesis but hold no tokens.
+- Emission ("mining"): every committed block mints the block subsidy into the current epoch's reward pot. Subsidy (base units, 1 STE = 10^9): `R0 = 7_922_021_953` per block (= floor(500,000,000 STE / 63,115,200 blocks)), halving every `HALVING_INTERVAL = 63_115_200` blocks (4 years of 2 s blocks, 365.25-day years) by integer right shift; it reaches 0 after 33 halvings. Total ever minted ≈ 999,999,999.05 STE < 1,000,000,000 cap (like Bitcoin's rounding below 21M). Over 100 years (25 halvings) ≈ 99.99999% is mined. All intervals are chain params so tests/devnet can use tiny values.
+- Epoch end (1 day): the epoch pot is split **45% scrollers (curators) / 40% creators / 15% validators**, each share paid **pro rata to points** earned in that epoch:
+  - scroller points: each counted vote 1 (max 500 counted votes/day), early spotter (liked among first 100 voters) when the post ends top 100 / top 10 / #1: +20 / +200 / +1,000, correct dislike (post in bottom 20%): +5; accounts younger than 7 days get 50% weight;
+  - creator points: 2 per like received, post in top 10: +500, #1: +5,000; hidden (moderated) posts earn 0;
+  - validator points: 1 per precommit signature included in the epoch's commit certificates (blocks actually signed).
+  - If a share has no points in an epoch (e.g. no creators), that share ROLLS OVER into the next epoch's pot (nothing is lost, nothing extra is minted). Integer division remainders also roll over.
+- Seniority/anti-bot: rewards of accounts younger than 30 days vest for 7 days; one account per phone (registrar attestation) stays.
+- Transfer fees are burned (so circulating supply can only go below the mined total).
+- Invariant: sum(balances) + sum(vesting) + current pot + rollover + burned == total minted so far, at every block.
+- App texts: rewards are shown as POINTS and an ESTIMATED STE value ("today 1 point ≈ X STE, final at the end of the day"); no fixed "+1 STE" promises.
+- IMPLEMENTATION NOTE for the workflow: whoever merges core (core merger) must implement this in packages/core (params, genesis, rewards, invariant tests) even if the core builders implemented the older rules; later agents (node, server, app, explorer, docs) follow THIS section.
