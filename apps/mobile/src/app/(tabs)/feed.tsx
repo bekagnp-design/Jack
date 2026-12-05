@@ -175,7 +175,9 @@ export default function Feed() {
             // not rated after all (daily limit, rate limit, ...): it may be rated later, e.g. from the viewer.
             // ALREADY_VOTED means the chain does have my vote.
             if (r.code !== 'ALREADY_VOTED') wallet.unmarkVoted(post.id);
-            toast(t('feed.voteFailed', { code: errorText(lang, r.code) }), 'error');
+            // the post was hidden by moderation while it was on screen (it is kept under the finger): not an error
+            if (r.code === 'POST_HIDDEN') toast(t('feed.voteHidden'), 'info');
+            else toast(t('feed.voteFailed', { code: errorText(lang, r.code) }), 'error');
             return;
           }
           // +1 (and "liked" in the profile) only once the vote was actually accepted

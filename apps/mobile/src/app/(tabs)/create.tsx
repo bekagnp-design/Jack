@@ -259,7 +259,7 @@ export default function Create() {
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
           <Txt v="h1">{t('create.title')}</Txt>
           <Txt v="small" color={colors.textMute}>
-            {used}/{limit}
+            {t('create.usedToday', { used, n: limit })}
           </Txt>
         </View>
 
