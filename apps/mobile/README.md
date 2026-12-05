@@ -116,6 +116,26 @@ scripts/            serve.mjs (static SPA server with base path), screenshots.cj
 public/             web only: index.html template (PWA meta), manifest.webmanifest, icons
 ```
 
+## Demo videos
+
+DEMO posts are 16 short vertical videos in `assets/demo-videos/` (`<id>.mp4` H.264 High, yuv420p, 720x1280,
+30 fps, 6-10 s, silent, seamless loop, `+faststart`; `<id>.jpg` first-frame poster). No stock footage: every clip is
+an original canvas animation (`scripts/demo-videos/scenes/*.js`, flat-illustration style, no real people or brands,
+text only in the code-editor joke) rendered frame by frame in headless Chromium on a virtual clock and encoded with
+ffmpeg/libx264. Captions (ka + en), category, hidden quality and author live in `scripts/demo-videos/clips.cjs`; the
+build writes `src/lib/demo/videoClips.ts` (`DEMO_CLIPS`) from it.
+
+```bash
+NODE_PATH=$(npm root -g) node scripts/demo-videos/build.cjs                     # all clips + manifest
+NODE_PATH=$(npm root -g) node scripts/demo-videos/build.cjs --only coffee-steam  # one clip
+NODE_PATH=$(npm root -g) node scripts/demo-videos/build.cjs --preview coffee-steam --at 0,0.5 --out /tmp/p  # stills
+```
+
+Needs `ffmpeg`/`ffprobe` with libx264 and Playwright's Chromium. Frames are a pure function of the frame time (seeded
+PRNG, no `Math.random`/clock), so a rebuild is deterministic on the same Chromium/ffmpeg; the script nudges each
+clip's CRF to land in 400 KB-1.15 MB, keeps posters under 120 KB and the set under 14 MB, and checks every file
+with ffprobe (codec, profile, pix_fmt, size, fps, duration, no audio, `moov` before `mdat`).
+
 ## Known gaps
 
 - `ste_subscribe` is not used yet (REAL mode polls every 2 s); core's `wsTransport` is ready for it.
