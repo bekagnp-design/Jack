@@ -14,7 +14,7 @@ Noto Sans Georgian + Space Grotesk). STE is a testnet token with no value; nothi
 npm install                      # at the repo root (npm workspaces)
 cd apps/mobile
 npx expo start                   # Expo Go (DEMO mode works without any server) / press w for web
-npm run typecheck && npm test    # tsc strict + vitest (46 tests)
+npm run typecheck && npm test    # tsc strict + vitest
 ```
 
 Web export (static, no server needed in DEMO mode):
@@ -25,6 +25,9 @@ npm run export:pages                      # base path /Jack/app (GitHub Pages), 
 STE_WEB_BASE_URL=/other/path npm run export:pages
 node scripts/serve.mjs dist 8090 /Jack/app  # local check with the same base path (SPA fallback)
 ```
+
+Whole system end to end (devnet + server + this app in REAL mode + explorer, then DEMO with no network):
+`scripts/e2e-real.cjs`, see docs/RUNBOOK.md §12.
 
 Screenshots (Playwright, 390x844, walks every screen in DEMO mode through the real UI):
 `node scripts/serve.mjs dist 8090 & node scripts/screenshots.cjs http://127.0.0.1:8090 screenshots ka|en`
@@ -61,8 +64,9 @@ Screenshots (Playwright, 390x844, walks every screen in DEMO mode through the re
   (OTP, registrar attestation, signed uploads, media, reports). The chain restarts on each launch; a wallet from an
   earlier launch is re-registered automatically with a derived demo phone.
 - **REAL**: JSON-RPC 2.0 over HTTP to a node (`ste_*` methods, docs/API.md) + the REST server. One `ChainClient`
-  interface for both (`src/lib/chain`). The app prefers core's `createRpcClient`/`createRpcHandler`; while those
-  throw `NotImplementedError` it uses its own validated local handler / fetch client.
+  interface for both (`src/lib/chain`). The app uses core's `createRpcClient` + `createRpcHandler`
+  (`inProcessTransport` in DEMO, `httpTransport` in REAL); its own validated local handler / fetch client remain as
+  fallbacks and are tested to behave the same.
 
 ## Security model
 
@@ -98,8 +102,7 @@ scripts/            serve.mjs (static SPA server with base path), screenshots.cj
 
 ## Known gaps
 
-- Core's `createRpcHandler`/`createRpcClient` are not implemented yet: the app's own local handler and fetch
-  client are used (same wire format). `ste_subscribe` is not used (polling every 2 s in REAL mode).
+- `ste_subscribe` is not used yet (REAL mode polls every 2 s); core's `wsTransport` is ready for it.
 - REAL mode has no live "today's estimate" (no RPC for `previewEpochRewards`); the Rewards screen says so.
 - Native passkeys need a development build (Expo Go cannot); on native the passkey step explains this.
 - DEMO chain restarts per launch; demo phones/OTP codes are shown on screen (clearly marked).

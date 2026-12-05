@@ -11,7 +11,7 @@ import { ka } from '@/lib/i18n/ka';
 import { qrPath, receiveUri } from '@/lib/qr';
 import { checkSend, maxSendable, normalizeAmount } from '@/lib/sendForm';
 import { FLAG_THRESHOLD, moderateText, topLabel } from '@/lib/server/heuristic';
-import { checkUpload, isValidUtf8, sniffMatches, sniffMime } from '@/lib/server/media';
+import { checkUpload, isValidUtf8, sniffMatches, sniffMime, verifyStoredUpload } from '@/lib/server/media';
 import { DEFAULT_SETTINGS, parseSettings } from '@/lib/settings';
 import { describeTx } from '@/lib/txView';
 
@@ -232,5 +232,35 @@ describe('qr', () => {
     expect((q.size - 17) % 4).toBe(0); // QR versions are 17 + 4v modules wide
     expect(q.dark).toBeGreaterThan(q.size * 3);
     expect(q.d.split('M').length - 1).toBe(q.dark);
+  });
+});
+
+describe('verifyStoredUpload (the hash signed into a post must be the hash the server serves)', () => {
+  const jpeg = (n: number) => Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, ...Array.from({ length: n }, (_, i) => i & 0xff)]);
+  const sent = jpeg(40);
+  const reencoded = jpeg(30); // e.g. EXIF stripped by the server
+  const up = (bytes: Uint8Array, over: Record<string, unknown> = {}) => ({
+    mediaRef: 'srv:x',
+    contentHash: contentHashOf(bytes),
+    size: bytes.length,
+    mediaType: 'image' as const,
+    mime: 'image/jpeg',
+    moderation: { flagged: false, score: 0, labels: [] },
+    ...over,
+  });
+  const serving = (bytes: Uint8Array | null) => ({ fetchMedia: async () => (bytes ? { bytes, mime: 'image/jpeg' } : null) });
+
+  it('accepts identical bytes without a download, and a re-encoded copy after verifying it', async () => {
+    await expect(verifyStoredUpload(serving(null), sent, up(sent), 'image/jpeg')).resolves.toBeUndefined();
+    await expect(verifyStoredUpload(serving(reencoded), sent, up(reencoded), 'image/jpeg')).resolves.toBeUndefined();
+  });
+
+  it('rejects a server that lies about the hash, size, type, or serves nothing', async () => {
+    await expect(verifyStoredUpload(serving(sent), sent, up(reencoded))).rejects.toThrow('HASH_MISMATCH');
+    await expect(verifyStoredUpload(serving(null), sent, up(reencoded))).rejects.toThrow('HASH_MISMATCH');
+    await expect(verifyStoredUpload(serving(reencoded), sent, up(reencoded, { size: 31 }))).rejects.toThrow('HASH_MISMATCH');
+    await expect(verifyStoredUpload(serving(reencoded), sent, up(reencoded, { mime: 'image/png' }))).rejects.toThrow('HASH_MISMATCH');
+    await expect(verifyStoredUpload(serving(reencoded), sent, up(reencoded), 'video/mp4')).rejects.toThrow('HASH_MISMATCH');
+    await expect(verifyStoredUpload(serving(reencoded), sent, up(reencoded, { contentHash: 'ZZ' }))).rejects.toThrow('HASH_MISMATCH');
   });
 });

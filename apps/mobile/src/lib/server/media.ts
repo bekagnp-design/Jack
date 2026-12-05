@@ -1,5 +1,6 @@
 // Shared media rules (same limits as the real server, docs/API.md "Media").
-import type { MediaType } from '@ste/core';
+import { sha256, toHex, type MediaType } from '@ste/core';
+import type { ServerApi, UploadResult } from './types';
 
 export const ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/quicktime', 'text/plain'] as const;
 export type AcceptedMime = (typeof ACCEPTED_TYPES)[number];
@@ -78,4 +79,22 @@ export function checkUpload(mime: string, bytes: Uint8Array): { ok: true; mediaT
   if (bytes.length > MAX_BYTES[mediaType]) return { ok: false, code: 'PAYLOAD_TOO_LARGE', status: 413 };
   if (!sniffMatches(mime, bytes)) return { ok: false, code: 'UNSUPPORTED_MEDIA_TYPE', status: 415 };
   return { ok: true, mediaType };
+}
+
+/**
+ * The hash the app signs into a `post` tx must be the hash of the bytes the server will serve. The real server
+ * re-encodes images (strips EXIF/GPS) and normalises text line endings, so its hash can differ from the bytes we
+ * sent. In that case download the stored copy and verify it ourselves: SHA-256, size, media type and magic bytes.
+ * Throws Error('HASH_MISMATCH') if anything does not match.
+ */
+export async function verifyStoredUpload(server: Pick<ServerApi, 'fetchMedia'>, sent: Uint8Array, up: UploadResult, sentMime?: string): Promise<void> {
+  if (!/^[0-9a-f]{64}$/.test(up.contentHash)) throw new Error('HASH_MISMATCH');
+  if (sentMime !== undefined && mediaTypeOfMime(sentMime) !== up.mediaType) throw new Error('HASH_MISMATCH');
+  if (toHex(sha256(sent)) === up.contentHash && sent.length === up.size) return;
+  const stored = await server.fetchMedia(up.contentHash);
+  if (!stored) throw new Error('HASH_MISMATCH');
+  const b = stored.bytes;
+  if (b.length !== up.size || b.length === 0 || b.length > MAX_BYTES[up.mediaType]) throw new Error('HASH_MISMATCH');
+  if (toHex(sha256(b)) !== up.contentHash) throw new Error('HASH_MISMATCH');
+  if (mediaTypeOfMime(up.mime) !== up.mediaType || !sniffMatches(up.mime, b)) throw new Error('HASH_MISMATCH');
 }

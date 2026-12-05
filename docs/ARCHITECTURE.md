@@ -310,3 +310,10 @@ The simulator wires N engines + state + mempools on a seeded virtual network; sa
   methods except subscribe, feed cursor `o:<n>`) and fetch client. No contract change; DEMO mode = simulator + a mock
   of the REST server (`ServerApi`) in the app. Media stored as files whose SHA-256 is the `contentHash`; text posts
   are JSON "cards" (`{v:1,kind:'ste-card',ka,en,emoji,palette,salt}`, `mediaType: 'text'`, mime `text/plain`).
+- 2026-12-05 merge (integration): `createRpcClient().call` now sends `toJson(params)` (the typed params carry TS
+  forms, e.g. `ste_submitTx` with a bigint `SignedTx`; before, the in-process and HTTP transports threw "Do not
+  know how to serialize a BigInt"). `ste-node devnet` writes `params.moderation.rulesHash` = SHA-256 of
+  `docs/MODERATION_RULES.md` (flag `--rules <path>`), so the server's rules match the chain. App: after an upload
+  the hash signed into the `post` tx is the server's hash of the stored (re-encoded) bytes, accepted only after the
+  app downloads that copy and checks SHA-256, size, type and magic bytes (`verifyStoredUpload`). Whole-system e2e:
+  RUNBOOK §12.

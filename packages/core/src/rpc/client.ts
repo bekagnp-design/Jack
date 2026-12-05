@@ -1,6 +1,6 @@
 // OWNER: node agent. JSON-RPC client + transports (isomorphic: only global fetch / WebSocket /
 // timers are used, looked up at call time, so the module loads in Node, browsers and React Native).
-import type { Jsonify } from '../encoding/json.js';
+import { toJson, type Jsonify } from '../encoding/json.js';
 import { isPlainObject } from '../validate/index.js';
 import type { Address } from '../types.js';
 import type { RpcHandler } from './handler.js';
@@ -90,7 +90,8 @@ export function createRpcClient(transport: RpcTransport): RpcClient {
 
   async function call<M extends RpcMethod>(method: M, params: RpcParams<M>): Promise<RpcResultJson<M>> {
     const id = nextId++;
-    const res = await transport.request({ jsonrpc: '2.0', id, method, params });
+    // params may hold TS forms (a SignedTx with bigint amounts / Uint8Array): send the wire form
+    const res = await transport.request({ jsonrpc: '2.0', id, method, params: toJson(params ?? {}) as RpcParams<M> });
     if (!isPlainObject(res) || res.jsonrpc !== '2.0') throw new RpcCallError(CLIENT_ERROR, 'malformed response');
     if (isPlainObject(res.error)) {
       const e = res.error;

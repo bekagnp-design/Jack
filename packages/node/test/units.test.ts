@@ -1,5 +1,8 @@
 // Node units: mempool (nonce chains, TTL, fair eviction), config parsing, key files, sign guard.
-import { chmodSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -157,6 +160,23 @@ describe('config, genesis and key files', () => {
     expect(writeGenesisFile(join(d, 'g2.json'), g)).toBe(layout.genesisHash);
     resetDevnet(layout.dir);
     expect(() => resetDevnet(d)).toThrow(/refusing/);
+  });
+
+  it('`ste-node devnet` puts the SHA-256 of docs/MODERATION_RULES.md into genesis params.moderation.rulesHash', () => {
+    const d = dir();
+    const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+    const rules = fileURLToPath(new URL('../../../docs/MODERATION_RULES.md', import.meta.url));
+    const r = spawnSync(process.execPath, ['--conditions=@ste/source', '--import', 'tsx', cli, 'devnet', '--dir', join(d, 'dn'), '--epoch-blocks', '60', '--no-start'], {
+      cwd: fileURLToPath(new URL('..', import.meta.url)), // packages/node: resolves tsx
+      env: { ...process.env, INIT_CWD: d },
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    const g = readGenesisFile(join(d, 'dn', 'genesis.json'));
+    expect(g.params.moderation.rulesHash).toBe(createHash('sha256').update(readFileSync(rules)).digest('hex'));
+    expect(g.params.epochLengthBlocks).toBe(60);
+    expect(g.params.moderation.quorumWeight).toBe(10n * 1_000_000_000n); // devnet override kept next to rulesHash
   });
 });
 

@@ -77,7 +77,7 @@ export default function PasskeyStep() {
           {demo ? (
             <Button title={t('passkey.devBypass')} icon="zap" onPress={bypass} testID="passkey-bypass" />
           ) : (
-            <Button title={t('passkey.create')} icon="fingerprint" onPress={real} loading={busy} disabled={!supported} />
+            <Button title={t('passkey.create')} icon="fingerprint" onPress={real} loading={busy} disabled={!supported} testID="passkey-create" />
           )}
         </View>
       }

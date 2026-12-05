@@ -11,11 +11,11 @@ import { Icon } from '@/components/Icon';
 import { CardArt } from '@/components/PostMedia';
 import { toast } from '@/components/Toast';
 import { Button, Card, Note, Screen, Segmented, SectionTitle, Txt } from '@/components/ui';
-import { CARD_TEXT_MAX, PALETTES, type CardDoc, contentHashOf, encodeCard } from '@/lib/content/card';
+import { CARD_TEXT_MAX, PALETTES, type CardDoc, encodeCard } from '@/lib/content/card';
 import { errCode } from '@/lib/errors';
 import { errorText, type MessageKey } from '@/lib/i18n';
 import { readPickedFile } from '@/lib/platform/readFile';
-import { MAX_BYTES, mediaTypeOfMime } from '@/lib/server/media';
+import { MAX_BYTES, mediaTypeOfMime, verifyStoredUpload } from '@/lib/server/media';
 import { useChain } from '@/state/chain';
 import { useSettings } from '@/state/settings';
 import { useWallet } from '@/state/wallet';
@@ -95,8 +95,8 @@ export default function Create() {
       }
       const keys = await wallet.getKeys();
       const up = await backend.server.uploadMedia(keys, bytes, mime);
-      // never trust the server blindly: the hash we sign must be the hash of what we uploaded
-      if (up.contentHash !== contentHashOf(bytes)) throw new Error('HASH_MISMATCH');
+      // never trust the server blindly: the hash we sign must be the hash of what will be served
+      await verifyStoredUpload(backend.server, bytes, up, mime);
       setStage('signing');
       const r = await wallet.send({ type: 'post', contentHash: up.contentHash, mediaRef: up.mediaRef, mediaType: up.mediaType, category, size: up.size });
       if (!r.accepted) {

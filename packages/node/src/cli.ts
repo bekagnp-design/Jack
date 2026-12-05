@@ -6,13 +6,14 @@
 //                    [--p2p-host H] [--p2p-port P] [--rpc-host H] [--rpc-port P] [--no-rpc]
 //                    [--peer PUBKEY@ws://host:port/p2p]... [--trusted PUBKEY]... [--cors ORIGIN]...
 //   ste-node start   --home DIR
-//   ste-node devnet  [--dir .devnet] [--reset] [--validators 4] [--block-ms 1000] [--epoch-blocks 300] [--no-start]
+//   ste-node devnet  [--dir .devnet] [--reset] [--validators 4] [--block-ms 1000] [--epoch-blocks 300] [--rules docs/MODERATION_RULES.md] [--no-start]
 //   ste-node status  [--rpc http://127.0.0.1:8000/rpc]
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { createRpcClient, formatSte, httpTransport, isHex } from '@ste/core';
+import { createRpcClient, formatSte, httpTransport, isHex, type ChainParamsOverrides } from '@ste/core';
 import { defaultConfig, readConfig, readGenesisFile, resolveIn, writeConfig, type NodeConfig } from './config.js';
 import { generateDevnet, readDevnet, resetDevnet, spawnNode, type DevnetLayout } from './devnet.js';
 import { generateKeyFile, readKeyFile } from './keys.js';
@@ -26,7 +27,7 @@ const USAGE = `ste-node ${NODE_VERSION} - Scroll to Earn node (TESTNET ONLY: STE
                    [--p2p-host H] [--p2p-port P] [--rpc-host H] [--rpc-port P] [--no-rpc]
                    [--peer PUBKEY@ws://host:port/p2p]... [--trusted PUBKEY]... [--cors ORIGIN]...
   ste-node start   --home DIR
-  ste-node devnet  [--dir .devnet] [--reset] [--validators 4] [--block-ms 1000] [--epoch-blocks 300] [--no-start]
+  ste-node devnet  [--dir .devnet] [--reset] [--validators 4] [--block-ms 1000] [--epoch-blocks 300] [--rules docs/MODERATION_RULES.md] [--no-start]
   ste-node status  [--rpc http://127.0.0.1:8000/rpc]
 `;
 
@@ -176,6 +177,19 @@ function printDevnet(layout: DevnetLayout): void {
   process.stdout.write(lines.join('\n'));
 }
 
+// docs/MODERATION_RULES.md relative to packages/node/{src,dist}/cli.*
+const DEFAULT_RULES_PATH = fileURLToPath(new URL('../../../docs/MODERATION_RULES.md', import.meta.url));
+
+/** genesis params.moderation.rulesHash = SHA-256 of the published rules file (the server checks it). */
+function rulesHashParams(path: string): { params?: ChainParamsOverrides } {
+  if (!existsSync(path)) {
+    process.stderr.write(`warning: moderation rules ${path} not found; genesis rulesHash stays zero\n`);
+    return {};
+  }
+  const rulesHash = createHash('sha256').update(readFileSync(path)).digest('hex');
+  return { params: { moderation: { rulesHash } } };
+}
+
 async function cmdDevnet(args: string[]): Promise<void> {
   const { values } = parseArgs({
     args,
@@ -186,6 +200,7 @@ async function cmdDevnet(args: string[]): Promise<void> {
       'block-ms': { type: 'string' },
       'epoch-blocks': { type: 'string' },
       'no-start': { type: 'boolean' },
+      rules: { type: 'string' },
     },
   });
   // `npm run devnet` runs in packages/node; INIT_CWD is where the user typed it (repo root)
@@ -202,6 +217,7 @@ async function cmdDevnet(args: string[]): Promise<void> {
       validators: intArg(values.validators, 'validators', 4, 1, 32),
       blockTimeMs: intArg(values['block-ms'], 'block-ms', 1000, 100, 60_000),
       epochLengthBlocks: intArg(values['epoch-blocks'], 'epoch-blocks', 300, 2, 1_000_000),
+      ...rulesHashParams(values.rules ? resolve(base, values.rules) : DEFAULT_RULES_PATH),
     });
     process.stdout.write(`generated a new devnet in ${dir}\n`);
   }

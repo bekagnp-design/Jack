@@ -4,6 +4,8 @@ import { RPC_ERRORS, RpcCallError, STE, defaultParams, keygen, makeTx, signTx, t
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createHttpRpc, validateRpcUrl } from '@/lib/chain/httpRpc';
 import { createLocalRpc } from '@/lib/chain/localRpc';
+import { chainClientForSource } from '@/lib/chain/rpcClient';
+import type { ChainClient } from '@/lib/chain/types';
 import { TxSender } from '@/lib/chain/txSender';
 import { createDemoNetwork, type DemoNetwork } from '@/lib/demo/network';
 import { pointsTable, summarizeDay, vestingSchedule } from '@/lib/rewards';
@@ -22,7 +24,14 @@ async function rpcError(p: Promise<unknown>): Promise<RpcCallError> {
   throw new Error('expected an RpcCallError');
 }
 
-describe('local JSON-RPC (DEMO backend)', () => {
+// The app prefers core's createRpcClient + createRpcHandler (in-process transport); the local handler is the
+// fallback. Both must behave the same, including submitting TS-form (bigint) txs.
+const CLIENTS: [string, (s: DemoNetwork['sim']) => ChainClient][] = [
+  ['app fallback', (s) => createLocalRpc(s)],
+  ['core rpc', (s) => chainClientForSource(s)],
+];
+
+describe.each(CLIENTS)('JSON-RPC in DEMO mode: %s', (_label, mkClient) => {
   let net: DemoNetwork;
   beforeAll(async () => {
     const t0 = 1_900_000_000_000;
@@ -39,7 +48,8 @@ describe('local JSON-RPC (DEMO backend)', () => {
   }, 120_000);
 
   it('validates and bounds every param', async () => {
-    const rpc = createLocalRpc(net.sim);
+    const rpc = mkClient(net.sim);
+    expect(rpc.kind).toBe(_label === 'core rpc' ? 'core' : 'local');
     expect((await rpcError(rpc.call('ste_getAccount', { address: 'ste1nope' }))).code).toBe(RPC_ERRORS.INVALID_PARAMS);
     expect((await rpcError(rpc.call('ste_getPost', { postId: 'ABCD' }))).code).toBe(RPC_ERRORS.INVALID_PARAMS);
     expect((await rpcError(rpc.call('ste_getFeed', { limit: 51 }))).code).toBe(RPC_ERRORS.INVALID_PARAMS);
@@ -51,7 +61,7 @@ describe('local JSON-RPC (DEMO backend)', () => {
   });
 
   it('rejects a tx whose signature does not match (signature verified by the chain)', async () => {
-    const rpc = createLocalRpc(net.sim);
+    const rpc = mkClient(net.sim);
     const a = keygen();
     const b = keygen();
     const info = await rpc.call('ste_chainInfo', {});
@@ -63,7 +73,7 @@ describe('local JSON-RPC (DEMO backend)', () => {
   });
 
   it('serves the feed: visible posts of the day, top sort, stable cursor paging', async () => {
-    const rpc = createLocalRpc(net.sim);
+    const rpc = mkClient(net.sim);
     const info = await rpc.call('ste_chainInfo', {});
     const all = await rpc.call('ste_getFeed', { epoch: 0, sort: 'top', limit: 50 });
     expect(all.posts.length).toBeGreaterThan(5);
@@ -92,7 +102,7 @@ describe('local JSON-RPC (DEMO backend)', () => {
   });
 
   it('signs on device with tracked nonces (two transfers in one block)', async () => {
-    const rpc = createLocalRpc(net.sim);
+    const rpc = mkClient(net.sim);
     const me = keygen();
     const { addressFromPubKey } = await import('@ste/core');
     expect(net.faucet(addressFromPubKey(me.pubKey), 2n * STE)).toBe(true);

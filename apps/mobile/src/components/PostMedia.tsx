@@ -42,7 +42,11 @@ function VideoMedia({ uri, active }: { uri: string; active: boolean }) {
     p.muted = true;
     if (active) p.play();
   });
-  return <VideoView player={player} style={StyleSheet.absoluteFill} contentFit="cover" nativeControls={false} />;
+  return (
+    <View style={StyleSheet.absoluteFill} pointerEvents="none">
+      <VideoView player={player} style={StyleSheet.absoluteFill} contentFit="cover" nativeControls={false} />
+    </View>
+  );
 }
 
 /** Full-bleed media of a post, verified against its on-chain SHA-256 before display. */
@@ -68,7 +72,13 @@ export function PostMedia({ contentHash, mediaType, active = true, compact }: { 
         </View>
       );
     case 'image':
-      return <Image source={{ uri: m.uri }} style={StyleSheet.absoluteFill} contentFit="cover" transition={200} />;
+      // pointerEvents none: the media is not interactive, and on web an <img> would otherwise start the browser's
+      // native image drag and swallow the swipe gesture of the card
+      return (
+        <View style={StyleSheet.absoluteFill} pointerEvents="none">
+          <Image source={{ uri: m.uri }} style={StyleSheet.absoluteFill} contentFit="cover" transition={200} draggable={false} />
+        </View>
+      );
     case 'video':
       return compact ? (
         <View style={[StyleSheet.absoluteFill, { backgroundColor: '#111', alignItems: 'center', justifyContent: 'center' }]}>

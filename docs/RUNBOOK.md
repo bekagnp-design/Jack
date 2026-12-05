@@ -5,7 +5,7 @@
 
 Contents: 0. quick start · 1. local devnet · 2. one node by hand · 3. data directory and recovery ·
 4. node troubleshooting · 5. production gaps · 6. server · 7. explorer · 8. mobile app in Expo Go · 9. web builds
-and GitHub Pages · 10. CI · 11. full local stack.
+and GitHub Pages · 10. CI · 11. full local stack · 12. whole-system end-to-end run (Playwright).
 
 ## 0. Quick start (no servers at all)
 
@@ -234,3 +234,40 @@ Check in the explorer: the height grows every second, **validators online 4 / 4*
 subsidy every block, and the pot is paid out at the end of each devnet day (300 blocks). Stop one validator
 (Ctrl+C its process or `kill`): the chain continues with 3 / 4; stop two: it halts (safety over liveness) and
 resumes when one comes back.
+
+## 12. Whole-system end-to-end run (Playwright)
+
+`apps/mobile/scripts/e2e-real.cjs` drives the **real UI** of the app's web export against the devnet and the
+server, then the explorer against the same RPC, then DEMO mode with every network request blocked. DEV ONLY.
+
+```bash
+npm install && npm run build
+node packages/node/dist/cli.js devnet --dir .devnet --epoch-blocks 60     # terminal 1: 1-minute "days"
+# terminal 2: server with the devnet's registrar/oracle keys, the app origin allowed for WebAuthn, log to a file
+STE_REGISTRAR_KEY=$(jq -r .privKey .devnet/keys/registrar.json) STE_ORACLE_KEY=$(jq -r .privKey .devnet/keys/oracle.json) \
+STE_DEV_MODE=1 STE_DATA_DIR=.data/server-e2e STE_CHAIN_ID=ste-devnet-1 \
+STE_WEBAUTHN_ORIGINS=http://localhost:8090 node packages/server/dist/main.js > .data/server.log 2>&1
+(cd apps/mobile && npx expo export --platform web --output-dir dist && node scripts/serve.mjs dist 8090)   # terminal 3
+node apps/mobile/scripts/serve.mjs apps/explorer/dist 8091                                                 # terminal 4
+APP_URL=http://localhost:8090 EXPLORER_URL=http://localhost:8091 SERVER_LOG=.data/server.log OUT=.data/e2e \
+  node apps/mobile/scripts/e2e-real.cjs                                                                    # ~3 min
+```
+
+What it checks (screenshots and `results.json` in `OUT`):
+1. two people onboard in REAL mode: phone → OTP **read from the server log** (console SMS provider) → passkey
+   through the registrar's real WebAuthn verification (Chromium virtual authenticator) → Ed25519 key made in the
+   browser → registrar attestation → `register` tx in a block → recovery phrase quiz;
+2. it waits for a fresh day, then A posts a photo (a unique JPEG with EXIF per run): wallet-signed upload → the
+   server re-encodes it and strips EXIF → the app downloads the stored copy and checks its SHA-256 before signing
+   the `post` tx; the script checks the on-chain hash = the served bytes and that the EXIF is gone;
+3. B **swipes right** on A's post in the feed (signed `vote` tx), the like is on chain;
+4. the day ends: the epoch result ranks the post, A gets creator points, B early-spotter #1 + vote points
+   (new accounts: 50 % weight and 7-day vesting); the Rewards and Wallet screens show it;
+5. explorer with `?rpc=`: home, supply (mined vs the 1B cap), A's account, the post, today's top;
+6. DEMO mode in a fresh browser with every non-app request aborted: onboarding, feed, like, rewards.
+
+Screenshots of a passing run (2026-12-05): [docs/e2e/](e2e/).
+
+Notes: the app must be opened as `http://localhost:<port>` (RP id `localhost`). The registrar allows 10 OTP
+requests per IP per hour; restart the server (limits are in memory) if you rerun the script many times. The chain
+refuses to post the same content twice (`DUPLICATE_POST`), which is why each run makes a new photo.

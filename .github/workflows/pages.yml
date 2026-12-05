@@ -44,7 +44,8 @@ jobs:
       - name: Export mobile app for web (base ${{ env.REPO_BASE }}/app)
         id: mobile
         env:
-          # read by apps/mobile app config if it uses app.config.*; app.json is patched below
+          # apps/mobile/app.config.ts reads STE_WEB_BASE_URL (experiments.baseUrl); EXPO_BASE_URL is for an app.json
+          STE_WEB_BASE_URL: ${{ env.REPO_BASE }}/app
           EXPO_BASE_URL: ${{ env.REPO_BASE }}/app
           EXPO_PUBLIC_DEMO_MODE: '1'
           CI: '1'

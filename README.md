@@ -25,13 +25,15 @@ non-custodial on-device wallet, media on our servers with SHA-256 hashes on chai
 | `packages/server` | media, registrar (phone + passkey), moderation oracle |
 | `apps/mobile` | Expo app (iOS / Android / web), demo mode without servers |
 | `apps/explorer` | web block explorer |
-| `docs/` | [SYSTEM](docs/SYSTEM.md) (spec), [ARCHITECTURE](docs/ARCHITECTURE.md), [API](docs/API.md) |
+| `docs/` | [SYSTEM](docs/SYSTEM.md) (spec), [ARCHITECTURE](docs/ARCHITECTURE.md), [API](docs/API.md), [RUNBOOK](docs/RUNBOOK.md), [SECURITY](docs/SECURITY.md), [TOKENOMICS](docs/TOKENOMICS.md), [ROADMAP](docs/ROADMAP.md), [MODERATION_RULES](docs/MODERATION_RULES.md) |
 
 ```bash
 npm install
 npm test          # all workspaces
 npm run build
-npm run devnet    # 4 validators + RPC node (once packages/node lands)
+npm run devnet    # 4 validators + RPC node (see docs/RUNBOOK.md)
 ```
 
-Node >= 22.12. Status: v0.1 scaffold; modules are being implemented.
+Node >= 22.12. Status: v0.1 testnet prototype. Every module is implemented and the whole stack (devnet + server +
+app in REAL mode + explorer) runs end to end on one machine: [RUNBOOK §12](docs/RUNBOOK.md). The app and the
+explorer also run with no servers at all (DEMO mode: the real chain core runs inside the app / browser).

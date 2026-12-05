@@ -329,7 +329,8 @@ describe('rpc client + in-process transport: subscriptions and a full user flow'
 
     for (const [i, k] of [alice, bob].entries()) {
       const stx = sim.dev.buildAndSign({ type: 'register', attestation: sim.dev.attestRegistration(toHex(k.pubKey), hashDomain('STE/test/phone', utf8Encode(`sub-${i}`))) }, k);
-      const r = await client.call('ste_submitTx', { tx: toJson(stx) as never });
+      // the client accepts the TS form (bigint amounts) as typed, and the wire form; both are sent as wire JSON
+      const r = await client.call('ste_submitTx', i === 0 ? { tx: stx } : { tx: toJson(stx) as never });
       expect(r.accepted).toBe(true);
     }
     const mem = await client.call('ste_getMempool', {});

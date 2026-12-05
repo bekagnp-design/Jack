@@ -13,7 +13,7 @@
   ],
   "scripts": {
     "build": "tsc -b packages/core packages/node packages/server && npm run build --if-present -w @ste/explorer",
-    "typecheck": "tsc -b packages/core packages/node packages/server",
+    "typecheck": "tsc -b packages/core packages/node packages/server && npm run typecheck -w @ste/mobile && tsc --noEmit -p apps/explorer",
     "test": "npm run test --workspaces --if-present",
     "devnet": "npm run devnet -w @ste/node",
     "clean": "rm -rf packages/*/dist apps/*/dist packages/*/tsconfig.tsbuildinfo"
