@@ -29,3 +29,31 @@ export function mergeQueue<P extends QueuePost>(queue: P[], fresh: P[], me: stri
   }
   return out;
 }
+
+/**
+ * When the queue runs low (fewer than `min` cards), posts the user only SKIPPED today come back at its end, the
+ * earliest skip first: a skip means "not now", and they can still be rated today. Never posts I voted on, hid or
+ * wrote, never one already queued, never the one just swiped away (it would come straight back).
+ * `seenOrder`: posts swiped away, oldest first; `rated`: voted or hidden.
+ */
+export function recycleSkipped<P extends QueuePost>(
+  queue: P[],
+  fresh: P[],
+  me: string | null,
+  seenOrder: readonly string[],
+  rated: Set<string>,
+  justSwiped: string | null,
+  min = 2,
+): P[] {
+  if (queue.length >= min) return [];
+  const byId = new Map(fresh.map((p) => [p.id, p]));
+  const queued = new Set(queue.map((p) => p.id));
+  const out: P[] = [];
+  for (const id of seenOrder) {
+    const p = byId.get(id);
+    if (!p || queued.has(id) || rated.has(id) || id === justSwiped || p.author === me) continue;
+    out.push(p);
+    queued.add(id);
+  }
+  return out;
+}

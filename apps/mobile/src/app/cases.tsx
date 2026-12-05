@@ -44,7 +44,7 @@ function CaseCard({ item, onVote, busy }: { item: Item; onVote: (c: CaseJson, ch
     <Card style={{ gap: space.md }}>
       <View style={{ flexDirection: 'row', gap: space.md }}>
         <View style={{ width: 74, height: 96, borderRadius: radius.sm, overflow: 'hidden', backgroundColor: colors.bgElevated }}>
-          {post ? <PostMedia contentHash={post.contentHash} mediaType={post.mediaType} compact /> : null}
+          {post ? <PostMedia contentHash={post.contentHash} mediaType={post.mediaType} author={post.author} compact /> : null}
         </View>
         <View style={{ flex: 1, gap: 4 }}>
           <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>

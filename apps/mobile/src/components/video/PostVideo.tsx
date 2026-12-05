@@ -7,6 +7,7 @@ import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import Animated, { Easing, FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import type { ImageSource } from '@/lib/content/media';
 import { jumpedBack, progressFraction, type CardPlayback } from '@/lib/video/autoplay';
+import { resumedBlockedRecently } from '@/lib/video/gesture';
 import { useMuted } from '@/hooks/usePlayback';
 import { useT } from '@/state/settings';
 import { colors, radius } from '@/theme';
@@ -19,9 +20,12 @@ import { TIME_UPDATE_S, VideoSurface } from './VideoSurface';
 export const PROGRESS_H = 3;
 
 let controlPressAt = 0;
-/** the card's tap-to-pause gesture ignores the tap that pressed a control on the video (retry) */
+/**
+ * the card's tap-to-pause gesture ignores the tap that pressed a control on the video (retry), and the tap that
+ * started a clip the browser had refused to autoplay (it must not pause it again right away)
+ */
 export function pressedVideoControlRecently(): boolean {
-  return Date.now() - controlPressAt < 700;
+  return Date.now() - controlPressAt < 700 || resumedBlockedRecently();
 }
 
 export interface PostVideoProps {
@@ -85,7 +89,8 @@ function PostVideoImpl({ source, poster, playback, userPaused, preload, progress
         {poster !== null ? <Image source={poster} style={StyleSheet.absoluteFill} contentFit="cover" transition={0} cachePolicy="memory-disk" draggable={false} /> : null}
       </View>
       {mount ? <VideoSurface key={retry} source={source} playing={playing} muted={muted} retryKey={0} onState={onState} onTime={onTime} /> : null}
-      {mount && userPaused ? (
+      {/* paused by the user, or refused by the browser (Low Power Mode): a tap plays */}
+      {mount && (userPaused || (playing && state === 'blocked')) ? (
         <Animated.View entering={FadeIn.duration(120)} exiting={FadeOut.duration(120)} style={styles.center} pointerEvents="none" testID="video-paused">
           <View style={styles.playDisc}>
             <Icon name="play" size={34} color="rgba(255,255,255,0.92)" filled />

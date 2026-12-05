@@ -58,7 +58,7 @@ export function PostCard({
 }) {
   const { t, lang } = useSettings();
   const person = usePeople()(post.author);
-  const info = useMediaInfo(post.contentHash, post.mediaType);
+  const info = useMediaInfo(post.contentHash, post.mediaType, post.author);
   const caption = captionText(info?.caption, lang);
   const ago = useAgo();
   const votes = post.likes + post.dislikes;
@@ -79,6 +79,7 @@ export function PostCard({
       <PostMedia
         contentHash={post.contentHash}
         mediaType={post.mediaType}
+        author={post.author}
         playback={playback}
         userPaused={userPaused}
         preload={preload}

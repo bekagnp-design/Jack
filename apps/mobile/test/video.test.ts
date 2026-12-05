@@ -1,12 +1,13 @@
 // Video-first logic: caption and pick policy, the autoplay controller, DEMO clip descriptors, caption / poster
 // metadata on the mock server, bookmark clip hints, and the demo feed made of clips.
+import { base64 } from '@scure/base';
 import { keygen, sha256, toHex, utf8Encode } from '@ste/core';
 import { describe, expect, it } from 'vitest';
 import { addBookmark, parseBookmarks, serializeBookmarks } from '@/lib/bookmarks';
 import type { PostJson } from '@/lib/chain/types';
 import { DEMO_CLIP_MIME, decodeClipDoc, encodeClipDoc, isClipId } from '@/lib/content/clip';
-import { captionText, hintedInfo, interpretMedia, loadMedia, loadMediaInfo, rememberClip } from '@/lib/content/media';
-import { clipSlotPosition, CLIPS_PER_DAY, createDemoNetwork } from '@/lib/demo/network';
+import { captionText, hintedInfo, infoForAuthor, interpretMedia, loadMedia, loadMediaInfo, rememberClip } from '@/lib/content/media';
+import { clipSlotPosition, CLIPS_PER_DAY, createDemoNetwork, SCAM_POS } from '@/lib/demo/network';
 import { DEMO_CLIPS } from '@/lib/demo/videoClips';
 import { MAX_BYTES } from '@/lib/server/media';
 import { ServerError } from '@/lib/server/types';
@@ -29,14 +30,37 @@ import { applyMutedNow, effectiveMuted, isSoundBlocked, registerMutedApplier, se
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-function fakeMp4(extra = 0): Uint8Array {
-  const b = new Uint8Array(64 + extra);
-  b.set([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70], 0); // size 24, 'ftyp'
-  b.set(utf8Encode('isom'), 8);
-  for (let i = 24; i < b.length; i++) b[i] = (i * 7 + extra) & 255;
+function mp4Box(type: string, payload: Uint8Array): Uint8Array {
+  const b = new Uint8Array(8 + payload.length);
+  new DataView(b.buffer).setUint32(0, b.length);
+  b.set(utf8Encode(type), 4);
+  b.set(payload, 8);
   return b;
 }
-const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1]);
+function cat(...xs: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(xs.reduce((n, x) => n + x.length, 0));
+  let o = 0;
+  for (const x of xs) {
+    out.set(x, o);
+    o += x.length;
+  }
+  return out;
+}
+/** a structurally valid MP4 (ftyp, moov/mvhd stating `ms`, a udta GPS box, mdat with `extra`-seeded bytes) */
+function fakeMp4(extra = 0, ms = 7000): Uint8Array {
+  const mvhd = new Uint8Array(100);
+  new DataView(mvhd.buffer).setUint32(12, 1000);
+  new DataView(mvhd.buffer).setUint32(16, ms);
+  const mdat = new Uint8Array(40 + extra);
+  for (let i = 0; i < mdat.length; i++) mdat[i] = (i * 7 + extra) & 255;
+  return cat(mp4Box('ftyp', utf8Encode('isom\0\0\x02\0isom')), mp4Box('moov', cat(mp4Box('mvhd', mvhd), mp4Box('udta', utf8Encode('+41.7151+044.8271/')))), mp4Box('mdat', mdat));
+}
+/** a tiny JPEG as a canvas makes it: SOI, APP0 (JFIF), a scan, EOI */
+const JPEG = new Uint8Array([
+  0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 0x3f, 0, 0x12, 0x34, 0xff, 0xd9,
+]);
+/** the same with a camera EXIF block (APP1) */
+const JPEG_EXIF = cat(JPEG.subarray(0, 20), new Uint8Array([0xff, 0xe1, 0, 8]), utf8Encode('GPS!!!'), JPEG.subarray(20));
 
 describe('caption policy', () => {
   it('counts code points, so emoji and Georgian count as one character each', () => {
@@ -204,19 +228,40 @@ describe('mock server: caption / poster / duration stored with a video', () => {
     return { net, bot, up };
   }
 
-  it('the uploader sets it once; mediaInfo returns it with a data: poster', async () => {
+  it('the uploader describes it (signed); mediaInfo returns it with a data: poster; the duration comes from the file', async () => {
     const { net, bot, up } = await setup();
-    expect(await net.server.mediaInfo(up.contentHash)).toEqual({ caption: null, posterUri: null, durationMs: null });
-    await net.server.setMediaMeta(bot.keys, up.contentHash, { caption: '  ჩემი  კლიპი ', poster: JPEG, durationMs: 8000 });
+    expect(await net.server.mediaInfo(up.contentHash)).toEqual({ caption: null, posterUri: null, durationMs: 7000, signer: null });
+    const r = await net.server.setMediaMeta(bot.keys, up.contentHash, { caption: '  ჩემი  კლიპი ', poster: JPEG_EXIF, durationMs: 8000 });
+    expect(r.moderation.flagged).toBe(false);
     const info = await net.server.mediaInfo(up.contentHash);
-    expect(info).toMatchObject({ caption: 'ჩემი კლიპი', durationMs: 8000 });
-    expect(info!.posterUri).toMatch(/^data:image\/jpeg;base64,/);
-    // same caption again: fine; another one: conflict
-    await net.server.setMediaMeta(bot.keys, up.contentHash, { caption: 'ჩემი კლიპი' });
-    await expect(net.server.setMediaMeta(bot.keys, up.contentHash, { caption: 'other' })).rejects.toMatchObject({ code: 'CONFLICT', status: 409 });
+    expect(info).toMatchObject({ caption: 'ჩემი კლიპი', durationMs: 7000, signer: bot.address });
+    // the poster is stored without its metadata
+    expect(info!.posterUri).toBe('data:image/jpeg;base64,' + base64.encode(JPEG));
+    // until a post uses the file, a retried publish may describe it again (the whole description is replaced)
+    await net.server.setMediaMeta(bot.keys, up.contentHash, { caption: 'other' });
+    expect(await net.server.mediaInfo(up.contentHash)).toMatchObject({ caption: 'other', posterUri: null, signer: bot.address });
+    // nothing to set: a no-op, not an error
+    await expect(net.server.setMediaMeta(bot.keys, up.contentHash, {})).resolves.toMatchObject({ moderation: { flagged: false } });
   });
 
-  it('refuses other accounts, non-videos, bad captions / posters / durations, and changes after posting', async () => {
+  it('a description the uploader did not sign is never shown (a swapped caption on the server is dropped)', async () => {
+    const { net, bot, up } = await setup();
+    await net.server.setMediaMeta(bot.keys, up.contentHash, { caption: 'what I wrote', poster: JPEG });
+    const stored = net.server.media.get(up.contentHash)!;
+    stored.caption = 'what the server says I wrote';
+    expect(await net.server.mediaInfo(up.contentHash)).toMatchObject({ caption: null, posterUri: null, signer: null });
+    stored.caption = 'what I wrote';
+    const info = await loadMediaInfo(net.server, up.contentHash);
+    expect(info.by).toBe(bot.address);
+    // shown under the uploader's own post only
+    expect(infoForAuthor(info, bot.address).caption).toBe('what I wrote');
+    expect(infoForAuthor(info, net.bots[1]!.address)).toMatchObject({ caption: null, poster: null, durationMs: 7000 });
+    // a DEMO clip's own caption and poster ship with the app
+    const clipInfo = { caption: { ka: 'ა', en: 'a' }, poster: 1, durationMs: 1, clip: 'x', by: 'bundle' as const };
+    expect(infoForAuthor(clipInfo, 'anyone')).toBe(clipInfo);
+  });
+
+  it('refuses other accounts, non-videos, bad captions / posters / durations, videos over 60 s, and changes after posting', async () => {
     const { net, bot, up } = await setup();
     await expect(net.server.setMediaMeta(keygen(), up.contentHash, { caption: 'x' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(net.server.setMediaMeta(net.bots[1]!.keys, up.contentHash, { caption: 'x' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
@@ -227,6 +272,8 @@ describe('mock server: caption / poster / duration stored with a video', () => {
     await expect(net.server.setMediaMeta(bot.keys, up.contentHash, { durationMs: 90_000 })).rejects.toBeInstanceOf(ServerError);
     const text = await net.server.uploadMedia(bot.keys, utf8Encode('hello'), 'text/plain');
     await expect(net.server.setMediaMeta(bot.keys, text.contentHash, { caption: 'x' })).rejects.toMatchObject({ status: 400 });
+    // the 60 s limit is checked on the file itself, whatever a client reports
+    await expect(net.server.uploadMedia(bot.keys, fakeMp4(3, 20 * 60_000), 'video/mp4')).rejects.toMatchObject({ code: 'VIDEO_TOO_LONG' });
     // once a post uses the file, its caption is final
     net.sim.submitTx(net.sim.dev.buildAndSign({ type: 'post', contentHash: up.contentHash, mediaRef: up.mediaRef, mediaType: 'video', category: 'general', size: up.size }, bot.keys));
     net.sim.advanceBlocks(2);
@@ -242,6 +289,10 @@ describe('mock server: caption / poster / duration stored with a video', () => {
   it('a user video plays from an object URL / data URI made of the verified bytes, with its caption', async () => {
     const { net, bot, up } = await setup();
     await net.server.setMediaMeta(bot.keys, up.contentHash, { caption: 'mine' });
+    // the mock stores the scrubbed file (GPS box blanked), like the real server
+    const stored = net.server.media.get(up.contentHash)!.bytes;
+    expect(toHex(sha256(stored))).toBe(up.contentHash);
+    expect(new TextDecoder().decode(stored)).not.toContain('44.8271');
     const m = await loadMedia(net.server, up.contentHash, 'video');
     expect(m.kind).toBe('video');
     if (m.kind === 'video') {
@@ -283,12 +334,30 @@ describe('bookmarks keep the DEMO clip id (never video bytes)', () => {
 });
 
 describe('DEMO feed = demo clips', () => {
-  it('slots spread over the day without hitting the scam block', () => {
+  it("the whole day's clips arrive in its first blocks (a short-video feed must not run dry after a few swipes)", () => {
     const slots = Array.from({ length: CLIPS_PER_DAY }, (_, k) => clipSlotPosition(k));
-    expect(new Set(slots).size).toBe(CLIPS_PER_DAY);
-    expect(Math.max(...slots)).toBeLessThan(60);
-    expect(slots).not.toContain(14);
+    expect(Math.min(...slots)).toBe(1);
+    expect(Math.max(...slots)).toBeLessThanOrEqual(4);
+    expect(slots).not.toContain(SCAM_POS);
+    expect(SCAM_POS).toBeLessThan(10);
   });
+
+  it('a fresh demo chain already has a full day of clips in the feed', async () => {
+    const t0 = 1_900_000_000_000;
+    const net = createDemoNetwork({ nowMs: t0 });
+    while (!net.isReady(t0)) {
+      net.pump(t0, 50);
+      await flush();
+    }
+    // a few more blocks (each batch's uploads resolve, then land in the next block)
+    for (let i = 1; i <= 4; i++) {
+      net.pump(t0 + 2000 * i, 2000);
+      await flush();
+    }
+    const st = net.sim.getState();
+    const today = [...st.posts.values()].filter((p) => p.epoch === st.epoch && p.status === 'visible');
+    expect(today.length).toBeGreaterThanOrEqual(CLIPS_PER_DAY);
+  }, 120_000);
 
   it('bots post the clips as video posts with their captions; info resolves poster, duration and caption', async () => {
     const t0 = 1_900_000_000_000;

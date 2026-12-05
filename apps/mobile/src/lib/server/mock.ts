@@ -20,15 +20,18 @@ import {
 } from '@ste/core';
 import { signedHeaders } from './http';
 import { FLAG_THRESHOLD, moderateText } from './heuristic';
-import { checkUpload, sniffMatches } from './media';
+import { checkUpload, describedBy, signVideoMeta } from './media';
+import { stripJpegMetadata } from '@/lib/video/jpeg';
+import { mp4DurationMs, sanitizeMp4 } from '@/lib/video/mp4';
 import { decodeCard } from '@/lib/content/card';
 import { DEMO_CLIP_MIME, encodeClipDoc } from '@/lib/content/clip';
-import { checkCaption, isValidDurationMs, POSTER_MAX_BYTES } from '@/lib/video/policy';
+import { checkCaption, isValidDurationMs, POSTER_MAX_BYTES, VIDEO_DURATION_SLACK_MS, VIDEO_MAX_MS } from '@/lib/video/policy';
 import {
   DEMO_PASSKEY_BYPASS,
   ServerError,
   type Caption,
   type MediaInfoWire,
+  type MetaSig,
   type ModerationVerdict,
   type ServerApi,
   type ServerConfig,
@@ -52,6 +55,9 @@ export interface StoredMedia {
   /** first-frame JPEG and its data: URI */
   poster?: Uint8Array;
   posterUri?: string;
+  posterSha256?: string;
+  /** the uploader's signature over (contentHash, caption, poster SHA-256) */
+  metaSig?: MetaSig;
   durationMs?: number;
   /** DEMO clip descriptor: the bundled clip it names */
   clip?: string;
@@ -179,7 +185,8 @@ export function createMockServer(sim: Simulator, opts: { now?: () => number } = 
       const attestation = sim.dev.attestRegistration(walletPubKey, t.phoneHash);
       return { attestation, address: addressFromPubKey(walletPubKey) };
     },
-    async uploadMedia(keys: KeyPair, bytes: Uint8Array, mime: string) {
+    async uploadMedia(keys: KeyPair, sent: Uint8Array, mime: string) {
+      let bytes = sent;
       const path = '/v1/media';
       const headers = signedHeaders(keys, 'POST', path, bytes, now());
       const auth = verifySignedRequest(headers, 'POST', path, bytes, now(), seenSigs);
@@ -187,7 +194,17 @@ export function createMockServer(sim: Simulator, opts: { now?: () => number } = 
       if (!state().accounts.get(auth.address)?.registered) throw new ServerError('NOT_REGISTERED', 403, 'wallet not registered on chain');
       const chk = checkUpload(mime, bytes);
       if (!chk.ok) throw new ServerError(chk.code, chk.status, chk.code);
-      // the real server re-encodes images (EXIF strip) before hashing; the demo stores bytes as-is
+      // the real server re-encodes images (EXIF strip) before hashing; the demo stores them as-is. Videos get the
+      // server's own metadata scrub and its 60 s check of the duration stated in the file.
+      let durationMs: number | undefined;
+      if (chk.mediaType === 'video') {
+        const clean = sanitizeMp4(bytes);
+        const d = clean ? mp4DurationMs(clean) : null;
+        if (!clean || d === null) throw new ServerError('BAD_REQUEST', 400, 'mp4 structure or duration unreadable', { field: 'body' });
+        if (d > VIDEO_MAX_MS + VIDEO_DURATION_SLACK_MS) throw new ServerError('VIDEO_TOO_LONG', 400, 'video longer than 60 s');
+        bytes = clean;
+        durationMs = Math.max(1, d);
+      }
       const contentHash = toHex(sha256(bytes));
       let moderation: ModerationVerdict = { flagged: false, score: 2, labels: [] };
       if (chk.mediaType === 'text') {
@@ -195,7 +212,7 @@ export function createMockServer(sim: Simulator, opts: { now?: () => number } = 
         moderation = moderateText(card ? `${card.ka}\n${card.en}` : utf8Decode(bytes));
       }
       if (!media.has(contentHash)) {
-        media.set(contentHash, { bytes, mime, mediaType: chk.mediaType, uploadedBy: auth.address, createdAtMs: now(), moderation });
+        media.set(contentHash, { bytes, mime, mediaType: chk.mediaType, uploadedBy: auth.address, createdAtMs: now(), moderation, ...(durationMs !== undefined ? { durationMs } : {}) });
       }
       return { mediaRef: 'srv:' + contentHash, contentHash, size: bytes.length, mediaType: chk.mediaType, mime, moderation };
     },
@@ -213,7 +230,8 @@ export function createMockServer(sim: Simulator, opts: { now?: () => number } = 
           createdAtMs: now(),
           moderation,
           clip,
-          ...(caption ? { caption } : {}),
+          // a caption over the bundled clip (the scam post) is signed by its uploader like any description
+          ...(caption ? { caption, metaSig: signVideoMeta(keys, contentHash, caption, null) } : {}),
         });
       }
       return { mediaRef: 'srv:' + contentHash, contentHash, size: bytes.length, mediaType: 'video', mime: DEMO_CLIP_MIME, moderation };
@@ -227,37 +245,56 @@ export function createMockServer(sim: Simulator, opts: { now?: () => number } = 
       if (!m) throw new ServerError('NOT_FOUND', 404, 'media not found');
       if (m.uploadedBy !== auth.address) throw new ServerError('FORBIDDEN', 403, 'only the uploader can describe this file');
       if (m.mediaType !== 'video') throw new ServerError('BAD_REQUEST', 400, 'only videos carry a caption and poster');
-      // a post already uses the file: its caption can no longer change (no bait and switch)
+      const describes = meta.caption !== undefined || meta.poster !== undefined;
+      // nothing to set: a no-op, like the real server
+      if (!describes && meta.durationMs === undefined) return { moderation: m.moderation };
+      // a post already uses the file: its description is final (no bait and switch)
       if (state().contentIndex.has(contentHash)) throw new ServerError('CONFLICT', 409, 'the file is already posted');
-      let caption: string | undefined;
+      let caption = '';
       if (meta.caption !== undefined) {
         const c = checkCaption(meta.caption);
         if (!c.ok) throw new ServerError(c.code, 400, c.code, { field: 'caption' });
         caption = c.caption;
       }
       if (meta.durationMs !== undefined && !isValidDurationMs(meta.durationMs)) throw new ServerError('BAD_REQUEST', 400, 'durationMs', { field: 'durationMs' });
-      if (meta.poster !== undefined && (meta.poster.length === 0 || meta.poster.length > POSTER_MAX_BYTES || !sniffMatches('image/jpeg', meta.poster))) {
-        throw new ServerError('BAD_REQUEST', 400, 'poster must be a JPEG up to ' + POSTER_MAX_BYTES + ' bytes', { field: 'poster' });
+      // the duration read from the file wins over a client's
+      if (meta.durationMs !== undefined && m.durationMs === undefined) m.durationMs = meta.durationMs;
+      if (!describes) return { moderation: m.moderation };
+      let poster: Uint8Array | null = null;
+      if (meta.poster !== undefined) {
+        // what the app sends: metadata stripped before signing (the server refuses a poster that still carries any)
+        poster = stripJpegMetadata(meta.poster);
+        if (!poster || meta.poster.length === 0 || meta.poster.length > POSTER_MAX_BYTES) {
+          throw new ServerError('BAD_REQUEST', 400, 'poster must be a JPEG up to ' + POSTER_MAX_BYTES + ' bytes', { field: 'poster' });
+        }
       }
-      // write once: the same values again are fine (a retried request), different ones are not
-      if (caption && m.caption !== undefined && m.caption !== caption) throw new ServerError('CONFLICT', 409, 'caption already set');
-      if (caption) {
-        m.caption = caption;
-        m.moderation = stronger(m.moderation, captionModeration(caption));
+      // signed by the uploader (the real client signs in its request; here the mock signs with the same keys)
+      const metaSig = signVideoMeta(keys, contentHash, caption || null, poster);
+      if (caption) m.caption = caption;
+      else delete m.caption;
+      m.moderation = caption ? stronger(m.moderation, captionModeration(caption)) : m.moderation;
+      if (poster) {
+        // image moderation: a placeholder here, as in the real server's heuristic provider
+        m.poster = poster;
+        m.posterUri = 'data:image/jpeg;base64,' + base64.encode(poster);
+        m.posterSha256 = toHex(sha256(poster));
+      } else {
+        delete m.poster;
+        delete m.posterUri;
+        delete m.posterSha256;
       }
-      if (meta.durationMs !== undefined) m.durationMs = meta.durationMs;
-      if (meta.poster !== undefined && !m.poster) {
-        m.poster = meta.poster;
-        m.posterUri = 'data:image/jpeg;base64,' + base64.encode(meta.poster);
-      }
+      m.metaSig = metaSig;
+      return { moderation: m.moderation };
     },
     async mediaInfo(contentHash): Promise<MediaInfoWire | null> {
       const m = media.get(contentHash);
       if (!m) return null;
+      const signer = describedBy(contentHash, m.caption ?? null, m.posterSha256 ?? null, m.metaSig);
       return {
-        caption: m.caption ?? null,
-        posterUri: m.posterUri ?? null,
+        caption: signer !== null ? (m.caption ?? null) : null,
+        posterUri: signer !== null ? (m.posterUri ?? null) : null,
         durationMs: m.durationMs ?? null,
+        signer,
         ...(m.clip ? { clip: m.clip } : {}),
       };
     },

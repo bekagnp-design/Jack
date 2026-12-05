@@ -1,10 +1,14 @@
 // REAL mode client of the off-chain server (docs/API.md section 2) with wallet-signed requests.
 import { base64 } from '@scure/base';
 import { addressFromPubKey, httpAuthSigningBytes, sha256, sign, toHex, utf8Encode, type KeyPair, type ReportReason } from '@ste/core';
+import { checkCaption } from '@/lib/video/policy';
+import { stripJpegMetadata } from '@/lib/video/jpeg';
+import { describedBy, signVideoMeta } from './media';
 import {
   ServerError,
   type AttestationResult,
-  type MediaInfoWire,
+  type MediaMetaResult,
+  type MetaSig,
   type ModerationRules,
   type OtpStart,
   type OtpVerify,
@@ -92,27 +96,52 @@ export function createHttpServer(baseUrl: string, opts: { fetchImpl?: typeof fet
       if (!/^[0-9a-f]{64}$/.test(contentHash)) throw new ServerError('BAD_REQUEST', 400, 'contentHash');
       const path = `/v1/media/${contentHash}/meta`;
       const o: Record<string, unknown> = {};
-      if (meta.caption !== undefined) o.caption = meta.caption;
+      // the caption exactly as the server stores it, the poster without metadata: the signature covers these bytes
+      const cc = meta.caption === undefined ? undefined : checkCaption(meta.caption);
+      const caption = cc === undefined ? undefined : cc.ok ? cc.caption : meta.caption;
+      const poster = meta.poster === undefined ? undefined : (stripJpegMetadata(meta.poster) ?? meta.poster);
+      if (caption !== undefined) o.caption = caption;
       if (meta.durationMs !== undefined) o.durationMs = meta.durationMs;
-      if (meta.poster !== undefined) o.poster = base64.encode(meta.poster);
+      if (poster !== undefined) o.poster = base64.encode(poster);
+      if (caption !== undefined || poster !== undefined) o.sig = signVideoMeta(keys, contentHash, caption ?? null, poster ?? null).sig;
       const body = utf8Encode(JSON.stringify(o));
-      await request('PUT', path, body, { ...jsonHeaders, ...signedHeaders(keys, 'PUT', path, body, now()) });
+      const r = await request<{ moderation?: MediaMetaResult['moderation'] }>('PUT', path, body, { ...jsonHeaders, ...signedHeaders(keys, 'PUT', path, body, now()) });
+      return { moderation: r?.moderation ?? { flagged: false, score: 0, labels: [] } };
     },
     async mediaInfo(contentHash) {
       if (!/^[0-9a-f]{64}$/.test(contentHash)) return null;
-      let m: { caption?: unknown; durationMs?: unknown; poster?: unknown };
+      let m: { caption?: unknown; durationMs?: unknown; poster?: unknown; posterHash?: unknown; metaSig?: unknown };
       try {
         m = await request('GET', `/v1/media/${contentHash}/meta`);
       } catch (e) {
         if (e instanceof ServerError && e.status === 404) return null;
         throw e;
       }
-      const info: MediaInfoWire = {
-        caption: typeof m.caption === 'string' && m.caption.length > 0 ? m.caption.slice(0, 600) : null,
+      const caption = typeof m.caption === 'string' && m.caption.length > 0 ? m.caption.slice(0, 600) : null;
+      const posterHash = m.poster === true && typeof m.posterHash === 'string' && /^[0-9a-f]{64}$/.test(m.posterHash) ? m.posterHash : null;
+      // shown only when the uploader's signature covers exactly this caption and poster (checked against the
+      // post's author by the UI); an unsigned or altered description is dropped
+      const signer = describedBy(contentHash, caption, posterHash, m.metaSig as MetaSig | null);
+      let posterUri: string | null = null;
+      if (signer !== null && posterHash !== null) {
+        let res: Response;
+        try {
+          res = await f(`${base}/v1/media/${contentHash}/poster`);
+        } catch (e) {
+          throw new ServerError('NETWORK', 0, e instanceof Error ? e.message : String(e));
+        }
+        if (res.ok) {
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          // the poster served must be the one the uploader signed
+          if (bytes.length > 0 && bytes.length <= 64 * 1024 && toHex(sha256(bytes)) === posterHash) posterUri = 'data:image/jpeg;base64,' + base64.encode(bytes);
+        }
+      }
+      return {
+        caption: signer !== null ? caption : null,
         durationMs: typeof m.durationMs === 'number' && Number.isFinite(m.durationMs) && m.durationMs > 0 ? m.durationMs : null,
-        posterUri: m.poster === true ? `${base}/v1/media/${contentHash}/poster` : null,
+        posterUri,
+        signer,
       };
-      return info;
     },
     mediaUrl: (contentHash) => (/^[0-9a-f]{64}$/.test(contentHash) ? `${base}/v1/media/${contentHash}` : null),
     async report(keys, postId, reason: ReportReason, details) {

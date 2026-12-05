@@ -1,6 +1,7 @@
 // Shared media rules (same limits as the real server, docs/API.md "Media").
-import { sha256, toHex, type MediaType } from '@ste/core';
-import type { ServerApi, UploadResult } from './types';
+import { addressFromPubKey, sha256, sign, toHex, verifyVideoMetaSig, videoMetaSigningBytes, type KeyPair, type MediaType } from '@ste/core';
+import { mp4SanitizedFrom, sanitizeMp4 } from '@/lib/video/mp4';
+import type { Caption, MetaSig, ServerApi, UploadResult } from './types';
 
 export const ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/quicktime', 'text/plain'] as const;
 export type AcceptedMime = (typeof ACCEPTED_TYPES)[number];
@@ -93,10 +94,40 @@ export async function verifyStoredUpload(server: Pick<ServerApi, 'fetchMedia'>, 
   if (up.mediaRef !== 'srv:' + up.contentHash) throw new Error('HASH_MISMATCH');
   if (sentMime !== undefined && mediaTypeOfMime(sentMime) !== up.mediaType) throw new Error('HASH_MISMATCH');
   if (toHex(sha256(sent)) === up.contentHash && sent.length === up.size) return;
+  // a video the server scrubbed: run the same scrub here; when it matches, nothing needs downloading again
+  const expected = up.mediaType === 'video' ? sanitizeMp4(sent) : null;
+  if (expected && expected.length === up.size && toHex(sha256(expected)) === up.contentHash) return;
   const stored = await server.fetchMedia(up.contentHash);
   if (!stored) throw new Error('HASH_MISMATCH');
   const b = stored.bytes;
   if (b.length !== up.size || b.length === 0 || b.length > MAX_BYTES[up.mediaType]) throw new Error('HASH_MISMATCH');
   if (toHex(sha256(b)) !== up.contentHash) throw new Error('HASH_MISMATCH');
   if (mediaTypeOfMime(up.mime) !== up.mediaType || !sniffMatches(up.mime, b)) throw new Error('HASH_MISMATCH');
+  // a video may differ from what we sent only by metadata boxes blanked in place: never another video
+  if (up.mediaType === 'video' && !mp4SanitizedFrom(sent, b)) throw new Error('HASH_MISMATCH');
+}
+
+// ---- video descriptions (caption + poster), signed by the uploader -----------------------------------------------
+
+/** the caption text an uploader signs ('' = none; a DEMO clip's bilingual caption: both lines) */
+export function captionSigningText(c: Caption | null | undefined): string {
+  if (!c) return '';
+  return typeof c === 'string' ? c : `${c.ka}\n${c.en}`;
+}
+
+/** the uploader's signature over (contentHash, caption, SHA-256 of the poster) */
+export function signVideoMeta(keys: KeyPair, contentHash: string, caption: Caption | null, poster: Uint8Array | null): MetaSig {
+  const msg = videoMetaSigningBytes({ contentHash, caption: captionSigningText(caption), posterSha256: poster ? toHex(sha256(poster)) : '' });
+  return { pubKey: toHex(keys.pubKey), sig: toHex(sign(msg, keys.privKey)) };
+}
+
+/**
+ * Address of whoever signed this exact description (caption + poster bytes) of the file, or null. The app shows a
+ * caption / poster only when this is the post's author: the server cannot swap them or put them under a post.
+ */
+export function describedBy(contentHash: string, caption: Caption | null, posterSha256: string | null, metaSig: MetaSig | null | undefined): string | null {
+  if (!metaSig || typeof metaSig.pubKey !== 'string' || typeof metaSig.sig !== 'string') return null;
+  if (!/^[0-9a-f]{64}$/.test(metaSig.pubKey) || !/^[0-9a-f]{128}$/.test(metaSig.sig)) return null;
+  const ok = verifyVideoMetaSig({ contentHash, caption: captionSigningText(caption), posterSha256: posterSha256 ?? '' }, metaSig.sig, metaSig.pubKey);
+  return ok ? addressFromPubKey(metaSig.pubKey) : null;
 }

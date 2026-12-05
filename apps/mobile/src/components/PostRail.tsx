@@ -113,7 +113,7 @@ export interface PostRailProps {
 export function PostRail({ post, myVote, likes, dislikes, onLike, onDislike, onSkip, interactive = true, offChain = false, sound = false }: PostRailProps) {
   const { t, lang, update } = useSettings();
   const { muted } = useMuted();
-  const info = useMediaInfo(post.contentHash, post.mediaType);
+  const info = useMediaInfo(post.contentHash, post.mediaType, post.author);
   const gap = railGap(useWindowDimensions().height);
   const bookmarks = useBookmarks();
   const share = useSharePost();

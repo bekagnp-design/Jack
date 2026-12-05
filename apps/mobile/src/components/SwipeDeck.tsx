@@ -61,19 +61,25 @@ function Stamp({ kind, x, top }: { kind: 'like' | 'nope'; x: SharedValue<number>
   );
 }
 
-type TopCardProps = DeckLayout & {
+type DeckCardProps = DeckLayout & {
   post: PostJson;
+  /**
+   * the interactive top card (gestures on, may play its video) or the card behind it (poster only, its clip warmed).
+   * ONE component instance per post across the promotion from behind to top: the poster that is already decoded and
+   * painted stays on screen (a remount would decode it again over the dark background: a black flash on every swipe)
+   */
+  isTop: boolean;
   progress: SharedValue<number>;
   onSwiped: (dir: SwipeDir, post: PostJson) => void;
   canVote: () => boolean;
   onDoubleTap?: (post: PostJson, x: number, y: number) => void;
 };
 
-const TopCard = forwardRef<DeckHandle, TopCardProps>(
-  function TopCard({ post, progress, onSwiped, canVote, onDoubleTap, insetTop, renderRail, playbackAllowed = true }, ref) {
+const DeckCard = forwardRef<DeckHandle, DeckCardProps>(
+  function DeckCard({ post, isTop, progress, onSwiped, canVote, onDoubleTap, insetTop, renderRail, playbackAllowed = true }, ref) {
     const { width, height } = useWindowDimensions();
     const [userPaused, setUserPaused] = useState(false);
-    const playback = cardPlayback({ isTop: true, screenFocused: playbackAllowed, pageVisible: true, userPaused, failed: false });
+    const playback = isTop ? cardPlayback({ isTop: true, screenFocused: playbackAllowed, pageVisible: true, userPaused, failed: false }) : 'poster';
     const togglePause = () => {
       // a tap on the video's own retry button is not a pause
       if (gone.value === 1 || pressedVideoControlRecently()) return;
@@ -90,6 +96,13 @@ const TopCard = forwardRef<DeckHandle, TopCardProps>(
     /** the current touch dragged the card: it is a swipe, not (part of) a double-tap */
     const dragged = useSharedValue(0);
     const cardW = useSharedValue(width);
+    /** 1 while this card is the top card (read by the gesture worklets and the animated style) */
+    const top = useSharedValue(isTop ? 1 : 0);
+    useEffect(() => {
+      top.value = isTop ? 1 : 0;
+      // the card just came to the top: the deck's swipe progress belongs to it now
+      if (isTop) progress.value = 0;
+    }, [isTop, top, progress]);
     const likeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     useEffect(
       () => () => {
@@ -112,7 +125,7 @@ const TopCard = forwardRef<DeckHandle, TopCardProps>(
 
     const flyOut = (dir: SwipeDir) => {
       'worklet';
-      if (gone.value === 1) return;
+      if (gone.value === 1 || top.value !== 1) return;
       gone.value = 1;
       launch(dir);
     };
@@ -120,7 +133,7 @@ const TopCard = forwardRef<DeckHandle, TopCardProps>(
     // double-tap = like THIS card: it is claimed at once (so nothing else can rate it or send it away meanwhile),
     // the screen shows the heart, and the card itself leaves a moment later. The like can never land on the next post.
     const doubleTap = (tx: number, ty: number) => {
-      if (gone.value === 1 || !canVote()) return;
+      if (gone.value === 1 || top.value !== 1 || !canVote()) return;
       gone.value = 1;
       onDoubleTap?.(post, tx, ty);
       likeTimer.current = setTimeout(() => {
@@ -129,19 +142,23 @@ const TopCard = forwardRef<DeckHandle, TopCardProps>(
       }, DOUBLE_TAP_FLY_MS);
     };
 
-    useImperativeHandle(ref, () => ({
-      fly(dir) {
-        if (gone.value === 1) return;
-        if (dir !== 'skip' && !canVote()) return;
-        flyOut(dir);
-      },
-    }));
+    useImperativeHandle(
+      ref,
+      () => ({
+        fly(dir) {
+          if (gone.value === 1 || top.value !== 1) return;
+          if (dir !== 'skip' && !canVote()) return;
+          flyOut(dir);
+        },
+      }),
+    );
 
     const refreshAllowed = () => {
       allowed.value = canVote() ? 1 : 0;
     };
 
     const pan = usePanGesture({
+      enabled: isTop,
       minDistance: 6,
       onBegin: () => {
         'worklet';
@@ -154,14 +171,14 @@ const TopCard = forwardRef<DeckHandle, TopCardProps>(
       },
       onUpdate: (e) => {
         'worklet';
-        if (gone.value === 1) return; // already leaving (e.g. a double-tap like): the finger no longer moves it
+        if (gone.value === 1 || top.value !== 1) return; // already leaving (e.g. a double-tap like): the finger no longer moves it
         x.value = e.translationX;
         y.value = Math.min(e.translationY, 40);
         progress.value = Math.min(1, Math.max(Math.abs(e.translationX), -Math.min(0, e.translationY)) / 220);
       },
       onDeactivate: (e) => {
         'worklet';
-        if (gone.value === 1) return;
+        if (gone.value === 1 || top.value !== 1) return;
         const vx = e.velocityX;
         const vy = e.velocityY;
         if ((x.value > SWIPE_X || vx > 900) && allowed.value === 1) flyOut('like');
@@ -178,76 +195,75 @@ const TopCard = forwardRef<DeckHandle, TopCardProps>(
     // double-tap anywhere except on the rail (double-tapping the bookmark button must not like the post).
     // A touch that dragged the card is a swipe, never the second tap of a double-tap.
     const tap = useTapGesture({
+      enabled: isTop,
       numberOfTaps: 2,
       maxDistance: 24,
       maxDelay: DOUBLE_TAP_WINDOW_MS,
       onActivate: (e) => {
         'worklet';
-        if (gone.value === 1 || dragged.value === 1 || e.x > cardW.value - RAIL_GUTTER) return;
+        if (gone.value === 1 || top.value !== 1 || dragged.value === 1 || e.x > cardW.value - RAIL_GUTTER) return;
         scheduleOnRN(doubleTap, e.x, e.y);
       },
     });
     // single tap = pause / play; it only fires once the double-tap failed (no second tap in time)
     const single = useTapGesture({
+      enabled: isTop,
       numberOfTaps: 1,
       maxDistance: 14,
       onActivate: (e) => {
         'worklet';
-        if (gone.value === 1 || dragged.value === 1 || e.x > cardW.value - RAIL_GUTTER) return;
+        if (gone.value === 1 || top.value !== 1 || dragged.value === 1 || e.x > cardW.value - RAIL_GUTTER) return;
         scheduleOnRN(togglePause);
       },
     });
     const taps = useExclusiveGestures(tap, single);
     const gesture = useSimultaneousGestures(pan, taps);
 
-    const st = useAnimatedStyle(() => ({
-      transform: [
-        { translateX: x.value },
-        { translateY: y.value },
-        { rotate: `${interpolate(x.value, [-300, 0, 300], [-9, 0, 9], Extrapolation.CLAMP)}deg` },
-      ],
-    }));
-    const likeGlow = useAnimatedStyle(() => ({ opacity: interpolate(x.value, [0, 140], [0, 0.35], Extrapolation.CLAMP) }));
-    const nopeGlow = useAnimatedStyle(() => ({ opacity: interpolate(-x.value, [0, 140], [0, 0.35], Extrapolation.CLAMP) }));
+    // top card: follows the finger; card behind: grows into place as the top card leaves
+    const st = useAnimatedStyle(() => {
+      if (top.value === 1) {
+        return {
+          opacity: 1,
+          transform: [
+            { translateX: x.value },
+            { translateY: y.value },
+            { rotate: `${interpolate(x.value, [-300, 0, 300], [-9, 0, 9], Extrapolation.CLAMP)}deg` },
+            { scale: 1 },
+          ],
+        };
+      }
+      return {
+        opacity: interpolate(progress.value, [0, 1], [0.5, 1]),
+        transform: [{ translateX: 0 }, { translateY: 0 }, { rotate: '0deg' }, { scale: interpolate(progress.value, [0, 1], [0.94, 1]) }],
+      };
+    });
+    const likeGlow = useAnimatedStyle(() => ({ opacity: top.value === 1 ? interpolate(x.value, [0, 140], [0, 0.35], Extrapolation.CLAMP) : 0 }));
+    const nopeGlow = useAnimatedStyle(() => ({ opacity: top.value === 1 ? interpolate(-x.value, [0, 140], [0, 0.35], Extrapolation.CLAMP) : 0 }));
 
     return (
       <GestureDetector gesture={gesture}>
         <Animated.View
-          style={[StyleSheet.absoluteFill, st]}
-          testID="top-card"
+          style={[StyleSheet.absoluteFill, { zIndex: isTop ? 2 : 1 }, st]}
+          testID={isTop ? 'top-card' : 'behind-card'}
+          pointerEvents={isTop ? 'auto' : 'none'}
+          // the card behind is a decorative preview of the next post: hidden from screen readers
+          accessibilityElementsHidden={!isTop}
+          importantForAccessibility={isTop ? 'auto' : 'no-hide-descendants'}
+          aria-hidden={!isTop}
           onLayout={(e) => {
             cardW.value = e.nativeEvent.layout.width;
           }}
         >
-          <PostCard post={post} playback={playback} userPaused={userPaused} insetTop={insetTop} rail={renderRail?.(post, true)} />
+          <PostCard post={post} playback={playback} userPaused={isTop && userPaused} preload={!isTop} insetTop={insetTop} rail={renderRail?.(post, isTop)} />
           <Animated.View pointerEvents="none" style={[styles.glow, { borderColor: colors.like }, likeGlow]} />
           <Animated.View pointerEvents="none" style={[styles.glow, { borderColor: colors.dislike }, nopeGlow]} />
-          <Stamp kind="like" x={x} top={insetTop + 36} />
-          <Stamp kind="nope" x={x} top={insetTop + 36} />
+          {isTop ? <Stamp kind="like" x={x} top={insetTop + 36} /> : null}
+          {isTop ? <Stamp kind="nope" x={x} top={insetTop + 36} /> : null}
         </Animated.View>
       </GestureDetector>
     );
   },
 );
-
-function BehindCard({ post, progress, insetTop, renderRail }: DeckLayout & { post: PostJson; progress: SharedValue<number> }) {
-  const st = useAnimatedStyle(() => ({
-    transform: [{ scale: interpolate(progress.value, [0, 1], [0.94, 1]) }],
-    opacity: interpolate(progress.value, [0, 1], [0.5, 1]),
-  }));
-  return (
-    // decorative preview of the next card: hidden from screen readers (only the top card is actionable)
-    <Animated.View
-      style={[StyleSheet.absoluteFill, st]}
-      pointerEvents="none"
-      accessibilityElementsHidden
-      importantForAccessibility="no-hide-descendants"
-      aria-hidden
-    >
-      <PostCard post={post} playback="poster" preload insetTop={insetTop} rail={renderRail?.(post, false)} />
-    </Animated.View>
-  );
-}
 
 type DeckProps = Partial<DeckLayout> & {
   posts: PostJson[];
@@ -262,18 +278,18 @@ export const SwipeDeck = forwardRef<DeckHandle, DeckProps>(
     const progress = useSharedValue(0);
     const top = posts[0];
     const next = posts[1];
-    const handle = (dir: SwipeDir, p: PostJson) => {
-      progress.value = 0;
-      onSwiped(dir, p);
-    };
+    const handle = (dir: SwipeDir, p: PostJson) => onSwiped(dir, p);
+    // The two cards are rendered in a STABLE order ([top, behind], keyed by post id, stacked by zIndex): when the
+    // top card leaves, the card behind keeps its element (and its decoded poster) and becomes the top card in place.
+    const cards = [top, next].filter((p): p is PostJson => p !== undefined);
     return (
       <View style={{ flex: 1 }}>
-        {next ? <BehindCard key={'b' + next.id} post={next} progress={progress} insetTop={insetTop} renderRail={renderRail} /> : null}
-        {top ? (
-          <TopCard
-            key={'t' + top.id}
-            ref={ref}
-            post={top}
+        {cards.map((p, i) => (
+          <DeckCard
+            key={p.id}
+            ref={i === 0 ? ref : undefined}
+            post={p}
+            isTop={i === 0}
             progress={progress}
             onSwiped={handle}
             canVote={canVote}
@@ -282,9 +298,8 @@ export const SwipeDeck = forwardRef<DeckHandle, DeckProps>(
             renderRail={renderRail}
             playbackAllowed={playbackAllowed}
           />
-        ) : (
-          empty
-        )}
+        ))}
+        {top ? null : empty}
       </View>
     );
   },

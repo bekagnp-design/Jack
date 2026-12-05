@@ -1,5 +1,17 @@
 import { useEffect, useState } from 'react';
-import { clipHint, demoClip, hintedInfo, loadMedia, loadMediaInfo, NO_INFO, type MediaInfo, type MediaResult } from '@/lib/content/media';
+import {
+  clipHint,
+  demoClip,
+  hintedInfo,
+  infoForAuthor,
+  loadMedia,
+  loadMediaInfo,
+  NO_INFO,
+  releaseMedia,
+  retainMedia,
+  type MediaInfo,
+  type MediaResult,
+} from '@/lib/content/media';
 import { useChain } from '@/state/chain';
 
 /** The verified media of a post (for a video: its playable source). */
@@ -9,6 +21,8 @@ export function useMedia(contentHash: string, mediaType: string): MediaResult | 
   useEffect(() => {
     let alive = true;
     setRes(null);
+    // a video's blob stays alive while this card shows it
+    retainMedia(contentHash);
     loadMedia(backend.server, contentHash, mediaType)
       .then((r) => {
         if (!alive) return;
@@ -19,13 +33,22 @@ export function useMedia(contentHash: string, mediaType: string): MediaResult | 
       .catch(() => alive && setRes({ kind: 'missing' }));
     return () => {
       alive = false;
+      releaseMedia(contentHash);
     };
   }, [backend, contentHash, mediaType]);
   return res;
 }
 
-/** Caption / poster / duration of a video post without loading the video (thumbnails, author block). */
-export function useMediaInfo(contentHash: string, mediaType: string): MediaInfo | null {
+/**
+ * Caption / poster / duration of a video post without loading the video (thumbnails, author block). Only a caption
+ * and poster signed by the post's `author` (or shipped with a DEMO clip) are returned.
+ */
+export function useMediaInfo(contentHash: string, mediaType: string, author: string): MediaInfo | null {
+  const info = useRawMediaInfo(contentHash, mediaType);
+  return info === null ? null : infoForAuthor(info, author);
+}
+
+function useRawMediaInfo(contentHash: string, mediaType: string): MediaInfo | null {
   const { backend } = useChain();
   const [info, setInfo] = useState<MediaInfo | null>(() => (mediaType === 'video' ? hintedInfo(contentHash) : NO_INFO));
   useEffect(() => {

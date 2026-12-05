@@ -63,7 +63,7 @@ export interface UploadResult {
 /** a video's caption: what the uploader typed, or (DEMO clips) the bundled Georgian / English pair */
 export type Caption = string | { ka: string; en: string };
 
-/** what an uploader stores with its video (signed, once, before a post uses the file) */
+/** what an uploader stores with its video (signed, before a post uses the file) */
 export interface MediaMetaInput {
   caption?: string;
   /** JPEG first-frame poster, at most POSTER_MAX_BYTES */
@@ -71,14 +71,28 @@ export interface MediaMetaInput {
   durationMs?: number;
 }
 
-/** caption / poster / duration of a stored file (GET /v1/media/:hash/meta) */
+/** an uploader's signature over its video's description (core videoMetaSigningBytes) */
+export interface MetaSig {
+  pubKey: string;
+  sig: string;
+}
+
+/** caption / poster / duration of a stored file (GET /v1/media/:hash/meta), checked by the client */
 export interface MediaInfoWire {
+  /** only a description whose signature verified (see signer); otherwise null */
   caption: Caption | null;
-  /** URI an <Image> can load (server URL, or a data: URI from the DEMO mock) */
+  /** URI an <Image> can load: the verified poster bytes as a data: URI */
   posterUri: string | null;
   durationMs: number | null;
+  /** address whose signature over (contentHash, caption, poster SHA-256) verified; null: nothing described */
+  signer: string | null;
   /** DEMO only: id of the bundled clip a demo bot posted */
   clip?: string;
+}
+
+/** what the server says after storing a description (the moderation verdict of the file, caption and poster included) */
+export interface MediaMetaResult {
+  moderation: ModerationVerdict;
 }
 
 export interface ModerationRules {
@@ -104,8 +118,8 @@ export interface ServerApi {
   fetchMedia(contentHash: string): Promise<{ bytes: Uint8Array; mime: string } | null>;
   /** URL usable directly by <video>/<img> (unverified) */
   mediaUrl(contentHash: string): string | null;
-  /** signed; only the uploader, once, before any post references the file */
-  setMediaMeta(keys: KeyPair, contentHash: string, meta: MediaMetaInput): Promise<void>;
+  /** signed; only the uploader, before any post references the file (a later call replaces the description) */
+  setMediaMeta(keys: KeyPair, contentHash: string, meta: MediaMetaInput): Promise<MediaMetaResult>;
   /** caption / poster / duration; null when the file is unknown */
   mediaInfo(contentHash: string): Promise<MediaInfoWire | null>;
   report(keys: KeyPair, postId: string, reason: ReportReason, details?: string): Promise<void>;

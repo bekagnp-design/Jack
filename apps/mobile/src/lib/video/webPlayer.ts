@@ -7,9 +7,11 @@
 //
 // The element is always muted + playsinline (attributes AND properties: iOS reads the attributes for autoplay), loops,
 // has no controls and ignores pointer events (the card's gestures handle taps and swipes).
+import { noteBlockedResume } from './gesture';
 import { registerMutedApplier, setSoundBlocked } from './sound';
 
-export type VideoState = 'loading' | 'ready' | 'playing' | 'paused' | 'error';
+/** blocked: the browser refused to start the clip even muted (iPhone Low Power Mode): a tap starts it */
+export type VideoState = 'loading' | 'ready' | 'playing' | 'paused' | 'blocked' | 'error';
 
 export interface WebVideoClient {
   onState(s: VideoState): void;
@@ -40,6 +42,27 @@ interface Owner {
 let el: HTMLVideoElement | null = null;
 let owner: Owner | null = null;
 let loadedSrc: string | null = null;
+/** the owner wants to play but play() was refused even muted: the next user gesture starts it */
+let blocked = false;
+
+/**
+ * A real DOM gesture (capture phase, before any React / gesture-handler code): iOS only lets play() start a clip the
+ * browser refused inside the handler of the user's tap itself, not from a timer, a promise or a React effect.
+ */
+function onUserGesture(): void {
+  const v = el;
+  if (!blocked || !v || !owner?.opts.playing || !v.paused) return;
+  blocked = false;
+  noteBlockedResume();
+  v.play().catch((e: unknown) => {
+    if ((e as { name?: string } | null)?.name === 'NotAllowedError') setBlocked(true);
+  });
+}
+
+function setBlocked(b: boolean): void {
+  blocked = b;
+  if (b) owner?.client.onState('blocked');
+}
 
 function element(): HTMLVideoElement {
   if (el) return el;
@@ -69,17 +92,33 @@ function element(): HTMLVideoElement {
     background: 'transparent',
     pointerEvents: 'none',
     display: 'block',
+    opacity: '0',
   } satisfies Partial<CSSStyleDeclaration>);
   const emit = (s: VideoState) => owner?.client.onState(s);
+  // the element stays invisible from a source change until it has a frame to show: Safari may paint an empty
+  // <video> black while it loads, and the card's poster underneath must show instead
+  const reveal = () => {
+    v.style.opacity = '1';
+  };
   v.addEventListener('loadstart', () => emit('loading'));
   v.addEventListener('waiting', () => emit('loading'));
-  v.addEventListener('loadeddata', () => emit('ready'));
-  v.addEventListener('playing', () => emit('playing'));
+  v.addEventListener('loadeddata', () => {
+    reveal();
+    emit('ready');
+  });
+  v.addEventListener('playing', () => {
+    blocked = false;
+    reveal();
+    emit('playing');
+  });
   v.addEventListener('pause', () => emit('paused'));
   v.addEventListener('error', () => {
     if (v.getAttribute('src')) emit('error');
   });
   v.addEventListener('timeupdate', () => owner?.client.onTime(v.currentTime, v.duration));
+  document.addEventListener('pointerup', onUserGesture, true);
+  document.addEventListener('touchend', onUserGesture, true);
+  document.addEventListener('click', onUserGesture, true);
   registerMutedApplier((muted) => {
     v.muted = muted;
     // unmuting inside the gesture also (re)starts a clip the browser had paused for having sound
@@ -102,9 +141,12 @@ async function tryPlay(): Promise<void> {
       setSoundBlocked(true);
       try {
         await v.play();
-      } catch {
-        // still refused (low-power mode, ...): stays paused, the play icon shows
+      } catch (e2) {
+        if ((e2 as { name?: string } | null)?.name === 'NotAllowedError' && el === v && owner) setBlocked(true);
       }
+    } else if (name === 'NotAllowedError' && owner) {
+      // even muted autoplay refused (iPhone Low Power Mode): the card shows a play icon, the next tap starts it
+      setBlocked(true);
     }
     // AbortError: a newer load() or pause() interrupted this play(): nothing to do
   }
@@ -114,7 +156,10 @@ function apply(o: Owner): void {
   const v = element();
   v.muted = o.opts.muted;
   if (o.opts.playing) void tryPlay();
-  else if (!v.paused) v.pause();
+  else {
+    blocked = false;
+    if (!v.paused) v.pause();
+  }
 }
 
 export function attachWebVideo(host: HTMLElement, client: WebVideoClient, opts: WebVideoOptions): WebVideoHandle {
@@ -122,10 +167,12 @@ export function attachWebVideo(host: HTMLElement, client: WebVideoClient, opts: 
   const prev = owner;
   const me: Owner = { client, opts: { ...opts } };
   owner = me;
+  blocked = false;
   if (prev && prev.client !== client) prev.client.onLost();
   if (v.parentElement !== host) host.appendChild(v);
   if (loadedSrc !== opts.src) {
     loadedSrc = opts.src;
+    v.style.opacity = '0';
     v.src = opts.src;
     v.load();
   }
@@ -138,6 +185,7 @@ export function attachWebVideo(host: HTMLElement, client: WebVideoClient, opts: 
     },
     retry() {
       if (owner !== me) return;
+      v.style.opacity = '0';
       v.src = me.opts.src;
       loadedSrc = me.opts.src;
       v.load();
@@ -146,8 +194,10 @@ export function attachWebVideo(host: HTMLElement, client: WebVideoClient, opts: 
     release() {
       if (owner !== me) return;
       owner = null;
+      blocked = false;
       v.pause();
       v.removeAttribute('src');
+      v.style.opacity = '0';
       loadedSrc = null;
       v.load();
       v.remove();
@@ -155,7 +205,14 @@ export function attachWebVideo(host: HTMLElement, client: WebVideoClient, opts: 
   };
 }
 
-/** WEB: warm the HTTP cache for the next clip (same-origin http(s) only; blob:/data: are already in memory). */
+/** how much of the next clip is fetched ahead: its first seconds, enough for an instant start */
+export const PRELOAD_BYTES = 384 * 1024;
+
+/**
+ * WEB: warm the HTTP cache with the START of the next clip (same-origin http(s) only; blob:/data: are already in
+ * memory). A byte range, read and dropped: never a whole file held as a Blob (the media element makes its own range
+ * requests anyway).
+ */
 const warmed = new Set<string>();
 export function preloadWebVideo(src: string): void {
   if (warmed.has(src) || typeof window === 'undefined') return;
@@ -168,5 +225,10 @@ export function preloadWebVideo(src: string): void {
   if (url.origin !== window.location.origin || !/^https?:$/.test(url.protocol)) return;
   warmed.add(src);
   if (warmed.size > 64) warmed.delete(warmed.values().next().value as string);
-  fetch(url.href, { priority: 'low' } as RequestInit).then((r) => r.blob()).catch(() => warmed.delete(src));
+  fetch(url.href, { priority: 'low', headers: { range: `bytes=0-${PRELOAD_BYTES - 1}` } } as RequestInit)
+    .then((r) => r.arrayBuffer())
+    .then(
+      () => undefined,
+      () => warmed.delete(src),
+    );
 }

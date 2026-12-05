@@ -91,7 +91,7 @@ export default function Report() {
         {post ? (
           <Card style={{ flexDirection: 'row', gap: space.md, alignItems: 'center', padding: space.sm }}>
             <View style={{ width: 56, height: 72, borderRadius: radius.sm, overflow: 'hidden' }}>
-              <PostMedia contentHash={post.contentHash} mediaType={post.mediaType} compact />
+              <PostMedia contentHash={post.contentHash} mediaType={post.mediaType} author={post.author} compact />
             </View>
             <View style={{ flex: 1, gap: 2 }}>
               <Txt v="bodyStrong">{author?.name}</Txt>

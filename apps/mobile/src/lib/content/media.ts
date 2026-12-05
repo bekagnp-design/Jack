@@ -33,11 +33,32 @@ export interface MediaInfo {
   durationMs: number | null;
   /** DEMO: the bundled clip of a demo bot's post */
   clip: string | null;
+  /**
+   * who vouches for the caption / poster: 'bundle' (a DEMO clip's own, shipped with the app), the address whose
+   * signature over them verified, or null (nothing described)
+   */
+  by: 'bundle' | string | null;
 }
 
-export const NO_INFO: MediaInfo = { caption: null, poster: null, durationMs: null, clip: null };
+export const NO_INFO: MediaInfo = { caption: null, poster: null, durationMs: null, clip: null, by: null };
+
+/**
+ * The info as a post by `author` may show it: a caption / poster signed by someone else (or by no one) is dropped,
+ * whatever the server says. The duration stays (the player shows the real one anyway).
+ */
+export function infoForAuthor(info: MediaInfo, author: string): MediaInfo {
+  if (info.by === 'bundle' || (info.by !== null && info.by === author)) return info;
+  if (info.caption === null && info.poster === null) return info;
+  return { ...info, caption: null, poster: null };
+}
 
 const cache = new Map<string, Promise<MediaResult>>();
+/**
+ * verified videos (whole files as blobs) are kept apart and few: the top card, the one behind it, and a couple just
+ * swiped; each one dropped revokes its object URL (on an iPhone, 100 kept clips would exhaust the page's memory)
+ */
+const videoCache = new Map<string, Promise<MediaResult>>();
+export const VIDEO_CACHE_MAX = 4;
 const infoCache = new Map<string, Promise<MediaInfo>>();
 /** object URLs we created, revoked when their entry leaves the cache (blob memory) */
 const objectUrls = new Map<string, string>();
@@ -102,36 +123,70 @@ function trim<V>(m: Map<string, V>, max: number, onDrop?: (k: string) => void): 
   }
 }
 
+/** mounted users of a file's media (a card on screen keeps its blob alive even after the LRU dropped it) */
+const users = new Map<string, number>();
+
+export function retainMedia(contentHash: string): void {
+  users.set(contentHash, (users.get(contentHash) ?? 0) + 1);
+}
+
+export function releaseMedia(contentHash: string): void {
+  const n = (users.get(contentHash) ?? 0) - 1;
+  if (n > 0) {
+    users.set(contentHash, n);
+    return;
+  }
+  users.delete(contentHash);
+  if (!videoCache.has('mock:' + contentHash) && !videoCache.has('http:' + contentHash)) revokeVideo(contentHash);
+}
+
+function revokeVideo(h: string): void {
+  if (users.has(h)) return; // still on screen: revoked when its last user lets go
+  const u = objectUrls.get(h);
+  if (!u) return;
+  objectUrls.delete(h);
+  try {
+    URL.revokeObjectURL(u);
+  } catch {
+    // ignore
+  }
+}
+
 export function loadMedia(server: ServerApi, contentHash: string, mediaType: string): Promise<MediaResult> {
   const key = server.kind + ':' + contentHash;
-  let p = cache.get(key);
-  if (!p) {
-    p = (async (): Promise<MediaResult> => {
-      const f = await server.fetchMedia(contentHash);
-      if (!f) {
-        // large videos on a real server: stream from URL, unverified (labelled in the UI)
-        const url = mediaType === 'video' ? server.mediaUrl(contentHash) : null;
-        return url ? { kind: 'video', source: { uri: url }, verified: false } : { kind: 'missing' };
-      }
-      return interpretMedia(f.bytes, f.mime, mediaType, contentHash, { demoClips: server.kind === 'mock' });
-    })();
-    p.catch(() => cache.delete(key));
-    cache.set(key, p);
-    // videos hold blobs: keep fewer of them around (each drop revokes its object URL)
-    trim(cache, 120, (k) => {
-      const h = k.slice(k.indexOf(':') + 1);
-      const u = objectUrls.get(h);
-      if (u && !cache.has('mock:' + h) && !cache.has('http:' + h)) {
-        objectUrls.delete(h);
-        try {
-          URL.revokeObjectURL(u);
-        } catch {
-          // ignore
-        }
-      }
-    });
+  const video = mediaType === 'video';
+  const store = video ? videoCache : cache;
+  let p = store.get(key);
+  if (p) {
+    // most recently used last (the LRU drops from the front)
+    store.delete(key);
+    store.set(key, p);
+    return p;
   }
+  p = (async (): Promise<MediaResult> => {
+    const f = await server.fetchMedia(contentHash);
+    if (!f) {
+      // the file could not be fetched (network, server error): a video still plays from its URL, unverified (the
+      // card then shows no SHA-256 badge)
+      const url = video ? server.mediaUrl(contentHash) : null;
+      return url ? { kind: 'video', source: { uri: url }, verified: false } : { kind: 'missing' };
+    }
+    return interpretMedia(f.bytes, f.mime, mediaType, contentHash, { demoClips: server.kind === 'mock' });
+  })();
+  p.catch(() => store.delete(key));
+  store.set(key, p);
+  if (video) {
+    trim(videoCache, VIDEO_CACHE_MAX, (k) => {
+      const h = k.slice(k.indexOf(':') + 1);
+      if (!videoCache.has('mock:' + h) && !videoCache.has('http:' + h)) revokeVideo(h);
+    });
+  } else trim(cache, 120);
   return p;
+}
+
+/** test hook: how many verified video blobs are alive */
+export function liveVideoUrls(): number {
+  return objectUrls.size;
 }
 
 /** Caption, poster and duration of a video post (no video bytes). Unknown parts are null. */
@@ -143,14 +198,12 @@ export function loadMediaInfo(server: ServerApi, contentHash: string): Promise<M
       if (!w) return hintedInfo(contentHash) ?? NO_INFO;
       const clip = server.kind === 'mock' ? demoClip(w.clip) : undefined;
       if (clip) {
-        return {
-          caption: w.caption ?? { ka: clip.ka, en: clip.en },
-          poster: clip.poster,
-          durationMs: clip.durationMs,
-          clip: clip.id,
-        };
+        // a bundled clip: its own caption and poster ship with the app; a caption over it is signed by its uploader
+        return w.caption !== null
+          ? { caption: w.caption, poster: clip.poster, durationMs: clip.durationMs, clip: clip.id, by: w.signer }
+          : { caption: { ka: clip.ka, en: clip.en }, poster: clip.poster, durationMs: clip.durationMs, clip: clip.id, by: 'bundle' };
       }
-      return { caption: w.caption, poster: w.posterUri ? { uri: w.posterUri } : null, durationMs: w.durationMs, clip: null };
+      return { caption: w.caption, poster: w.posterUri ? { uri: w.posterUri } : null, durationMs: w.durationMs, clip: null, by: w.signer };
     });
     p.catch(() => infoCache.delete(key));
     infoCache.set(key, p);
@@ -174,5 +227,5 @@ export function clipHint(contentHash: string): string | null {
 /** MediaInfo of a remembered DEMO clip (null when there is no hint) */
 export function hintedInfo(contentHash: string): MediaInfo | null {
   const clip = demoClip(clipHint(contentHash));
-  return clip ? { caption: { ka: clip.ka, en: clip.en }, poster: clip.poster, durationMs: clip.durationMs, clip: clip.id } : null;
+  return clip ? { caption: { ka: clip.ka, en: clip.en }, poster: clip.poster, durationMs: clip.durationMs, clip: clip.id, by: 'bundle' } : null;
 }

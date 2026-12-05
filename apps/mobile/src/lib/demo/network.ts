@@ -29,13 +29,20 @@ import { DEMO_CLIPS, type DemoClip } from '@/lib/demo/videoClips';
 
 /** demo clips posted per demo day (each a full-screen video in the feed) */
 export const CLIPS_PER_DAY = 16;
-/** block of the day (1..59) at which clip slot k is posted: spread over the day, the first one right away */
+/** clips posted per block at the start of a day */
+export const CLIPS_PER_BLOCK = 4;
+/**
+ * block of the day at which clip slot k is posted. The whole day's clips arrive in its first few blocks (8 s of a
+ * 2-minute demo day): a short-video feed is swiped through quickly, and a day that drips one clip every 7 s left the
+ * user on the "all caught up" screen after a handful of swipes, with no card behind the top one.
+ */
 export function clipSlotPosition(k: number): number {
-  return 1 + Math.floor(k * 3.5);
+  return 1 + Math.floor(k / CLIPS_PER_BLOCK);
 }
-const SLOT_BY_POS = new Map(Array.from({ length: CLIPS_PER_DAY }, (_, k) => [clipSlotPosition(k), k] as const));
-/** block of the day of the scam post (not a clip slot) */
-const SCAM_POS = 14;
+const SLOTS_BY_POS = new Map<number, number[]>();
+for (let k = 0; k < CLIPS_PER_DAY; k++) SLOTS_BY_POS.set(clipSlotPosition(k), [...(SLOTS_BY_POS.get(clipSlotPosition(k)) ?? []), k]);
+/** block of the day of the scam post (the moderation demo; not a clip slot) */
+export const SCAM_POS = clipSlotPosition(CLIPS_PER_DAY - 1) + 2;
 
 
 export const DEMO_SEED = 'ste-demo';
@@ -150,8 +157,8 @@ export function createDemoNetwork(opts: DemoNetworkOptions): DemoNetwork {
     const nextH = st.height + 1;
     const epoch = st.epoch;
     const pos = nextH - epochStartHeight(epoch, L);
-    const slot = SLOT_BY_POS.get(pos);
-    if (slot !== undefined && DEMO_CLIPS.length > 0) {
+    for (const slot of SLOTS_BY_POS.get(pos) ?? []) {
+      if (DEMO_CLIPS.length === 0) break;
       // every clip once a day (with 16 clips), in a different order each day; the clip's own person posts it
       const clip = DEMO_CLIPS[(slot + epoch * 5) % DEMO_CLIPS.length]!;
       botPostClip(bots[clip.person % bots.length]!, clip, epoch);

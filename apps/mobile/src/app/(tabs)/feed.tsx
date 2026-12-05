@@ -17,7 +17,7 @@ import { toast } from '@/components/Toast';
 import { Button, Txt } from '@/components/ui';
 import type { PostJson } from '@/lib/chain/types';
 import { errCode } from '@/lib/errors';
-import { mergeQueue } from '@/lib/feedQueue';
+import { mergeQueue, recycleSkipped } from '@/lib/feedQueue';
 import { registrationGate } from '@/lib/gate';
 import { fmtCountdown } from '@/lib/format';
 import { errorText } from '@/lib/i18n';
@@ -83,11 +83,14 @@ export default function Feed() {
   /** room taken by the "Add to Home Screen" hint under the header (0 when not shown) */
   const [hintH, setHintH] = useState(0);
   const [areaH, setAreaH] = useState(0);
+  /** posts swiped away (voted or skipped), in swipe order */
   const seen = useRef(new Set<string>());
+  const lastSwiped = useRef<string | null>(null);
   const deck = useRef<DeckHandle>(null);
   const burstSeq = useRef(0);
   const { voted, hidden, address, account } = wallet;
 
+  const low = queue.length < 2;
   // refresh the queue on every block
   useEffect(() => {
     if (!ready) return;
@@ -97,14 +100,21 @@ export default function Feed() {
       .then((page) => {
         if (!alive) return;
         const exclude = new Set([...seen.current, ...voted, ...hidden]);
-        setQueue((q) => mergeQueue(q, page.posts, address, exclude));
+        const rated = new Set([...voted, ...hidden]);
+        setQueue((q) => {
+          const next = mergeQueue(q, page.posts, address, exclude);
+          // nearly through today's posts: the ones only skipped come back rather than an empty screen
+          const back = recycleSkipped(next, page.posts, address, [...seen.current], rated, lastSwiped.current);
+          return back.length > 0 ? [...next, ...back] : next;
+        });
         setLoaded(true);
       })
       .catch(() => alive && setLoaded(true));
     return () => {
       alive = false;
     };
-  }, [backend, height, ready, address, voted, hidden]);
+    // also right away when the queue runs low (skipped posts may come back), not only on the next block
+  }, [backend, height, ready, address, voted, hidden, low]);
 
   // a post I just reported disappears at once (not only on the next block)
   useEffect(() => {
@@ -150,7 +160,10 @@ export default function Feed() {
 
   const onSwiped = useCallback(
     (dir: SwipeDir, post: PostJson) => {
+      // re-adding moves it to the end of the swipe order (a recycled skip that is skipped again)
+      seen.current.delete(post.id);
       seen.current.add(post.id);
+      lastSwiped.current = post.id;
       setQueue((q) => q.filter((p) => p.id !== post.id));
       if (dir === 'skip') return;
       wallet.markVoted(post.id);
@@ -192,7 +205,7 @@ export default function Feed() {
       {loaded ? (
         <>
           <Txt v="body" center color={colors.textDim}>
-            {t('feed.emptySub')}
+            {clock ? t('feed.emptyNextDay', { time: fmtCountdown(clock.msLeft) }) : t('feed.emptySub')}
           </Txt>
           <Button title={t('tab.create')} icon="plus" onPress={() => router.push('/create')} style={{ marginTop: space.sm, alignSelf: 'stretch' }} />
         </>

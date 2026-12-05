@@ -87,8 +87,8 @@ function Tampered() {
 }
 
 /** Grid thumbnail of a video: its poster, a play icon and the duration (no video bytes are loaded). */
-function VideoThumb({ contentHash }: { contentHash: string }) {
-  const info = useMediaInfo(contentHash, 'video');
+function VideoThumb({ contentHash, author }: { contentHash: string; author: string }) {
+  const info = useMediaInfo(contentHash, 'video', author);
   return (
     <View style={[StyleSheet.absoluteFill, { backgroundColor: '#101116' }]} pointerEvents="none">
       {info?.poster != null ? (
@@ -113,18 +113,20 @@ function VideoThumb({ contentHash }: { contentHash: string }) {
 /** Full-screen video post: poster at once, the verified video when this card may play. */
 function VideoFull({
   contentHash,
+  author,
   playback,
   userPaused,
   preload,
   progressBottom,
 }: {
   contentHash: string;
+  author: string;
   playback: CardPlayback;
   userPaused: boolean;
   preload: boolean;
   progressBottom: number;
 }) {
-  const info = useMediaInfo(contentHash, 'video');
+  const info = useMediaInfo(contentHash, 'video', author);
   const m = useMedia(contentHash, 'video');
   if (m?.kind === 'tampered') return <Tampered />;
   const source = m?.kind === 'video' ? m.source : null;
@@ -142,6 +144,8 @@ function VideoFull({
 export function PostMedia(props: {
   contentHash: string;
   mediaType: string;
+  /** the post's author: a video's caption / poster show only when signed by them */
+  author: string;
   compact?: boolean;
   inset?: MediaInset;
   /** see CardArt; only text posts draw it (for images and videos the caller puts its scrim on top) */
@@ -155,10 +159,11 @@ export function PostMedia(props: {
 }) {
   if (props.mediaType === 'video') {
     return props.compact ? (
-      <VideoThumb contentHash={props.contentHash} />
+      <VideoThumb contentHash={props.contentHash} author={props.author} />
     ) : (
       <VideoFull
         contentHash={props.contentHash}
+        author={props.author}
         playback={props.playback ?? 'poster'}
         userPaused={props.userPaused ?? false}
         preload={props.preload ?? false}

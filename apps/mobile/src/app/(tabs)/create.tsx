@@ -19,7 +19,7 @@ import { errorText, type MessageKey } from '@/lib/i18n';
 import { pickVideo, videoPoster, type PickedVideo } from '@/lib/platform/pickVideo';
 import { readPickedFile } from '@/lib/platform/readFile';
 import { MAX_BYTES, verifyStoredUpload } from '@/lib/server/media';
-import { ServerError } from '@/lib/server/types';
+import { mp4DurationMs } from '@/lib/video/mp4';
 import { CAPTION_MAX, captionLength, checkPickedVideo, clipCaptionInput, fmtClipDuration, normalizeCaption, VIDEO_MAX_MS, videoUploadMime } from '@/lib/video/policy';
 import { usePageVisible } from '@/hooks/usePlayback';
 import { useChain } from '@/state/chain';
@@ -144,20 +144,29 @@ export default function Create() {
         toast(t('create.notVideo'), 'error');
         return;
       }
+      // the duration stated in the file itself (pickers do not always report one; the server checks the same)
+      const fileMs = mp4DurationMs(bytes);
+      if (fileMs !== null && !checkPickedVideo({ type: 'video', durationMs: fileMs }, maxBytes).ok) {
+        toast(t('create.tooLong'), 'error');
+        return;
+      }
       const keys = await wallet.getKeys();
       const up = await backend.server.uploadMedia(keys, bytes, mime);
       // never trust the server blindly: the hash we sign must be the hash of what will be served
       await verifyStoredUpload(backend.server, bytes, up, mime);
       const text = normalizeCaption(caption);
-      try {
-        await backend.server.setMediaMeta(keys, up.contentHash, {
-          ...(text ? { caption: text } : {}),
-          ...(poster ? { poster: poster.jpeg } : {}),
-          ...(durationMs !== null && durationMs <= VIDEO_MAX_MS + 600 ? { durationMs: Math.max(1, Math.round(durationMs)) } : {}),
-        });
-      } catch (e) {
-        // the very same video was described before (a retried publish): keep that description
-        if (!(e instanceof ServerError && e.code === 'CONFLICT')) throw e;
+      const ms = durationMs ?? fileMs;
+      const meta = {
+        ...(text ? { caption: text } : {}),
+        ...(poster ? { poster: poster.jpeg } : {}),
+        ...(ms !== null && ms <= VIDEO_MAX_MS + 600 ? { durationMs: Math.max(1, Math.round(ms)) } : {}),
+      };
+      // the description (signed by this wallet) is stored before the post: a retried publish with an edited caption
+      // replaces it. Nothing to describe: no request at all.
+      let verdict = up.moderation;
+      if (Object.keys(meta).length > 0) {
+        const r = await backend.server.setMediaMeta(keys, up.contentHash, meta);
+        if (r.moderation.score > verdict.score) verdict = r.moderation;
       }
       setStage('signing');
       const r = await wallet.send({ type: 'post', contentHash: up.contentHash, mediaRef: up.mediaRef, mediaType: up.mediaType, category, size: up.size });
@@ -166,10 +175,22 @@ export default function Create() {
         return;
       }
       backend.demo?.setPostQuality(r.txId, 0.8);
-      setDone({ txId: r.txId, contentHash: up.contentHash, flagged: up.moderation.flagged, score: up.moderation.score });
+      // the stronger of the two verdicts: the video's, and the one after its caption and poster were checked
+      setDone({ txId: r.txId, contentHash: up.contentHash, flagged: verdict.flagged, score: verdict.score });
     } catch (e) {
       const c = errCode(e);
-      toast(c === 'TOO_BIG' || c === 'PAYLOAD_TOO_LARGE' ? t('create.tooBig') : errorText(lang, c), 'error');
+      toast(
+        c === 'TOO_BIG' || c === 'PAYLOAD_TOO_LARGE'
+          ? t('create.tooBig')
+          : c === 'VIDEO_TOO_LONG'
+            ? t('create.tooLong')
+            : c === 'CONFLICT'
+              ? t('create.alreadyPosted')
+              : c === 'FORBIDDEN'
+                ? t('create.fileTaken')
+                : errorText(lang, c),
+        'error',
+      );
     } finally {
       setStage('idle');
     }
