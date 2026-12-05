@@ -234,6 +234,11 @@ describe('WEB player: muted autoplay refused (iPhone Low Power Mode)', () => {
       await new Promise((r) => setTimeout(r, 0));
       expect(states).toContain('blocked');
       expect(video.style.opacity).toBe('0'); // nothing painted over the poster meanwhile
+      // the first frame arriving later does not hide the play icon
+      for (const fn of listeners.get('loadeddata') ?? []) fn();
+      expect(states.at(-1)).toBe('blocked');
+      expect(video.style.opacity).toBe('1');
+      video.style.opacity = '0';
       // the user taps: play() is called synchronously inside the DOM handler
       allowPlay = true;
       const before = playCalls;
@@ -241,6 +246,7 @@ describe('WEB player: muted autoplay refused (iPhone Low Power Mode)', () => {
       expect(playCalls).toBe(before + 1);
       expect(states.at(-1)).toBe('playing');
       expect(video.style.opacity).toBe('1');
+      expect(video.paused).toBe(false);
       // the deck's single-tap pause toggle that follows this tap is ignored
       expect(resumedBlockedRecently()).toBe(true);
       // no longer blocked: further taps do not call play() again

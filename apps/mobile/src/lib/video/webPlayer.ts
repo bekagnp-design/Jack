@@ -94,7 +94,8 @@ function element(): HTMLVideoElement {
     display: 'block',
     opacity: '0',
   } satisfies Partial<CSSStyleDeclaration>);
-  const emit = (s: VideoState) => owner?.client.onState(s);
+  // while blocked, "loaded" / "loading" do not hide the play icon: only playing does
+  const emit = (s: VideoState) => owner?.client.onState(blocked && (s === 'ready' || s === 'loading') ? 'blocked' : s);
   // the element stays invisible from a source change until it has a frame to show: Safari may paint an empty
   // <video> black while it loads, and the card's poster underneath must show instead
   const reveal = () => {
