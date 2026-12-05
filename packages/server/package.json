@@ -1,0 +1,16 @@
+{
+  "name": "@ste/server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Scroll to Earn off-chain service: media store, registrar (phone OTP + passkeys), moderation oracle (owner: server agent)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -b",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@ste/core": "0.1.0"
+  }
+}

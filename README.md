@@ -1,3 +1,37 @@
-# Jack
+# Scroll to Earn (STE) · პროტოტიპი / prototype
 
-Empty: the previous project was removed on 3 Dec 2026. A new idea is being worked out.
+> **მხოლოდ ტესტნეტი.** STE-ს არ აქვს ღირებულება, არაფერი იყიდება. რეალურ გაშვებამდე საჭიროა იურიდიული
+> კონსულტაცია, ჯაჭვის დამოუკიდებელი უსაფრთხოების აუდიტი და რეალური ვალიდატორები.
+>
+> **Testnet only.** STE has no value and nothing is sold. A real launch needs legal advice, an external
+> security audit of the chain, and real independent validators.
+
+**ქართ.** კრიპტო სოციალური აპლიკაცია: პოსტების ლენტა (ფოტო, მოკლე ვიდეო, ტექსტი). ქვემოთ გადაფურცვლა =
+შემდეგი პოსტი, მარჯვნივ = მოწონება, მარცხნივ = არ მომწონს. ყველა იღებს STE-ს პატიოსანი აქტივობისთვის; დიდი
+ჯილდო ეძლევა კარგ გემოვნებას (ადრე მოწონებული პოსტი, რომელიც დღის ტოპში მოხვდა) და ავტორებს.
+საკუთარი ბლოკჩეინი (BFT, 4 ვალიდატორი), ფიქსირებული მიწოდება 1 მილიარდი STE, საფულე მხოლოდ მოწყობილობაზე.
+
+**EN.** A crypto social app: a feed of short posts. Scroll = next, swipe right = like, swipe left = dislike.
+Everyone earns STE for honest activity; big rewards go to good taste (liking early what becomes the day's top)
+and to creators. Own blockchain written from scratch (permissioned BFT, 4 validators), fixed 1B STE supply,
+non-custodial on-device wallet, media on our servers with SHA-256 hashes on chain.
+
+## Repo
+
+| Path | What |
+|---|---|
+| `packages/core` | chain core (isomorphic): crypto, encoding, state machine, rewards, consensus, simulator, RPC |
+| `packages/node` | validator / full node, JSON-RPC, devnet |
+| `packages/server` | media, registrar (phone + passkey), moderation oracle |
+| `apps/mobile` | Expo app (iOS / Android / web), demo mode without servers |
+| `apps/explorer` | web block explorer |
+| `docs/` | [SYSTEM](docs/SYSTEM.md) (spec), [ARCHITECTURE](docs/ARCHITECTURE.md), [API](docs/API.md) |
+
+```bash
+npm install
+npm test          # all workspaces
+npm run build
+npm run devnet    # 4 validators + RPC node (once packages/node lands)
+```
+
+Node >= 22.12. Status: v0.1 scaffold; modules are being implemented.

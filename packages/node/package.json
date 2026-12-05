@@ -1,0 +1,24 @@
+{
+  "name": "@ste/node",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Scroll to Earn validator / full node: p2p, mempool, block store, JSON-RPC, CLI (owner: node agent)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "ste-node": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "test": "vitest run",
+    "devnet": "node -e \"console.error('devnet not implemented yet (node agent owns packages/node)'); process.exit(1)\""
+  },
+  "dependencies": {
+    "@ste/core": "0.1.0",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
+  }
+}

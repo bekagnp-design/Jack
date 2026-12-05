@@ -1,0 +1,193 @@
+# Scroll to Earn: architecture and contracts (v0.1 prototype)
+
+Binding product spec: [SYSTEM.md](SYSTEM.md). Wire APIs: [API.md](API.md).
+This file is the contract between the agents that build the system in parallel.
+**Testnet only: STE has no value, nothing is sold.**
+
+## 1. Module map
+
+```
+packages/core (@ste/core)  ISOMORPHIC: Node + browser + React Native. No Node built-ins.
+  src/constants.ts         STE, TOTAL_SUPPLY, DOMAIN tags, enums, LIMITS            [scaffold, frozen]
+  src/types.ts             the whole data model (Tx union, Block, ChainState, ...)  [scaffold, frozen]
+  src/errors.ts            NotImplementedError, ValidationError, TxError, EncodingError [scaffold]
+  src/bytes.ts             hex / utf8 / concat / compare                            [scaffold, implemented]
+  src/crypto/              Ed25519, SHA-256, domainBytes, addresses, devKey          [scaffold, implemented]
+  src/encoding/            canonical encode/decode, txId, blockHash, signing bytes,
+                           merkleRoot, signTx/verifySignedTx, JSON wire helpers       [scaffold, implemented]
+  src/genesis/params.ts    defaultParams, testParams, mergeParams, epoch math         [scaffold, implemented]
+  src/genesis/index.ts     buildGenesis, validateGenesis                              [core-chain]
+  src/validate/            parseTx/parseSignedTx/parseBlock/... strict parsers        [core-chain]
+  src/state/               createState, applyTx, checkTx, applyBlock, buildBlock,
+                           endEpoch, stateRoot, cloneState, getAccountView            [core-chain]
+  src/rewards/             computeEpochRewards, wilsonLowerBoundPpm, rankPosts,
+                           emissionCapForEpoch                                        [core-chain]
+  src/consensus/           createEngine (Tendermint-style), verifyCommit,
+                           proposerFor/quorumPower (implemented)                      [consensus]
+  src/simulator/           createSimulator: N validators on virtual time              [consensus]
+  src/rpc/types.ts         JSON-RPC method map, view types, ChainQuerySource          [scaffold, frozen]
+  src/rpc/index.ts         createRpcHandler, createRpcClient, http/ws/in-process transports [node]
+packages/node (@ste/node)      validator/full node: p2p WS, mempool, block store, RPC server, CLI, devnet [node]
+packages/server (@ste/server)  media store, registrar (OTP + passkeys), attestation, moderation oracle   [server]
+apps/mobile (@ste/mobile)      Expo app (iOS/Android/web), demo mode = simulator in-app                 [mobile]
+apps/explorer (@ste/explorer)  Vite + vanilla TS explorer (RPC URL or in-browser simulator)              [explorer]
+```
+
+## 2. Data flow
+
+```
+ phone ──OTP──▶ server/registrar ──passkey──▶ attestation{pubKey,phoneHash,height} (signed by registrar key)
+   │                                                     │
+   │  wallet key created ON DEVICE (secure store + biometrics), never leaves it
+   │                                                     ▼
+ app ── SignedTx(register) ──────────────▶ node RPC ste_submitTx ──▶ mempool (checkTx)
+ app ── upload file (signed HTTP) ─▶ server/media: limits, re-encode, strip EXIF, SHA-256, AI check
+   │        ◀── {mediaRef:"srv:<sha256>", contentHash, size, moderation}
+ app ── SignedTx(post{contentHash, mediaRef}) / vote / report / moderation_vote ──▶ node RPC
+                                                         │
+ validators (4, permissioned): consensus engine  ◀──p2p WS──▶  other validators
+   propose (buildBlock from mempool) → prevote → precommit → commit (>2/3)
+   onCommit → applyBlock → block store → RPC subscriptions (blocks/txs/posts/epochs)
+                                                         │
+ server/moderation oracle watches posts ──▶ moderation_flag tx (oracle key) → case on chain → community vote
+ end of every epoch (state machine, deterministic): rank posts, pay rewards from pool (cap, seniority, vesting)
+ explorer / app read via JSON-RPC (HTTP + WS). Demo mode: createSimulator() + createRpcHandler() + inProcessTransport()
+```
+
+## 3. Ownership (who may edit what)
+
+| Agent | Owns (may create/edit freely) | Must not edit |
+|---|---|---|
+| **scaffold** (done) | root files, `packages/core/src/{constants,types,errors,bytes,index}.ts`, `src/crypto/`, `src/encoding/`, `src/genesis/params.ts`, `src/rpc/types.ts`, `docs/ARCHITECTURE.md`, `docs/API.md` | n/a |
+| **A1 core-chain** | `packages/core/src/{state,rewards,validate}/**`, `src/genesis/index.ts`, their tests `packages/core/test/{state,rewards,validate,genesis}*.test.ts`, `docs/TOKENOMICS.md` | frozen files |
+| **A2 consensus** | `packages/core/src/{consensus,simulator}/**` (except the implemented `proposerFor`/`quorumPower` semantics), tests `packages/core/test/{consensus,simulator}*.test.ts` | frozen files, A1 modules |
+| **A3 node** | `packages/node/**`, `packages/core/src/rpc/index.ts` (+ new files under `src/rpc/` except `types.ts`), tests `packages/core/test/rpc*.test.ts`, `docs/RUNBOOK.md` | frozen files |
+| **A4 server** | `packages/server/**`, `docs/MODERATION_RULES.md` (its SHA-256 becomes `params.moderation.rulesHash`) | everything else |
+| **A5 mobile** | `apps/mobile/**` | everything else |
+| **A6 explorer + docs** | `apps/explorer/**`, `docs/SECURITY.md` (threat model), `docs/ROADMAP.md` | everything else |
+
+Shared files everyone may touch, **additively only**: their own workspace `package.json` dependencies,
+the root `package-lock.json` (conflicts: take main's version and re-run `npm install`), and
+section 9 "Contract changes" of this file (append a line).
+
+`packages/core/src/index.ts` already does `export * from` every module index; add new exports inside
+your own module (e.g. `src/state/index.ts`), never in `index.ts`.
+
+## 4. Engineering rules
+
+- TypeScript strict (`tsconfig.base.json`: strict, noUncheckedIndexedAccess, verbatimModuleSyntax), Node >= 22.12, ESM.
+- **Relative imports inside packages use the `.js` extension** (`import { x } from './y.js'`): the built
+  `dist/` must run in plain Node.
+- Tests: vitest. Each workspace has `vitest.config.ts` merging `vitest.shared.ts`; `@ste/core` is aliased
+  to its **source**, so tests never need a build. Root `npm test` runs every workspace's `test` script.
+- Build: `npm run build` (`tsc -b` for core/node/server, vite for explorer). Node/server import the
+  built `@ste/core` `dist/` at runtime (`exports.default`); bundlers may use the `@ste/source` condition
+  (explorer's tsconfig sets `customConditions`; Metro: add it to `resolver.unstable_conditionNames`).
+- **Determinism** (state, rewards, genesis, encoding, validate): no `Date`, `Math.random`, floats, async,
+  I/O; never depend on Map insertion order for anything hashed or paid out (sort keys); bigint for all
+  amounts; numbers only as safe integers. `test/determinism-guard.test.ts` enforces part of this.
+- **Security**: verify every signature (`verifySignedTx`, `verifyVoteSig`, `verifyHex` never throw);
+  bounds-check every external input with the `validate/` parsers before use; reject unknown fields;
+  cap every list/string; no secrets in the repo. Dev keys come only from `devKey(label)` (simulator/tests)
+  or are generated into gitignored `.devnet/` / `.data/` files, and are clearly labelled DEV ONLY.
+- UI text: Georgian by default, English option (mobile + explorer).
+
+## 5. Cryptography and encoding (implemented, frozen)
+
+- Ed25519 (`@noble/curves`, strict RFC 8032 verify, `zip215:false`), SHA-256 (`@noble/hashes`).
+- Every signed or hashed payload is `utf8(DOMAIN.tag) || 0x00 || encode(payload)` (`domainBytes`).
+- Address: `bech32m('ste', sha256(domainBytes('STE/addr/v1', pubkey))[0..20])` -> `ste1...` (lowercase only).
+- Canonical encoding (`encoding/canonical.ts`): tagged binary, sorted unique object keys, minimal
+  varints, bigint magnitude, strict decoder (rejects non-canonical input, trailing bytes, `__proto__`).
+- `txId(tx)` = H(txid, encode(tx)) — signature not included, so it is stable; **postId = txId of the post tx**.
+- `signedTxHash(stx)` = H(stx, encode(stx)); `txRoot = merkleRoot(signedTxHash[])`.
+- `blockHash(header)`; `genesisHash(genesis)`; `validatorsHash(validators)`; `commitHash(commit|null)`;
+  `caseIdOf(postId, openedHeight)`.
+- Signing payloads: `txSigningBytes`, `voteSigningBytes({chainId,type,height,round,blockHash})`,
+  `proposalSigningBytes({chainId,height,round,polRound,blockHash})`, `attestationSigningBytes`,
+  `governanceSigningBytes`, `httpAuthSigningBytes` (server request auth).
+- JSON wire form = TS shape with bigint -> decimal string, bytes -> hex (`toJson`, `Jsonify<T>`).
+
+## 6. State machine rules (A1 implements, everyone relies on)
+
+Heights: genesis state is height 0; block h has epoch `epochOf(h) = floor((h-1)/L)`, `L = epochLengthBlocks`.
+`state.epoch` = epoch of the next block. Blocks contain **only valid txs**: one bad tx makes the block invalid.
+
+Common checks for every SignedTx (in this order, first failure wins):
+1. size `encode(stx).length <= maxTxBytes` (TOO_LARGE); shape/bounds (MALFORMED)
+2. `tx.chainId == state.chainId` (BAD_CHAIN_ID)
+3. `tx.from == addressFromPubKey(stx.pubKey)` (SENDER_MISMATCH); signature (BAD_SIGNATURE)
+4. `height <= tx.expiry <= height + maxTxLifetimeBlocks` (EXPIRED)
+5. `tx.nonce == account.nonce` (BAD_NONCE)
+6. fee: `transfer` -> exactly `params.transferFee`; all others -> `0n` (FEE_MISMATCH)
+7. per-type rules below; social types require `registered` (NOT_REGISTERED) and the epoch rate limit (RATE_LIMITED)
+8. success: nonce += 1, account.pubKey set, usage counters updated (reset when `usage.epoch != current`)
+
+Per type:
+- `transfer`: amount > 0 (INVALID_AMOUNT), to valid address, to != from (SELF_TRANSFER), memo <= 140 bytes;
+  available >= amount + fee (INSUFFICIENT_FUNDS); fee is **burned** (`state.burned += fee`). Unregistered accounts may transfer.
+- `register`: attestation.chainId == chainId, attestation.pubKey == stx.pubKey, registrar in `state.registrars`,
+  signature valid (BAD_ATTESTATION), `attestation.height <= height <= attestation.height + attestationTtlBlocks`
+  (ATTESTATION_EXPIRED), account not registered (ALREADY_REGISTERED), phoneHash never used (PHONE_ALREADY_USED).
+  Effect: registered = true, joinedHeight = height, phoneHashes[phoneHash] = address, welcome bonus
+  `min(welcomeBonus, rewardsPool)` moved from pool into vesting unlocking at `height + welcomeVestEpochs*L`.
+- `post`: registered, postsPerEpoch; contentHash 32-byte hex, unique across chain (DUPLICATE_POST);
+  mediaRef ASCII `srv:<64hex>` or `ipfs:<cid>` <= 128 chars; `1 <= size <= maxMediaBytes`; enums valid.
+  Effect: Post{id: txId, epoch: current, status: visible, ...}.
+- `vote`: registered, votesPerEpoch; post exists (UNKNOWN_POST), `post.epoch == current epoch` (POST_CLOSED),
+  status visible (POST_HIDDEN), voter != author (SELF_VOTE), first vote of this voter (ALREADY_VOTED).
+  Effect: likes/dislikes += 1, PostVote{seq = previous count} appended.
+- `report`: registered, reportsPerEpoch; post exists; not already reported by sender (ALREADY_REPORTED).
+  When distinct reporters reach `reportThreshold` and the post has no open case: open case `openedBy:'reports'`
+  (the post stays **visible**).
+- `moderation_flag`: sender pubkey in `state.moderationOracles` (NOT_ORACLE); post exists; no open case
+  (CASE_EXISTS); score 0..100. Effect: post status `hidden`, case `openedBy:'oracle'`. Oracles need not be registered.
+- `moderation_vote`: registered, moderationVotesPerEpoch; case exists (UNKNOWN_CASE) and open (CASE_CLOSED);
+  sender != post author (AUTHOR_CANNOT_VOTE); one vote per account (ALREADY_VOTED);
+  weight = `min(balance + locked vesting, voteWeightCap)` snapshot now.
+- `stake`/`unstake`: STAKING_DISABLED while `params.stakingEnabled == false` (v0.1).
+- `validator_set_change`: sender pubkey is a governance member (NOT_GOVERNANCE); approvals from >= threshold
+  distinct members with valid sigs over `governanceSigningBytes(payload)` (BAD_GOVERNANCE_APPROVALS);
+  payload.chainId matches; set valid and `effectiveHeight >= height + 2` (INVALID_VALIDATOR_SET).
+  Effect: `pendingValidators`; activated at the start of block `effectiveHeight`.
+
+End of every block `h`: resolve cases with `closesHeight == h`: `removed` if
+`removeWeight > keepWeight && keepWeight + removeWeight >= quorumWeight`, else `kept`.
+removed -> post status `removed`, author reputation -10; kept -> post `visible`. Then if `isEpochEnd(h)`: `endEpoch`.
+
+Vesting release is lazy: whenever an account is touched, entries with `unlockHeight <= height` move into
+`balance` first. Supply invariant (test it after every block): sum(balance + vesting + staked) + rewardsPool +
+burned == TOTAL_SUPPLY.
+
+## 7. Reward rules (exact; `computeEpochRewards`)
+
+For epoch e ending at height `endHeight` (all integer/bigint math):
+1. Eligible posts: created in e, status `visible` at epoch end, `likes + dislikes >= minVotesToRank`.
+   Rank by `wilsonLowerBoundPpm` desc, then (likes - dislikes) desc, then height asc, then postId asc.
+2. `bottomCutoffRank = rankedCount - floor(rankedCount * bottomPercent / 100)`; ranks above it are "bottom".
+3. Nominal rewards (posts not visible at epoch end earn nothing for anyone):
+   - voter: `vote` per vote on an eligible-or-unranked **visible** post;
+   - spotter (dir +1, seq < spotterWindow): rank 1 -> `spotterTop1`, rank <= 10 -> `spotterTop10`, rank <= topN -> `spotterTop100` (highest only);
+   - correct dislike (dir -1) on a post with rank > bottomCutoffRank: `correctDislike`;
+   - creator: `creatorPerLike * likes` on visible posts; rank 1 -> `creatorTop1`, else rank <= 10 -> `creatorTop10`.
+4. Seniority weight per recipient: if `endHeight - joinedHeight < youngAccountEpochs * L` amount = amount * youngWeightPercent / 100.
+5. `cap = min(emissionCapForEpoch(e), rewardsPool)`; `emissionCapForEpoch = (year1EmissionBudget >> floor(e/epochsPerYear)) / epochsPerYear`.
+   If `nominalTotal > cap`, each entry = entry * cap / nominalTotal (floor). `paidTotal = sum`; dust stays in pool.
+6. Vesting: if `endHeight - joinedHeight < vestIfYoungerThanEpochs * L` then `unlockHeight = endHeight + rewardVestEpochs * L`, else immediately available.
+7. Drop zero entries; sort by (address, kind, postId). Reputation: +1 per spotter entry.
+Welcome bonus is paid at registration from the pool (outside the daily cap).
+
+## 8. Consensus (A2)
+
+Fixed set (4 on devnet), power 1 each, quorum `floor(2n/3)+1`, proposer `proposerFor(h, r)` = sorted-by-address
+round robin. Rounds: propose -> prevote -> precommit, lock on polka (>2/3 prevotes), unlock only on a later
+polka, commit on >2/3 precommits for one block. Timeouts `base + round*delta`. The engine is a pure state machine:
+messages in (`handleMessage`), messages out (`onBroadcast`), decisions out (`onCommit`), time only via injected
+`timers`/`now()`. Validity of a proposal = `app.validateProposalBlock` (= `applyBlock` ok + header checks +
+`|timeMs - now()| <= maxClockDriftMs` + proposer correct + `verifyCommit(lastCommit)`). Equivocation ->
+`onEvidence` -> included in a later block -> `state.evidence` (no slashing in v0.1). Safety with f < n/3.
+The simulator wires N engines + state + mempools on a seeded virtual network; same seed => same chain.
+
+## 9. Contract changes (append-only log)
+
+- 2026-12-05 scaffold: initial contracts.

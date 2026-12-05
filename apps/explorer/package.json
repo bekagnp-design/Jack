@@ -1,0 +1,16 @@
+{
+  "name": "@ste/explorer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Scroll to Earn block explorer (Vite, vanilla TypeScript, no React to avoid clashing with the Expo app's React) (owner: explorer agent)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.json && vite build",
+    "preview": "vite preview",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@ste/core": "0.1.0"
+  }
+}
