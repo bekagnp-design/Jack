@@ -1,0 +1,81 @@
+// Shared media rules (same limits as the real server, docs/API.md "Media").
+import type { MediaType } from '@ste/core';
+
+export const ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/quicktime', 'text/plain'] as const;
+export type AcceptedMime = (typeof ACCEPTED_TYPES)[number];
+
+export const MAX_BYTES: Record<MediaType, number> = {
+  image: 10 * 1024 * 1024,
+  video: 50 * 1024 * 1024,
+  text: 4 * 1024,
+};
+
+export function mediaTypeOfMime(mime: string): MediaType | null {
+  if (mime.startsWith('image/')) return 'image';
+  if (mime.startsWith('video/')) return 'video';
+  if (mime === 'text/plain') return 'text';
+  return null;
+}
+
+/** Magic-byte sniffing: the declared type must match the bytes. */
+export function sniffMatches(mime: string, b: Uint8Array): boolean {
+  const at = (i: number, ...xs: number[]) => xs.every((x, k) => b[i + k] === x);
+  switch (mime) {
+    case 'image/jpeg':
+      return at(0, 0xff, 0xd8, 0xff);
+    case 'image/png':
+      return at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+    case 'image/webp':
+      return at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50);
+    case 'video/mp4':
+    case 'video/quicktime':
+      return at(4, 0x66, 0x74, 0x79, 0x70); // 'ftyp'
+    case 'text/plain':
+      return isValidUtf8(b);
+    default:
+      return false;
+  }
+}
+
+/** Strict UTF-8 validation (no overlongs, no surrogates, max U+10FFFF). Hermes-safe (no TextDecoder fatal). */
+export function isValidUtf8(b: Uint8Array): boolean {
+  let i = 0;
+  while (i < b.length) {
+    const c = b[i]!;
+    if (c < 0x80) {
+      i += 1;
+      continue;
+    }
+    let n: number;
+    let min: number;
+    let cp: number;
+    if (c >= 0xc2 && c <= 0xdf) [n, min, cp] = [1, 0x80, c & 0x1f];
+    else if (c >= 0xe0 && c <= 0xef) [n, min, cp] = [2, 0x800, c & 0x0f];
+    else if (c >= 0xf0 && c <= 0xf4) [n, min, cp] = [3, 0x10000, c & 0x07];
+    else return false;
+    for (let k = 1; k <= n; k++) {
+      const d = b[i + k];
+      if (d === undefined || (d & 0xc0) !== 0x80) return false;
+      cp = (cp << 6) | (d & 0x3f);
+    }
+    if (cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return false;
+    i += n + 1;
+  }
+  return true;
+}
+
+/** Mime from bytes (for pickers that do not report a type). */
+export function sniffMime(b: Uint8Array): AcceptedMime | null {
+  for (const m of ['image/jpeg', 'image/png', 'image/webp', 'video/mp4'] as const) if (sniffMatches(m, b)) return m;
+  return null;
+}
+
+export function checkUpload(mime: string, bytes: Uint8Array): { ok: true; mediaType: MediaType } | { ok: false; code: string; status: number } {
+  if (!(ACCEPTED_TYPES as readonly string[]).includes(mime)) return { ok: false, code: 'UNSUPPORTED_MEDIA_TYPE', status: 415 };
+  const mediaType = mediaTypeOfMime(mime);
+  if (!mediaType) return { ok: false, code: 'UNSUPPORTED_MEDIA_TYPE', status: 415 };
+  if (bytes.length === 0) return { ok: false, code: 'BAD_REQUEST', status: 400 };
+  if (bytes.length > MAX_BYTES[mediaType]) return { ok: false, code: 'PAYLOAD_TOO_LARGE', status: 413 };
+  if (!sniffMatches(mime, bytes)) return { ok: false, code: 'UNSUPPORTED_MEDIA_TYPE', status: 415 };
+  return { ok: true, mediaType };
+}

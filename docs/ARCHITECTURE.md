@@ -265,3 +265,9 @@ The simulator wires N engines + state + mempools on a seeded virtual network; sa
   unregistered and so count as "old", receive their 15 % share immediately available and can fund demo users).
   Integration test: `test/simulator-integration.test.ts` (4 validators, 6 epochs, register/post/vote/report/
   oracle flag/moderation vote/transfer; invariant after every block, identical roots, follower replay, determinism).
+- 2026-12-05 mobile: `apps/mobile` uses one `ChainClient` (`call(method, params)` with wire/JSON results) for both
+  backends. It prefers core's `createRpcClient(inProcessTransport(createRpcHandler(sim)))` / `httpTransport(url)` and
+  falls back, on `NotImplementedError`, to its own validated local handler (`src/lib/chain/localRpc.ts`, all `ste_*`
+  methods except subscribe, feed cursor `o:<n>`) and fetch client. No contract change; DEMO mode = simulator + a mock
+  of the REST server (`ServerApi`) in the app. Media stored as files whose SHA-256 is the `contentHash`; text posts
+  are JSON "cards" (`{v:1,kind:'ste-card',ka,en,emoji,palette,salt}`, `mediaType: 'text'`, mime `text/plain`).
