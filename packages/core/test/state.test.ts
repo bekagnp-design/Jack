@@ -289,7 +289,7 @@ describe('moderation', () => {
 
   it('a stake-weighted remove vote above quorum removes the post and costs the author reputation; voting locks the weight', () => {
     const { c, users, postId } = setup({
-      moderation: { votingPeriodBlocks: 30 },
+      moderation: { votingPeriodBlocks: 30, minVoters: 1 }, // the multi-voter rule has its own tests
       mining: { blockSubsidy: 1_000n * STE, halvingIntervalBlocks: 100_000 },
     });
     const voter = users[4]!;

@@ -26,6 +26,10 @@ function eventRow(ctx: Ctx, e: EventJ): Child[] {
       return [e.type, [caseLink(e.caseId), ' · ', tDyn('case_', e.outcome)]];
     case 'post_status':
       return [e.type, [postLink(e.postId), ' · ', tDyn('postStatus_', e.status)]];
+    case 'case_escalated':
+      return [e.type, [caseLink(e.caseId), ' · ', tDyn('openedBy_', 'oracle'), ` · ${e.score}`]];
+    case 'keys_changed':
+      return [e.type, `registrars ${e.registrars} · oracles ${e.moderationOracles}`];
     default:
       return [e.type, h('span', { class: 'mono muted' }, JSON.stringify(e).slice(0, 200))];
   }
@@ -79,6 +83,13 @@ function bodyRows(ctx: Ctx, lk: TxLookupJ): [string, Child][] {
       return [
         ['effectiveHeight', String(tx.payload.effectiveHeight)],
         [t('validators'), tx.payload.validators.map((v) => h('div', null, v.name, ' ', addrLink(ctx, v.address)))],
+        ['approvals', String(tx.approvals.length)],
+      ];
+    case 'keys_change':
+      return [
+        ['registrars', tx.payload.registrars.map((k) => h('div', { class: 'mono' }, k))],
+        ['moderationOracles', tx.payload.moderationOracles.map((k) => h('div', { class: 'mono' }, k))],
+        ['expiresHeight', String(tx.payload.expiresHeight)],
         ['approvals', String(tx.approvals.length)],
       ];
     default:

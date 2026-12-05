@@ -105,6 +105,7 @@ export function openCase(
     votes: [],
     status: 'open',
     resolvedHeight: null,
+    escrow: [],
   };
   state.cases.set(c.id, c);
   post.caseId = c.id;
@@ -283,9 +284,11 @@ export function prepareTx(state: ChainState, stx: SignedTx, ctx: TxContext, expe
         state.postReports.set(post.id, reporters);
         post.reportCount += 1;
         const events: ChainEvent[] = [{ type: 'reported', postId: post.id, reporter: tx.from, reason: tx.reason }];
-        // A case opens when the distinct reporters REACH the threshold (once), unless one is open
-        // already or the post is removed. Report cases do not hide the post.
-        if (post.reportCount === p.moderation.reportThreshold && post.status !== 'removed' && !hasOpenCase(state, post)) {
+        // A case opens once the distinct reporters since the last case closed reach the threshold,
+        // unless one is open already or the post is removed (reportCount is reset when a case
+        // closes, so fresh reporters can reopen after a "kept" outcome). Report cases do not hide
+        // the post; an oracle flag during the case escalates it (moderation_flag).
+        if (post.reportCount >= p.moderation.reportThreshold && post.status !== 'removed' && !hasOpenCase(state, post)) {
           const c = openCase(state, post, 'reports', tx.reason, null, h);
           events.push({ type: 'case_opened', caseId: c.id, postId: post.id, openedBy: 'reports' });
         }
@@ -295,11 +298,34 @@ export function prepareTx(state: ChainState, stx: SignedTx, ctx: TxContext, expe
 
     case 'moderation_flag': {
       if (!state.moderationOracles.includes(stx.pubKey)) return fail('NOT_ORACLE', 'sender is not a moderation oracle', id);
+      if (acc.usage.flags >= p.limits.oracleFlagsPerEpoch) return fail('RATE_LIMITED', `oracle flag limit ${p.limits.oracleFlagsPerEpoch} per epoch reached`, id);
       const post = state.posts.get(tx.postId);
       if (!post) return fail('UNKNOWN_POST', 'no such post', id);
-      if (hasOpenCase(state, post) || state.cases.has(caseIdOf(post.id, h))) return fail('CASE_EXISTS', 'post already has an open case', id);
       if (post.status === 'removed') return fail('POST_HIDDEN', 'post already removed', id);
+      const last = post.caseId === null ? undefined : state.cases.get(post.caseId);
+      if (last && last.status === 'open') {
+        if (last.openedBy === 'oracle') return fail('CASE_EXISTS', 'post already has an open oracle case', id);
+        // An open REPORT case (which does not hide the post) must not shield it from the AI:
+        // escalate that case instead of failing, and hide the post like any oracle case.
+        return done(() => {
+          acc.usage.flags += 1;
+          last.openedBy = 'oracle';
+          last.aiScore = tx.score;
+          last.reason = tx.reason;
+          const events: ChainEvent[] = [{ type: 'case_escalated', caseId: last.id, postId: post.id, score: tx.score }];
+          if (post.status !== 'hidden') {
+            post.status = 'hidden';
+            events.push({ type: 'post_status', postId: post.id, status: 'hidden' });
+          }
+          return events;
+        });
+      }
+      // the community already kept this post against an oracle flag: no re-flag without a new
+      // report case (which the oracle may then escalate)
+      if (last && last.status === 'kept' && last.openedBy === 'oracle') return fail('CASE_CLOSED', 'the community kept this post after an oracle flag', id);
+      if (state.cases.has(caseIdOf(post.id, h))) return fail('CASE_EXISTS', 'post already had a case at this height', id);
       return done(() => {
+        acc.usage.flags += 1;
         const c = openCase(state, post, 'oracle', tx.reason, tx.score, h);
         post.status = 'hidden';
         return [
@@ -357,6 +383,33 @@ export function prepareTx(state: ChainState, stx: SignedTx, ctx: TxContext, expe
           acc.balance += tx.amount;
         }
         return [];
+      });
+    }
+
+    case 'keys_change': {
+      const g = state.governance;
+      if (!g.members.includes(stx.pubKey)) return fail('NOT_GOVERNANCE', 'sender is not a governance member', id);
+      const payload = tx.payload;
+      if (payload.chainId !== state.chainId) return fail('BAD_CHAIN_ID', 'payload chainId mismatch', id);
+      if (h > payload.expiresHeight || payload.expiresHeight > h + p.maxTxLifetimeBlocks) {
+        return fail('EXPIRED', `payload expiresHeight must be in [${h}, ${h + p.maxTxLifetimeBlocks}]`, id);
+      }
+      const msg = governanceSigningBytes(payload);
+      const seen = new Set<string>();
+      for (const ap of tx.approvals) {
+        if (seen.has(ap.member) || !g.members.includes(ap.member) || !verifyHex(ap.sig, msg, ap.member)) {
+          return fail('BAD_GOVERNANCE_APPROVALS', 'duplicate, unknown or invalid approval', id);
+        }
+        seen.add(ap.member);
+      }
+      if (seen.size < g.threshold) return fail('BAD_GOVERNANCE_APPROVALS', `needs ${g.threshold} approvals`, id);
+      for (const list of [payload.registrars, payload.moderationOracles]) {
+        if (new Set(list).size !== list.length) return fail('MALFORMED', 'duplicate key in payload', id);
+      }
+      return done(() => {
+        state.registrars = payload.registrars.slice();
+        state.moderationOracles = payload.moderationOracles.slice();
+        return [{ type: 'keys_changed', registrars: payload.registrars.length, moderationOracles: payload.moderationOracles.length }];
       });
     }
 

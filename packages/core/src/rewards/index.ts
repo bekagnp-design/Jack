@@ -192,6 +192,12 @@ export function compareRewardEntries(
   );
 }
 
+/**
+ * Spotter bonuses only for posts in the top half of the epoch's ranking (and net-liked). With few
+ * ranked posts an absolute "top 100" would otherwise reward liking anything (review F4, Dec 2026).
+ */
+export const SPOTTER_TOP_PERCENT = 50;
+
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 function toSafeNumber(n: bigint): number {
   return Number(n > MAX_SAFE ? MAX_SAFE : n);
@@ -203,7 +209,10 @@ function toSafeNumber(n: bigint): number {
  * - shares: scrollers/creators/validators = floor(pot * percent / 100)
  * - points (only posts 'visible' at epoch end earn, for author AND voters):
  *   scroller: `points.vote` per vote (aggregated per address); early spotter (liked, seq < spotterWindow)
- *   on rank 1 / <=10 / <=topN (highest tier only, per post); correct dislike on a post ranked in the
+ *   on rank 1 / <=10 / <=topN (highest tier only, per post) - only on posts in the top
+ *   SPOTTER_TOP_PERCENT% of the ranking with more likes than dislikes, and each spotter entry is
+ *   scaled by the voter's hit rate (spotter hits / likes given this epoch), so "like everything"
+ *   earns little; correct dislike on a post ranked in the
  *   bottom `bottomPercent`% (aggregated per address);
  *   creator: creatorPerLike * likes, plus creatorTop1 (rank 1) or creatorTop10 (rank <= 10), per post;
  *   validator: validatorPerSig * included precommit signatures.
@@ -228,9 +237,11 @@ export function computeEpochRewards(input: EpochRewardInput): EpochResult {
   const rankedCount = ranked.length;
   const bottomCutoffRank = rankedCount - idiv(rankedCount * rw.bottomPercent, 100);
 
+  const spotterCutoffRank = Math.max(1, idiv(rankedCount * SPOTTER_TOP_PERCENT + 99, 100));
+
   const acc = new Map<string, PointEntry>();
   // points are multiplied in bigint: params allow up to 1e9 points per action
-  const add = (address: Address, kind: RewardKind, postId: Hash | null, perUnit: number, units = 1): void => {
+  const add = (address: Address, kind: RewardKind, postId: Hash | null, perUnit: number | bigint, units = 1): void => {
     const points = BigInt(perUnit) * BigInt(units);
     if (points <= 0n) return;
     const key = `${address}|${kind}|${postId ?? ''}`;
@@ -239,21 +250,39 @@ export function computeEpochRewards(input: EpochRewardInput): EpochResult {
     else acc.set(key, { address, kind, postId, points });
   };
 
+  // likes given per voter this epoch (any post of the epoch) -> spotter hit rate
+  const likesGiven = new Map<Address, number>();
+  for (const post of posts) for (const v of input.votes.get(post.id) ?? []) if (v.dir === 1) likesGiven.set(v.voter, (likesGiven.get(v.voter) ?? 0) + 1);
+  const spotters: { voter: Address; kind: RewardKind; postId: Hash; points: number }[] = [];
+  const hits = new Map<Address, number>();
+
   for (const post of posts) {
     if (post.status !== 'visible') continue;
     const rank = rankOf.get(post.id) ?? null;
+    const spotterOk = rank !== null && rank <= spotterCutoffRank && post.likes > post.dislikes;
     for (const v of input.votes.get(post.id) ?? []) {
       add(v.voter, 'vote', null, pts.vote);
-      if (v.dir === 1 && v.seq < rw.spotterWindow && rank !== null) {
-        if (rank === 1) add(v.voter, 'spotter_top1', post.id, pts.spotterTop1);
-        else if (rank <= 10) add(v.voter, 'spotter_top10', post.id, pts.spotterTop10);
-        else if (rank <= rw.topN) add(v.voter, 'spotter_top100', post.id, pts.spotterTop100);
+      if (v.dir === 1 && v.seq < rw.spotterWindow && spotterOk) {
+        let tier: { kind: RewardKind; points: number } | null = null;
+        if (rank === 1) tier = { kind: 'spotter_top1', points: pts.spotterTop1 };
+        else if (rank <= 10) tier = { kind: 'spotter_top10', points: pts.spotterTop10 };
+        else if (rank <= rw.topN) tier = { kind: 'spotter_top100', points: pts.spotterTop100 };
+        if (tier) {
+          spotters.push({ voter: v.voter, kind: tier.kind, postId: post.id, points: tier.points });
+          hits.set(v.voter, (hits.get(v.voter) ?? 0) + 1);
+        }
       }
       if (v.dir === -1 && rank !== null && rank > bottomCutoffRank) add(v.voter, 'correct_dislike', null, pts.correctDislike);
     }
     add(post.author, 'creator_like', post.id, pts.creatorPerLike, post.likes);
     if (rank === 1) add(post.author, 'creator_top1', post.id, pts.creatorTop1);
     else if (rank !== null && rank <= 10) add(post.author, 'creator_top10', post.id, pts.creatorTop10);
+  }
+  // spotter points scaled by hit rate = hits / likes given (integer floor)
+  for (const s of spotters) {
+    const h = BigInt(hits.get(s.voter) ?? 0);
+    const l = BigInt(Math.max(1, likesGiven.get(s.voter) ?? 1));
+    add(s.voter, s.kind, s.postId, (BigInt(s.points) * h) / l);
   }
   const vps = [...(input.validatorPoints ?? new Map<Address, number>()).entries()].sort((a, b) => cmpStr(a[0], b[0]));
   for (const [address, sigs] of vps) add(address, 'validator', null, pts.validatorPerSig, sigs);

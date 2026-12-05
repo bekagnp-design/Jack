@@ -14,8 +14,8 @@
     "test": "vitest run",
     "typecheck:test": "tsc -p tsconfig.test.json",
     "start": "node dist/main.js",
-    "dev": "tsx src/main.ts",
-    "dev:sim": "tsx src/main.ts --sim"
+    "dev": "STE_DEV_MODE=1 tsx src/main.ts",
+    "dev:sim": "STE_DEV_MODE=1 tsx src/main.ts --sim"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",

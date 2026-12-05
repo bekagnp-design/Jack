@@ -30,8 +30,15 @@ export interface OracleTickResult {
 }
 
 const MAX_BLOCKS_PER_TICK = 200;
-/** results that mean "never retry" */
-const FINAL_CODES = new Set(['CASE_EXISTS', 'POST_HIDDEN', 'UNKNOWN_POST', 'NOT_ORACLE', 'MALFORMED', 'BAD_CHAIN_ID']);
+/**
+ * Results that mean "never retry". CASE_CLOSED: the community kept the post after an earlier
+ * oracle flag. NOT final: CASE_EXISTS (another oracle case is open right now; the chain escalates
+ * open REPORT cases instead, so reports can no longer pre-empt the AI) and RATE_LIMITED.
+ */
+const FINAL_CODES = new Set(['CASE_CLOSED', 'POST_HIDDEN', 'UNKNOWN_POST', 'NOT_ORACLE', 'MALFORMED', 'BAD_CHAIN_ID']);
+/** codes that keep the flag pending and are retried after RETRY_LATER_MS without blocking the queue */
+const RETRY_LATER_CODES = new Set(['CASE_EXISTS', 'RATE_LIMITED']);
+export const RETRY_LATER_MS = 60_000;
 
 export class ModerationOracle {
   private running = false;
@@ -134,7 +141,10 @@ export class ModerationOracle {
         this.setFlag(f, { status: 'pending', txId: null, nonce: null, expiry: null, note: 'expired, resubmitting' });
       }
     }
-    const pending = open.filter((f) => f.status === 'pending').slice(0, 50);
+    const now = this.now();
+    const pending = open
+      .filter((f) => f.status === 'pending' && !(f.note !== null && RETRY_LATER_CODES.has(f.note.split(':')[0] ?? '') && now - f.updatedAtMs < RETRY_LATER_MS))
+      .slice(0, 50);
     if (pending.length === 0) return;
     const account = await this.chain.getAccount(this.address);
     let nonce = account.nonce;
@@ -162,6 +172,9 @@ export class ModerationOracle {
         nonce++;
       } else if (FINAL_CODES.has(r.code)) {
         this.setFlag(f, { status: 'skipped', note: `${r.code}: ${r.message}`.slice(0, 200) });
+      } else if (RETRY_LATER_CODES.has(r.code)) {
+        // stays pending; retried after RETRY_LATER_MS (the open case may close, the epoch may roll)
+        this.setFlag(f, { note: `${r.code}: ${r.message}`.slice(0, 200) });
       } else {
         // BAD_NONCE, MEMPOOL_FULL, ...: retry next tick with a fresh nonce
         this.setFlag(f, { note: `${r.code}: ${r.message}`.slice(0, 200) });

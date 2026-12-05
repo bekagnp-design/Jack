@@ -137,10 +137,14 @@ npx tsx packages/server/scripts/smoke-sim.ts http://127.0.0.1:8787   # end-to-en
 - With the devnet: set `STE_RPC_URL=http://127.0.0.1:8000/rpc` and use the devnet's registrar and oracle keys
   (their **public** keys are in `.devnet/genesis.json`): `STE_REGISTRAR_KEY=$(jq -r .privKey .devnet/keys/registrar.json)`
   and `STE_ORACLE_KEY=$(jq -r .privKey .devnet/keys/oracle.json)` (never paste keys into chat or git).
-- Without keys in env, the server generates its own into `STE_DATA_DIR/keys/` (mode 0600, DEV ONLY) and logs their
-  public keys. Those must then be in the genesis (`registrars`, `moderationOracles`), otherwise the chain rejects
+- Without keys in env, a dev-mode server (`STE_DEV_MODE=1`) generates its own into `STE_DATA_DIR/keys/` (mode 0600,
+  DEV ONLY) and logs their public keys; outside dev mode missing keys are a startup error. Those must then be in the genesis (`registrars`, `moderationOracles`), otherwise the chain rejects
   its attestations (`BAD_ATTESTATION`) and flags (`NOT_ORACLE`).
-- Dev mode (`STE_DEV_MODE=1`) returns OTP codes in the API (`devCode`) and allows CORS `*`. **Never** in production.
+- Dev mode (`STE_DEV_MODE=1`, opt-in; off when unset) returns OTP codes in the API (`devCode`) and allows CORS `*`.
+  **Never** in production (refused with `NODE_ENV=production`). Outside dev mode the console SMS provider is refused,
+  so production needs a real `SmsProvider`.
+- Behind a reverse proxy set `STE_TRUST_PROXY_HOPS` (number of proxies) or `STE_TRUST_PROXY_IPS` (their addresses),
+  and firewall the server port so only the proxy reaches it. Never trust X-Forwarded-For blanket-wide.
 - AI moderation: a local heuristic by default; set `ANTHROPIC_API_KEY` (env only) to add the Claude provider. It is
   optional and never required.
 - Health: `GET /v1/health`; config the app reads: `GET /v1/config`.

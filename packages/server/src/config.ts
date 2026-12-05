@@ -37,8 +37,13 @@ export interface ServerConfig {
   devMode: boolean;
   host: string;
   port: number;
-  /** trust X-Forwarded-For (behind a reverse proxy) */
-  trustProxy: boolean;
+  /**
+   * X-Forwarded-For trust. false = use the socket address. A number = trust exactly that many
+   * reverse-proxy hops (the client IP is the address that many entries from the right, so a
+   * spoofed left-most entry is ignored). A list = trust only these proxy addresses / CIDRs.
+   * Never `true` (that would take the attacker-controlled left-most entry).
+   */
+  trustProxy: false | number | string[];
   dataDir: string;
   /** null = in-memory only (tests) */
   persist: boolean;
@@ -146,6 +151,8 @@ const EnvSchema = z.object({
   HOST: z.string().min(1).optional(),
   PORT: z.coerce.number().int().min(0).max(65535).optional(),
   STE_TRUST_PROXY: boolStr.optional(),
+  STE_TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(10).optional(),
+  STE_TRUST_PROXY_IPS: list.optional(),
   STE_DATA_DIR: z.string().min(1).optional(),
   STE_RPC_URL: z.url().optional(),
   STE_WS_URL: z.string().min(1).optional(),
@@ -176,7 +183,21 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     throw new Error(`invalid server environment: ${msg}`);
   }
   const e = parsed.data;
-  const devMode = e.STE_DEV_MODE ?? e.NODE_ENV !== 'production';
+  // dev mode is opt-in only: a missing NODE_ENV must never switch on dev codes, generated keys or
+  // the console SMS provider on a real deployment
+  const devMode = e.STE_DEV_MODE ?? false;
+  if (devMode && e.NODE_ENV === 'production') throw new Error('STE_DEV_MODE=1 is not allowed with NODE_ENV=production');
+  let trustProxy: false | number | string[] = false;
+  if (e.STE_TRUST_PROXY_HOPS !== undefined && e.STE_TRUST_PROXY_IPS !== undefined) {
+    throw new Error('set only one of STE_TRUST_PROXY_HOPS and STE_TRUST_PROXY_IPS');
+  }
+  if (e.STE_TRUST_PROXY_HOPS !== undefined) trustProxy = e.STE_TRUST_PROXY_HOPS === 0 ? false : e.STE_TRUST_PROXY_HOPS;
+  else if (e.STE_TRUST_PROXY_IPS !== undefined) trustProxy = e.STE_TRUST_PROXY_IPS;
+  else if (e.STE_TRUST_PROXY === true) {
+    // a blanket "trust X-Forwarded-For" lets any client pick its own IP (and dodge every per-IP limit)
+    if (!devMode) throw new Error('STE_TRUST_PROXY=1 is not allowed outside dev mode: set STE_TRUST_PROXY_HOPS (number of proxies) or STE_TRUST_PROXY_IPS');
+    trustProxy = 1;
+  }
   const corsOrigins = e.STE_CORS_ORIGINS ?? (devMode ? ['*'] : []);
   if (!devMode && corsOrigins.includes('*')) throw new Error('STE_CORS_ORIGINS=* is not allowed outside dev mode');
   const rpId = e.STE_RP_ID ?? 'localhost';
@@ -186,7 +207,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     devMode,
     host: e.HOST ?? '127.0.0.1',
     port: e.PORT ?? 8787,
-    trustProxy: e.STE_TRUST_PROXY ?? false,
+    trustProxy,
     dataDir: e.STE_DATA_DIR ?? '.data/server',
     persist: true,
     rpcUrl: e.STE_RPC_URL ?? 'http://127.0.0.1:8000/rpc',

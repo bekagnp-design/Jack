@@ -45,7 +45,8 @@ export async function makeHarness(
 ): Promise<Harness> {
   const sim = opts.sim ?? createSimulator({ seed: 'srv-test', chainId: 'ste-test-1' });
   const clock = makeClock();
-  const sms = new MemorySmsProvider(true);
+  // a dev (code-echoing) SMS provider is refused outside dev mode
+  const sms = new MemorySmsProvider(opts.config?.devMode ?? true);
   const chain = opts.chain ?? createChainClient(sourceRpcCaller(sim));
   const server = await createServer(testConfig({ origins: [ORIGIN], rpId: RP_ID, ...opts.config }), {
     keys: { registrar: sim.dev.registrar, oracle: sim.dev.oracle, pepper: new Uint8Array(32).fill(7) },

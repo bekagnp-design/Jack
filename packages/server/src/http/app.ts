@@ -12,7 +12,7 @@ import { ApiError, badRequest } from '../errors.js';
 import type { ServerKeys } from '../keys.js';
 import type { MediaService } from '../media/service.js';
 import type { ModerationRules } from '../moderation/rules.js';
-import { RateLimiter } from '../ratelimit.js';
+import { clientKey, RateLimiter } from '../ratelimit.js';
 import type { Registrar } from '../registrar/service.js';
 import { parseSignedHeaders, RequestVerifier } from './auth.js';
 import {
@@ -78,6 +78,17 @@ function mediaMetaView(m: MediaMeta) {
   };
 }
 
+/**
+ * Fastify trust function. A hop count N trusts the socket peer and the N-1 right-most
+ * X-Forwarded-For entries (the ones our own proxies appended), so req.ip is the address N entries
+ * from the right; whatever a client writes further left is ignored. The proxy port must be the
+ * only way in (firewall), since a hop count cannot tell a proxy from a direct client.
+ */
+export function trustProxyOption(tp: ServerConfig['trustProxy']): false | string[] | ((addr: string, i: number) => boolean) {
+  if (typeof tp === 'number') return (_addr: string, i: number) => i < tp;
+  return tp;
+}
+
 export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   const { config } = ctx;
   const app = Fastify({
@@ -89,7 +100,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
             redact: ['req.headers.authorization', 'req.headers["x-ste-signature"]'],
           },
     bodyLimit: JSON_LIMIT,
-    trustProxy: config.trustProxy,
+    trustProxy: trustProxyOption(config.trustProxy),
     genReqId: () => randomUUID(),
     return503OnClosing: true,
   });
@@ -110,7 +121,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   });
 
   app.addHook('onRequest', async (req) => {
-    ctx.limiter.enforce(`global:${req.ip}`, config.rateLimits.globalPerIpPerMin, 60_000);
+    ctx.limiter.enforce(`global:${clientKey(req.ip)}`, config.rateLimits.globalPerIpPerMin, 60_000);
   });
 
   // ---- body parsers (keep raw bytes for signature checks) --------------------------------
@@ -156,9 +167,15 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   const requireSigned = (req: FastifyRequest): string =>
     ctx.verifier.verify({ method: req.method, url: req.url, headers: req.headers, rawBody: req.rawBody ?? Buffer.alloc(0) });
 
-  const requireRegistered = async (address: string): Promise<void> => {
-    const acct = await withChain(() => ctx.chain.getAccount(address));
-    if (!acct.registered) throw new ApiError('NOT_REGISTERED', 'register the wallet on chain first');
+  /** for signed requests: a failure here (chain down, not registered yet) releases the replay entry */
+  const requireRegistered = async (address: string, req?: FastifyRequest): Promise<void> => {
+    try {
+      const acct = await withChain(() => ctx.chain.getAccount(address));
+      if (!acct.registered) throw new ApiError('NOT_REGISTERED', 'register the wallet on chain first');
+    } catch (e) {
+      if (req !== undefined) ctx.verifier.release(req.headers);
+      throw e;
+    }
   };
 
   const bearerAddress = (req: FastifyRequest): string => {
@@ -266,7 +283,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
       if (!(ACCEPTED_TYPES as readonly string[]).includes(mime)) {
         throw new ApiError('UNSUPPORTED_MEDIA_TYPE', 'unsupported Content-Type', { accepted: ACCEPTED_TYPES });
       }
-      await requireRegistered(address);
+      await requireRegistered(address, req);
       ctx.limiter.enforce(`upload:${address}`, config.rateLimits.uploadsPerAccountPerHour, HOUR);
       const raw = req.rawBody ?? Buffer.alloc(0);
       const meta = await ctx.media.upload(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength), mime as AcceptedMime, address);
@@ -317,7 +334,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
     const address = requireSigned(req);
     const body = parse(ReportBody, req.body);
     ctx.limiter.enforce(`report:${address}`, config.rateLimits.reportsPerAccountPerHour, HOUR);
-    await requireRegistered(address);
+    await requireRegistered(address, req);
     const post = await withChain(() => ctx.chain.getPost(body.postId));
     if (post === null) throw new ApiError('NOT_FOUND', 'post not found');
     const details = body.details?.trim();

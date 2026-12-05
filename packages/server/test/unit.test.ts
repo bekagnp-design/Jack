@@ -13,7 +13,7 @@ import { Db } from '../src/db.js';
 import { RequestVerifier } from '../src/http/auth.js';
 import { loadOrCreateKeys } from '../src/keys.js';
 import { IpfsMediaStore, LocalDiskMediaStore } from '../src/media/store.js';
-import { ExpiringMap, RateLimiter } from '../src/ratelimit.js';
+import { clientKey, ExpiringMap, RateLimiter } from '../src/ratelimit.js';
 import { ApiError } from '../src/errors.js';
 import { signedHeaders } from './helpers.js';
 
@@ -45,6 +45,40 @@ describe('RateLimiter / ExpiringMap', () => {
     t = 20_000;
     rl.hit('fresh', 1, 10);
     expect(rl.size).toBeLessThanOrEqual(100);
+  });
+
+  it("security limiter ('refuse') never evicts a live window: a key flood cannot reset an attacker's counter", () => {
+    let t = 0;
+    const rl = new RateLimiter({ now: () => t, maxKeys: 10, onFull: 'refuse' });
+    expect(rl.hit('otp:victim', 1, 60_000).ok).toBe(true);
+    expect(rl.hit('otp:victim', 1, 60_000).ok).toBe(false);
+    for (let i = 0; i < 100; i++) rl.hit(`flood${i}`, 1, 60_000);
+    expect(rl.size).toBe(10);
+    expect(rl.hit('otp:victim', 1, 60_000).ok).toBe(false); // still counted
+    expect(rl.hit('otp:new', 1, 60_000)).toMatchObject({ ok: false }); // fail closed while full
+    t = 60_000; // windows expire -> room again (only expired entries are pruned)
+    expect(rl.hit('otp:new', 1, 60_000).ok).toBe(true);
+  });
+
+  it("the default limiter prunes expired windows before evicting live ones", () => {
+    let t = 0;
+    const rl = new RateLimiter({ now: () => t, maxKeys: 3 });
+    rl.hit('live', 1, 100_000);
+    rl.hit('old1', 1, 10);
+    rl.hit('old2', 1, 10);
+    t = 50;
+    rl.hit('new', 1, 100_000);
+    expect(rl.hit('live', 1, 100_000).ok).toBe(false); // 'live' survived, the expired ones went
+  });
+
+  it('clientKey buckets IPv6 by /64 and unwraps IPv4-mapped addresses', () => {
+    expect(clientKey('203.0.113.9')).toBe('203.0.113.9');
+    expect(clientKey('::ffff:203.0.113.9')).toBe('203.0.113.9');
+    expect(clientKey('2001:db8:aa:bb::1')).toBe('2001:db8:aa:bb::/64');
+    expect(clientKey('2001:db8:aa:bb:ffff:1:2:3')).toBe('2001:db8:aa:bb::/64');
+    expect(clientKey('2001:0DB8:00aa:00bb:1::')).toBe('2001:db8:aa:bb::/64');
+    expect(clientKey('2001:db8:aa:bc::1')).not.toBe(clientKey('2001:db8:aa:bb::1'));
+    expect(clientKey('fe80::1%eth0')).toBe('fe80:0:0:0::/64');
   });
 
   it('ExpiringMap refuses new entries when full of live ones; take() is single use', () => {
@@ -96,8 +130,23 @@ describe('RequestVerifier', () => {
 });
 
 describe('loadConfig', () => {
+  it('dev mode is opt-in (STE_DEV_MODE=1), never implied by a missing NODE_ENV', () => {
+    expect(() => loadConfig({})).toThrow(/STE_WEBAUTHN_ORIGINS/);
+    expect(loadConfig({ STE_WEBAUTHN_ORIGINS: 'https://a.example' }).devMode).toBe(false);
+    expect(() => loadConfig({ STE_DEV_MODE: '1', NODE_ENV: 'production' })).toThrow(/not allowed/);
+  });
+  it('trusted proxies: hop count or address list, never a blanket "true" outside dev', () => {
+    const prod = { STE_WEBAUTHN_ORIGINS: 'https://a.example' };
+    expect(loadConfig(prod).trustProxy).toBe(false);
+    expect(loadConfig({ ...prod, STE_TRUST_PROXY_HOPS: '1' }).trustProxy).toBe(1);
+    expect(loadConfig({ ...prod, STE_TRUST_PROXY_HOPS: '0' }).trustProxy).toBe(false);
+    expect(loadConfig({ ...prod, STE_TRUST_PROXY_IPS: '10.0.0.1, 10.1.0.0/16' }).trustProxy).toEqual(['10.0.0.1', '10.1.0.0/16']);
+    expect(() => loadConfig({ ...prod, STE_TRUST_PROXY: '1' })).toThrow(/STE_TRUST_PROXY_HOPS/);
+    expect(() => loadConfig({ ...prod, STE_TRUST_PROXY_HOPS: '1', STE_TRUST_PROXY_IPS: '10.0.0.1' })).toThrow(/only one/);
+    expect(loadConfig({ STE_DEV_MODE: '1', STE_TRUST_PROXY: '1' }).trustProxy).toBe(1);
+  });
   it('dev defaults', () => {
-    const c = loadConfig({});
+    const c = loadConfig({ STE_DEV_MODE: '1' });
     expect(c).toMatchObject({ devMode: true, port: 8787, corsOrigins: ['*'], rpId: 'localhost', moderationModel: 'claude-opus-5-5', anthropicApiKey: null });
   });
   it('production requires explicit origins and forbids CORS *', () => {
@@ -117,7 +166,7 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ PORT: 'abc' })).toThrow(/PORT/);
     expect(() => loadConfig({ STE_REGISTRAR_KEY: 'XYZ' })).toThrow(/STE_REGISTRAR_KEY/);
     expect(() => loadConfig({ STE_DEV_MODE: 'maybe' })).toThrow();
-    expect(loadConfig({ ANTHROPIC_API_KEY: '' }).anthropicApiKey).toBeNull();
+    expect(loadConfig({ STE_DEV_MODE: '1', ANTHROPIC_API_KEY: '' }).anthropicApiKey).toBeNull();
   });
 });
 
@@ -125,19 +174,33 @@ describe('keys', () => {
   it('generates DEV ONLY key files with mode 0600 once, then reloads them', () => {
     const dir = tmp();
     try {
-      const a = loadOrCreateKeys({ dataDir: dir, registrarKeyHex: null, oracleKeyHex: null, phonePepperHex: null });
+      const a = loadOrCreateKeys({ dataDir: dir, registrarKeyHex: null, oracleKeyHex: null, phonePepperHex: null, allowGenerate: true });
       expect(a.generated).toHaveLength(3);
       const file = join(dir, 'keys', 'registrar.key');
       expect(readFileSync(file, 'utf8')).toContain('DEV ONLY');
       expect(statSync(file).mode & 0o777).toBe(0o600);
-      const b = loadOrCreateKeys({ dataDir: dir, registrarKeyHex: null, oracleKeyHex: null, phonePepperHex: null });
+      const b = loadOrCreateKeys({ dataDir: dir, registrarKeyHex: null, oracleKeyHex: null, phonePepperHex: null, allowGenerate: true });
       expect(b.generated).toHaveLength(0);
       expect(toHex(b.registrar.pubKey)).toBe(toHex(a.registrar.pubKey));
       expect(toHex(b.pepper)).toBe(toHex(a.pepper));
-      const env = loadOrCreateKeys({ dataDir: dir, registrarKeyHex: '11'.repeat(32), oracleKeyHex: null, phonePepperHex: null });
+      const env = loadOrCreateKeys({ dataDir: dir, registrarKeyHex: '11'.repeat(32), oracleKeyHex: null, phonePepperHex: null, allowGenerate: true });
       expect(toHex(env.registrar.privKey)).toBe('11'.repeat(32));
       writeFileSync(join(dir, 'keys', 'oracle.key'), 'not hex\n');
-      expect(() => loadOrCreateKeys({ dataDir: dir, registrarKeyHex: null, oracleKeyHex: null, phonePepperHex: null })).toThrow(/hex/);
+      expect(() => loadOrCreateKeys({ dataDir: dir, registrarKeyHex: null, oracleKeyHex: null, phonePepperHex: null, allowGenerate: true })).toThrow(/hex/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('never generates secrets outside dev mode', () => {
+    const dir = tmp();
+    try {
+      expect(() => loadOrCreateKeys({ dataDir: dir, registrarKeyHex: null, oracleKeyHex: null, phonePepperHex: null, allowGenerate: false })).toThrow(
+        /missing.*dev mode/,
+      );
+      expect(existsSync(join(dir, 'keys', 'registrar.key'))).toBe(false);
+      const k = loadOrCreateKeys({ dataDir: dir, registrarKeyHex: '11'.repeat(32), oracleKeyHex: '22'.repeat(32), phonePepperHex: '33'.repeat(32), allowGenerate: false });
+      expect(k.generated).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -187,13 +187,14 @@ describe('computeEpochRewards', () => {
     expect(r.bottomCutoffRank).toBe(2); // 3 - floor(3 * 34 / 100)
     expect(r.top.map((t) => t.postId)).toEqual([hx(1), hx(2), hx(3)]);
     const get = (addr: string, kind: string) => r.rewards.find((e) => e.address === addr && e.kind === kind);
-    // scrollers: V1 = 2 votes + spotter#1 (1002), V2 = 2 + 1000 + 5 (1007), V3 = 2 + spotter top10 200 + 5 (207)
+    // scrollers: V1 = 2 votes + spotter#1 (1002), V2 = 2 + 1000 + 5 (1007), V3 = 2 + 5 (7): V3 liked
+    // the rank-2 post, which is not net-liked (1 like, 1 dislike) -> no spotter tier for it
     const sShare = 450n * STE;
-    const sTotal = 221_600n;
+    const sTotal = 201_600n;
     expect(get(V1!, 'vote')!.amount).toBe((sShare * 200n) / sTotal);
     expect(get(V1!, 'spotter_top1')!.amount).toBe((sShare * 100_000n) / sTotal);
     expect(get(V2!, 'correct_dislike')!.amount).toBe((sShare * 500n) / sTotal);
-    expect(get(V3!, 'spotter_top10')!.points).toBe(200);
+    expect(get(V3!, 'spotter_top10')).toBeUndefined();
     expect(get(V1!, 'correct_dislike')).toBeUndefined(); // disliked rank 2: not bottom
     // creators: A = 4 + 5000, B = 2 + 500, C = 0 likes + rank 3 <= 10 -> 500
     const cTotal = 600_600n;
@@ -203,7 +204,7 @@ describe('computeEpochRewards', () => {
     // validators: 150 STE split 5:5
     expect(get(X!, 'validator')!.amount).toBe(75n * STE);
     expect(r.split!.validators).toEqual({ share: 150n * STE, weightedPoints: 1000, paid: 150n * STE });
-    expect(r.split!.scrollers.weightedPoints).toBe(221_600);
+    expect(r.split!.scrollers.weightedPoints).toBe(201_600);
     expect(r.paidTotal).toBe(r.split!.scrollers.paid + r.split!.creators.paid + r.split!.validators.paid);
     expect(r.paidTotal).toBeLessThanOrEqual(r.pot!);
     expect(r.rollover).toBe(r.pot! - r.paidTotal);
@@ -269,8 +270,10 @@ describe('computeEpochRewards', () => {
     expect(r.rewards.filter((e) => e.kind.startsWith('spotter')).map((e) => [e.address, e.kind])).toEqual([[V1, 'spotter_top1']]);
     expect(r.top.length).toBe(1);
     const p2 = mergeParams(P, { rewards: { topN: 1 } });
-    // V3 liked rank-2 post: rank <= 10 still pays the top-10 tier even if topN is 1
-    expect(computeEpochRewards(scenario({ params: p2 })).rewards.some((e) => e.address === V3 && e.kind === 'spotter_top10')).toBe(true);
+    // rank-2 post made net-liked: rank <= 10 still pays the top-10 tier even if topN is 1
+    const liked2 = scenario({ params: p2, posts: [post(1, A!, 2, 0), post(2, B!, 2, 1), post(3, C!, 0, 2)] });
+    liked2.votes.set(hx(2), votes([[V1!, -1], [V3!, 1], [X!, 1]]));
+    expect(computeEpochRewards(liked2).rewards.some((e) => e.address === V3 && e.kind === 'spotter_top10')).toBe(true);
   });
 
   it('never pays more than the pot (random property)', () => {

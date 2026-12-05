@@ -28,7 +28,7 @@ export const HASH_BYTES = 32;
  * otherwise activating it halts every engine.
  */
 export const MAX_TOTAL_VOTING_POWER = 100_000;
-export const MAX_VALIDATORS = 150;
+export const MAX_VALIDATORS = 100; // = LIMITS.maxValidators (parse limit)
 /** Equivocation evidence older than this many blocks is not accepted in a block (state + consensus). */
 export const MAX_EVIDENCE_AGE_BLOCKS = 100_000;
 

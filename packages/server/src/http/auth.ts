@@ -82,4 +82,18 @@ export class RequestVerifier {
     }
     return s.address;
   }
+
+  /**
+   * Un-consume a verified request whose handler failed BEFORE doing anything (chain unreachable,
+   * account not registered yet), so the client can retry the same signed request. The entry is
+   * reserved during the handler, so concurrent duplicates are still refused.
+   */
+  release(headers: Record<string, string | string[] | undefined>): void {
+    try {
+      const s = parseSignedHeaders(headers);
+      this.seen.delete(`${s.address}:${s.signature}`);
+    } catch {
+      // nothing was recorded for malformed headers
+    }
+  }
 }

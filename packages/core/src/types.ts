@@ -54,6 +54,8 @@ export interface RateLimits {
   postsPerEpoch: number; // 20
   reportsPerEpoch: number; // 20
   moderationVotesPerEpoch: number; // 100
+  /** per moderation-oracle key per epoch (added Dec 2026: a leaked oracle key cannot hide everything) */
+  oracleFlagsPerEpoch: number; // 500
 }
 
 export interface RewardParams {
@@ -101,8 +103,13 @@ export interface ModerationParams {
   votingPeriodBlocks: number;
   /** distinct reporters that open a case (reports-opened cases do NOT hide the post) */
   reportThreshold: number; // 5
-  /** min total vote weight for a "remove" outcome; below quorum the post is kept */
-  quorumWeight: Amount; // 10,000 STE
+  /** min total vote weight for a "remove" outcome; below quorum the post is kept (>= 3x voteWeightCap) */
+  quorumWeight: Amount; // 30,000 STE
+  /**
+   * min DISTINCT voters for a "remove" outcome (added Dec 2026): one holder at the weight cap
+   * can never remove a post alone
+   */
+  minVoters: number; // 3
   /** per-voter weight cap (weight = min(available + vesting, cap)) */
   voteWeightCap: Amount; // 10,000 STE
   /** SHA-256 of the published moderation rules text (docs/MODERATION_RULES.md), hex */
@@ -254,6 +261,8 @@ export interface EpochUsage {
   posts: number;
   reports: number;
   moderationVotes: number;
+  /** moderation_flag txs sent (oracle keys only) */
+  flags: number;
 }
 
 export interface Account {
@@ -395,6 +404,25 @@ export interface ValidatorSetChangePayload {
   effectiveHeight: Height;
 }
 
+/**
+ * Governance rotation of the off-chain trust anchors (added Dec 2026): the complete new lists of
+ * registrar and moderation-oracle keys. Valid only while inclusion height <= expiresHeight
+ * (<= inclusion + maxTxLifetimeBlocks), so old approvals cannot be replayed later.
+ */
+export interface KeysChangePayload {
+  chainId: string;
+  kind: 'keys_change';
+  registrars: PubKeyHex[];
+  moderationOracles: PubKeyHex[];
+  expiresHeight: Height;
+}
+
+export interface KeysChangeTx extends TxCommon {
+  type: 'keys_change';
+  payload: KeysChangePayload;
+  approvals: GovernanceApproval[];
+}
+
 /** Sent by any governance member; needs >= governance.threshold distinct member approvals. */
 export interface ValidatorSetChangeTx extends TxCommon {
   type: 'validator_set_change';
@@ -412,7 +440,8 @@ export type Tx =
   | ModerationVoteTx
   | StakeTx
   | UnstakeTx
-  | ValidatorSetChangeTx;
+  | ValidatorSetChangeTx
+  | KeysChangeTx;
 
 export type TxType = Tx['type'];
 
@@ -483,7 +512,10 @@ export interface Post {
   epoch: Epoch;
   likes: number;
   dislikes: number;
-  /** distinct reporters */
+  /**
+   * distinct reporters since the last case on this post closed (reset when a case closes, so
+   * FRESH reporters can open a new case after a "kept" outcome; everyone reports a post once)
+   */
   reportCount: number;
   status: PostStatus;
   /** open or last case, if any */
@@ -523,6 +555,12 @@ export interface ModerationCase {
   votes: CaseVote[];
   status: CaseStatus;
   resolvedHeight: Height | null;
+  /**
+   * Epoch rewards earned by the post (author + spotters) while it was hidden by this case at an
+   * epoch end: held here, paid out if the case ends "kept", returned to the pot if "removed".
+   * (added Dec 2026; a flag just before the epoch end can no longer erase a post's earnings)
+   */
+  escrow: RewardEntry[];
 }
 
 // ---------------------------------------------------------------------------
@@ -793,7 +831,10 @@ export type ChainEvent =
   | { type: 'post_status'; postId: Hash; status: PostStatus }
   | { type: 'epoch_ended'; epoch: Epoch; paidTotal: Amount; rankedCount: number }
   | { type: 'validator_set_scheduled'; effectiveHeight: Height; validatorsHash: Hash }
-  | { type: 'validator_set_changed'; validatorsHash: Hash };
+  | { type: 'validator_set_changed'; validatorsHash: Hash }
+  /** an oracle flag landed on a post with an open report case: the case is now oracle-backed and the post hidden */
+  | { type: 'case_escalated'; caseId: Hash; postId: Hash; score: number }
+  | { type: 'keys_changed'; registrars: number; moderationOracles: number };
 
 export interface TxReceipt {
   txId: Hash;

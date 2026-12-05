@@ -11,6 +11,7 @@ import type {
   GenesisConfig,
   Hash,
   Height,
+  KeysChangePayload,
   RegistrationAttestation,
   SignedTx,
   Tx,
@@ -64,7 +65,7 @@ export function attestationSigningBytes(a: AttestationPayload): Uint8Array {
   return domainBytes(DOMAIN.attestation, encode({ chainId, pubKey, phoneHash, height, registrar }));
 }
 
-export function governanceSigningBytes(p: ValidatorSetChangePayload): Uint8Array {
+export function governanceSigningBytes(p: ValidatorSetChangePayload | KeysChangePayload): Uint8Array {
   return domainBytes(DOMAIN.governance, encode(p));
 }
 

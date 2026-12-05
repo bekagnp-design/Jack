@@ -35,7 +35,8 @@ async function main(): Promise<void> {
       genesisTimeMs: Date.now(),
       params: { moderation: { rulesHash: rules.rulesHash } },
     });
-    const fileKeys = loadOrCreateKeys({ ...config, dataDir: `${config.dataDir}-sim` });
+    const fileKeys = loadOrCreateKeys({ ...config, dataDir: `${config.dataDir}-sim`, allowGenerate: true });
+    if (fileKeys.generated.length > 0) console.warn(`[ste-server] DEV ONLY: generated ${fileKeys.generated.join(', ')} in ${config.dataDir}-sim/keys`);
     deps.keys = { registrar: sim.dev.registrar, oracle: sim.dev.oracle, pepper: fileKeys.pepper };
     deps.rules = rules;
     simCaller = sourceRpcCaller(sim);
@@ -51,6 +52,10 @@ async function main(): Promise<void> {
 
   const server = await createServer(config, deps);
   if (simCaller !== null) registerSimRpcRoute(server.app, simCaller);
+  if (server.generatedKeys.length > 0) {
+    server.app.log.warn({ generated: server.generatedKeys, dir: `${config.dataDir}/keys` }, 'DEV ONLY: generated new server secrets (never use these in production)');
+  }
+  if (config.devMode) server.app.log.warn('DEV MODE: OTP codes are returned in API responses by the console SMS provider; never expose this server publicly');
   const k = describeKeys(server.keys);
   server.app.log.info({ version: SERVER_VERSION, ...k, devMode: config.devMode, rulesHash: server.rules.rulesHash }, 'ste-server starting');
   if (config.anthropicApiKey === null) server.app.log.info('AI moderation: local heuristic (set ANTHROPIC_API_KEY to enable Claude)');

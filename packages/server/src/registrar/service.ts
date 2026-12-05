@@ -28,7 +28,7 @@ import type { ServerConfig } from '../config.js';
 import type { Db, PhoneRecord } from '../db.js';
 import { ApiError, badRequest, rateLimited } from '../errors.js';
 import type { ServerKeys } from '../keys.js';
-import { ExpiringMap, RateLimiter } from '../ratelimit.js';
+import { clientKey, ExpiringMap, RateLimiter } from '../ratelimit.js';
 import { otpMessage, type SmsProvider } from './sms.js';
 
 const HOUR = 3600_000;
@@ -102,7 +102,7 @@ export class Registrar {
     const rl = this.d.config.rateLimits;
     const phone = normalizePhone(phoneInput);
     const phoneHash = phoneHashOf(this.d.keys.pepper, phone);
-    this.d.limiter.enforce(`otp-start:ip:${ip}`, rl.otpStartPerIpPerHour, HOUR);
+    this.d.limiter.enforce(`otp-start:ip:${clientKey(ip)}`, rl.otpStartPerIpPerHour, HOUR);
     this.d.limiter.enforce(`otp-start:phone:${phoneHash}`, rl.otpStartPerPhonePerHour, HOUR);
     const requestId = randomUUID();
     const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
@@ -128,7 +128,7 @@ export class Registrar {
     code: string,
     ip: string,
   ): Promise<{ verificationToken: string; phoneHash: string; alreadyRegistered: boolean }> {
-    this.d.limiter.enforce(`otp-verify:ip:${ip}`, this.d.config.rateLimits.otpVerifyPerIpPerHour, HOUR);
+    this.d.limiter.enforce(`otp-verify:ip:${clientKey(ip)}`, this.d.config.rateLimits.otpVerifyPerIpPerHour, HOUR);
     const req = this.otps.get(requestId);
     if (req === undefined) throw new ApiError('OTP_EXPIRED', 'code expired or unknown request, request a new code');
     req.attempts += 1;
@@ -166,7 +166,7 @@ export class Registrar {
   // ---- passkey registration -> attestation ------------------------------------------------
 
   async registrationOptions(token: string, ip: string): Promise<PublicKeyCredentialCreationOptionsJSON> {
-    this.d.limiter.enforce(`passkey:ip:${ip}`, this.d.config.rateLimits.passkeyPerIpPerHour, HOUR);
+    this.d.limiter.enforce(`passkey:ip:${clientKey(ip)}`, this.d.config.rateLimits.passkeyPerIpPerHour, HOUR);
     const v = this.verification(token);
     let rec = this.d.db.phones.get(v.phoneHash);
     if (rec === undefined) {
@@ -198,7 +198,7 @@ export class Registrar {
     walletPubKey: string,
     ip: string,
   ): Promise<{ attestation: RegistrationAttestation; address: string }> {
-    this.d.limiter.enforce(`passkey:ip:${ip}`, this.d.config.rateLimits.passkeyPerIpPerHour, HOUR);
+    this.d.limiter.enforce(`passkey:ip:${clientKey(ip)}`, this.d.config.rateLimits.passkeyPerIpPerHour, HOUR);
     const v = this.verification(token);
     if (v.challenge === null) throw new ApiError('PASSKEY_FAILED', 'request registration options first');
     let address: string;
@@ -271,7 +271,7 @@ export class Registrar {
   // ---- passkey sign-in -------------------------------------------------------------------
 
   async loginOptions(ip: string): Promise<PublicKeyCredentialRequestOptionsJSON> {
-    this.d.limiter.enforce(`passkey:ip:${ip}`, this.d.config.rateLimits.passkeyPerIpPerHour, HOUR);
+    this.d.limiter.enforce(`passkey:ip:${clientKey(ip)}`, this.d.config.rateLimits.passkeyPerIpPerHour, HOUR);
     const options = await generateAuthenticationOptions({
       rpID: this.d.config.rpId,
       userVerification: 'required',
@@ -282,7 +282,7 @@ export class Registrar {
   }
 
   async loginVerify(credential: AuthenticationResponseJSON, ip: string): Promise<{ sessionToken: string; address: string }> {
-    this.d.limiter.enforce(`passkey:ip:${ip}`, this.d.config.rateLimits.passkeyPerIpPerHour, HOUR);
+    this.d.limiter.enforce(`passkey:ip:${clientKey(ip)}`, this.d.config.rateLimits.passkeyPerIpPerHour, HOUR);
     const challenge = challengeFromClientData(credential.response.clientDataJSON);
     if (challenge === null || this.loginChallenges.take(challenge) === undefined) {
       throw new ApiError('PASSKEY_FAILED', 'unknown or expired challenge, request login options again');

@@ -34,6 +34,7 @@ import {
   type TxBody,
   type ValidatorInfo,
   type ValidatorSetChangePayload,
+  type KeysChangePayload,
 } from '@ste/core';
 
 export const CHAIN_ID = 'ste-test-1';
@@ -171,7 +172,7 @@ export class TestChain {
     return this.tx(u, { type: 'post', contentHash: h, mediaRef: `srv:${h}`, mediaType: 'image', category: 'humor', size: 1000 });
   }
 
-  governanceApprovals(payload: ValidatorSetChangePayload, members: number[]) {
+  governanceApprovals(payload: ValidatorSetChangePayload | KeysChangePayload, members: number[]) {
     return members.map((i) => ({
       member: toHex(this.governance[i]!.pubKey),
       sig: toHex(sign(governanceSigningBytes(payload), this.governance[i]!.privKey)),

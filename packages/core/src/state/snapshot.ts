@@ -54,7 +54,7 @@ export function cloneState(state: ChainState): ChainState {
   const postReports = new Map<string, string[]>();
   for (const [k, r] of state.postReports) postReports.set(k, r.slice());
   const cases = new Map<string, ChainState['cases'] extends Map<string, infer C> ? C : never>();
-  for (const [k, c] of state.cases) cases.set(k, { ...c, votes: c.votes.slice() });
+  for (const [k, c] of state.cases) cases.set(k, { ...c, votes: c.votes.slice(), escrow: (c.escrow ?? []).slice() });
   return {
     ...state,
     accounts,
@@ -137,6 +137,13 @@ export function supplyInvariant(state: ChainState): { ok: boolean; total: bigint
     for (const v of a.vesting) {
       if (v.amount <= 0n) ok = false;
       total += v.amount;
+    }
+  }
+  // epoch rewards held by open moderation cases (paid out or returned to the pot when they close)
+  for (const c of state.cases.values()) {
+    for (const e of c.escrow ?? []) {
+      if (e.amount <= 0n) ok = false;
+      total += e.amount;
     }
   }
   ok = ok && total === state.totalSupply && state.totalSupply <= TOTAL_SUPPLY;

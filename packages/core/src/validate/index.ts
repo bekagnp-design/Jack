@@ -107,6 +107,18 @@ const txSchema: Schema<Tx> = tagged<Tx>('type', {
     }),
     approvals: array(object({ member: h32, sig: sig64 }), PARSE_LIMITS.maxApprovals),
   }),
+  keys_change: object({
+    ...common,
+    type: oneOf(['keys_change'] as const),
+    payload: object({
+      chainId,
+      kind: oneOf(['keys_change'] as const),
+      registrars: array(h32, PARSE_LIMITS.maxKeysInGenesisList),
+      moderationOracles: array(h32, PARSE_LIMITS.maxKeysInGenesisList),
+      expiresHeight: height,
+    }),
+    approvals: array(object({ member: h32, sig: sig64 }), PARSE_LIMITS.maxApprovals),
+  }),
 });
 
 const signedTxSchema: Schema<SignedTx> = object({ tx: txSchema, pubKey: h32, sig: sig64 });
@@ -186,7 +198,7 @@ const paramsSchema: Schema<ChainParams> = object({
   maxClockDriftMs: int(0, 3_600_000),
   stakingEnabled: bool,
   epochResultsKept: int(1, 10_000),
-  limits: object({ votesPerEpoch: count, postsPerEpoch: count, reportsPerEpoch: count, moderationVotesPerEpoch: count }),
+  limits: object({ votesPerEpoch: count, postsPerEpoch: count, reportsPerEpoch: count, moderationVotesPerEpoch: count, oracleFlagsPerEpoch: count }),
   rewards: object({
     vote: amt,
     spotterTop100: amt,
@@ -215,6 +227,7 @@ const paramsSchema: Schema<ChainParams> = object({
     reportThreshold: int(1, 1_000_000),
     quorumWeight: amt,
     voteWeightCap: amt,
+    minVoters: int(1, 1_000_000),
     rulesHash: h32,
   }),
   mining: object({

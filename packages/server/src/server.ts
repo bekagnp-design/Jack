@@ -35,6 +35,8 @@ export interface SteServer {
   app: FastifyInstance;
   config: ServerConfig;
   keys: ServerKeys;
+  /** secrets created on this start (DEV ONLY; empty when keys came from env/files/deps) */
+  generatedKeys: string[];
   db: Db;
   chain: ChainClient;
   media: MediaService;
@@ -43,6 +45,8 @@ export interface SteServer {
   moderation: ModerationProvider;
   rules: ModerationRules;
   limiter: RateLimiter;
+  /** fail-closed limiter for OTP / passkey endpoints */
+  securityLimiter: RateLimiter;
   /** start background jobs (oracle polling, media GC) */
   startJobs(): void;
   close(): Promise<void>;
@@ -72,26 +76,36 @@ export function defaultModeration(config: ServerConfig, rules: ModerationRules, 
 
 export async function createServer(config: ServerConfig, deps: ServerDeps = {}): Promise<SteServer> {
   const now = deps.now ?? Date.now;
-  const keys =
+  const loaded =
     deps.keys ??
     loadOrCreateKeys({
       dataDir: config.dataDir,
       registrarKeyHex: config.registrarKeyHex,
       oracleKeyHex: config.oracleKeyHex,
       phonePepperHex: config.phonePepperHex,
+      allowGenerate: config.devMode,
     });
+  const keys: ServerKeys = { registrar: loaded.registrar, oracle: loaded.oracle, pepper: loaded.pepper };
+  const generatedKeys = 'generated' in loaded ? (loaded.generated as string[]) : [];
   const db = deps.db ?? new Db(config.persist ? join(config.dataDir, 'db.json') : null);
   const chain = deps.chain ?? createChainClient(httpRpcCaller(config.rpcUrl));
   const rules = deps.rules ?? loadRules(config.rulesPath);
   const store = deps.mediaStore ?? (config.persist ? new LocalDiskMediaStore(join(config.dataDir, 'media')) : new MemoryMediaStore());
+  // coarse traffic shaping (may forget the oldest windows under a key flood)
   const limiter = new RateLimiter({ now });
+  // OTP / passkey limits: never evicts a live window, refuses new keys when full (fail closed)
+  const securityLimiter = new RateLimiter({ now, maxKeys: 200_000, onFull: 'refuse' });
+  const sms = deps.sms ?? new ConsoleSmsProvider();
+  if (sms.isDev && !config.devMode) {
+    throw new Error(`SMS provider "${sms.name}" is DEV ONLY (prints codes); configure a real SMS provider or set STE_DEV_MODE=1 for local use`);
+  }
 
   const app0Log: OracleLog = { info: () => {}, warn: () => {} };
   const logRef = { current: app0Log };
   const moderation =
     deps.moderation ?? defaultModeration(config, rules, (e) => logRef.current.warn({ err: (e as Error).message }, 'AI moderation failed, used heuristic'));
   const media = new MediaService(db, store, moderation, config, now);
-  const registrar = new Registrar({ db, chain, keys, sms: deps.sms ?? new ConsoleSmsProvider(), config, now, limiter });
+  const registrar = new Registrar({ db, chain, keys, sms, config, now, limiter: securityLimiter });
   const app = await buildApp({
     config,
     keys,
@@ -113,6 +127,7 @@ export async function createServer(config: ServerConfig, deps: ServerDeps = {}):
     app,
     config,
     keys,
+    generatedKeys,
     db,
     chain,
     media,
@@ -121,6 +136,7 @@ export async function createServer(config: ServerConfig, deps: ServerDeps = {}):
     moderation,
     rules,
     limiter,
+    securityLimiter,
     startJobs() {
       oracle.start(config.oraclePollMs);
       if (gcTimer === null) {

@@ -118,6 +118,8 @@ export function txSummary(ctx: Ctx, stx: SignedTxJ): Child {
       return ste(tx.amount);
     case 'validator_set_change':
       return `${tx.payload.validators.length} → #${tx.payload.effectiveHeight}`;
+    case 'keys_change':
+      return `registrars ${tx.payload.registrars.length} · oracles ${tx.payload.moderationOracles.length}`;
     default:
       return '';
   }

@@ -63,6 +63,27 @@ describe('sniffing and sanitizers (unit)', () => {
     expect(Buffer.from(out.slice(out.length - 64)).equals(Buffer.alloc(64, 0xab))).toBe(true);
   });
 
+  it('mp4: top-level allowlist; uuid/XMP and vendor boxes are blanked at the top level and inside moov/trak', () => {
+    const xmp = Buffer.from('<x:xmpmeta>GPSLatitude 41.7151</x:xmpmeta>', 'latin1');
+    const uuidBox = (p: Buffer) => box('uuid', Buffer.concat([Buffer.alloc(16, 0xbe), p]));
+    const ftyp = box('ftyp', Buffer.from('isom\0\0\x02\0isomiso2mp41', 'latin1'));
+    const trak = box('trak', Buffer.concat([box('tkhd', Buffer.alloc(16)), uuidBox(Buffer.from('serial SN-TRAK-123', 'latin1'))]));
+    const moov = box('moov', Buffer.concat([box('mvhd', Buffer.alloc(100)), trak, uuidBox(Buffer.from('owner Nino', 'latin1'))]));
+    const vendor = box('Xtra', Buffer.from('WM/Author Giorgi', 'latin1'));
+    const mdat = box('mdat', Buffer.alloc(32, 0xab));
+    const raw = Buffer.concat([ftyp, uuidBox(xmp), moov, vendor, box('free', Buffer.alloc(4)), mdat]);
+    const out = Buffer.from(sanitizeMp4(raw));
+    expect(out.length).toBe(raw.length);
+    const s = out.toString('latin1');
+    for (const secret of ['41.7151', 'SN-TRAK-123', 'Nino', 'Giorgi', 'uuid', 'Xtra']) expect(s).not.toContain(secret);
+    // the kept boxes are intact
+    expect(out.subarray(0, ftyp.length).equals(ftyp)).toBe(true);
+    expect(s).toContain('moov');
+    expect(s).toContain('mvhd');
+    expect(s).toContain('tkhd');
+    expect(out.subarray(out.length - 32).equals(Buffer.alloc(32, 0xab))).toBe(true);
+  });
+
   it('mp4: rejects malformed structures', () => {
     const raw = fakeMp4();
     const truncated = raw.subarray(0, raw.length - 10);

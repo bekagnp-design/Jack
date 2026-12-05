@@ -43,6 +43,12 @@ export function loadOrCreateKeys(opts: {
   registrarKeyHex: string | null;
   oracleKeyHex: string | null;
   phonePepperHex: string | null;
+  /**
+   * create missing secrets (DEV ONLY). Outside dev mode a missing secret is a fatal error: a
+   * silently generated registrar key or phone pepper on a production box would mint an identity
+   * nobody listed in genesis / unlink every phone hash on the next redeploy.
+   */
+  allowGenerate: boolean;
 }): LoadedKeys {
   const dir = join(opts.dataDir, 'keys');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -55,6 +61,9 @@ export function loadOrCreateKeys(opts: {
     const path = join(dir, file);
     const existing = readSecretFile(path);
     if (existing !== null) return existing;
+    if (!opts.allowGenerate) {
+      throw new Error(`${label} is missing: provide it via env or ${path} (secrets are only generated in dev mode, STE_DEV_MODE=1)`);
+    }
     const secret = new Uint8Array(randomBytes(32));
     writeSecretFile(path, secret, label);
     generated.push(label);

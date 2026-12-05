@@ -111,11 +111,13 @@ async function reencodeImage(raw: Uint8Array, mime: AcceptedMime, limits: Upload
 
 // ---- MP4 -------------------------------------------------------------------------------
 // v0.1 does not transcode video (no ffmpeg). We validate the ISO-BMFF box structure and blank
-// metadata boxes (moov/udta, moov/meta, trak/udta, trak/meta: GPS "©xyz", device names, ...)
-// by renaming them to "free" and zeroing their payload. Box sizes stay the same, so chunk
-// offsets (stco/co64) remain valid.
+// metadata boxes by renaming them to "free" and zeroing their payload. Top level: an ALLOWLIST
+// (ftyp, moov, mdat, free, skip, wide); every other top-level box (uuid/XMP, meta, udta, vendor
+// boxes, ...) is blanked. Inside moov/trak: udta, meta and uuid (GPS "©xyz", device names, XMP)
+// are blanked. Box sizes stay the same, so chunk offsets (stco/co64) remain valid.
 
-const SCRUB = new Set(['udta', 'meta']);
+const TOP_LEVEL_KEEP = new Set(['ftyp', 'moov', 'mdat', 'free', 'skip', 'wide']);
+const SCRUB = new Set(['udta', 'meta', 'uuid']);
 const CONTAINERS_TO_WALK = new Set(['moov', 'trak']);
 const MAX_BOXES = 10_000;
 
@@ -174,7 +176,7 @@ export function sanitizeMp4(raw: Uint8Array): Uint8Array {
   };
   for (const box of top) {
     if (box.type === 'moov') walk(readBoxes(out, box.start + box.headerLen, box.end, counter), 1);
-    else if (SCRUB.has(box.type)) scrub(box);
+    else if (!TOP_LEVEL_KEEP.has(box.type)) scrub(box);
   }
   return out;
 }

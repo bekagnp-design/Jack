@@ -161,7 +161,7 @@ function runScenario(seed: string): ScenarioResult {
     }
     if (e === 2) {
       // AI oracle flags C near the epoch end (the 5-block case is still open then): hidden at
-      // epoch end, so neither its creator nor its voters earn for it
+      // epoch end, so its earnings are held by the case until the community decides
       while (sim.getHeight() < (e + 1) * L - 4) sim.advanceBlocks(1);
       const res = sim.dev.oracleFlag(pc, 'spam', 95);
       if (!res.accepted) throw new Error(`flag rejected ${res.code}`);
@@ -314,10 +314,13 @@ describe('simulator integration: 4 validators, real state machine, several epoch
     }
   });
 
-  it('moderation: hidden and removed posts earn nothing; removal is on chain', () => {
+  it('moderation: a post hidden by an open case at epoch end is held in escrow (paid when kept); removed posts earn nothing', () => {
     const e2 = r.epochResults[2]!;
-    expect(e2.rewards.some((x) => x.postId === r.flaggedPostEpoch2)).toBe(false);
-    expect(e2.rankedCount).toBe(2);
+    expect(e2.rewards.some((x) => x.postId === r.flaggedPostEpoch2)).toBe(true);
+    expect(e2.rankedCount).toBe(3);
+    const kase = [...st.cases.values()].find((c) => c.postId === r.flaggedPostEpoch2 && c.openedBy === 'oracle')!;
+    expect(kase.status).toBe('kept');
+    expect(kase.escrow).toEqual([]);
     const e3 = r.epochResults[3]!;
     expect(e3.rewards.some((x) => x.postId === r.removedPost)).toBe(false);
     expect(st.posts.get(r.removedPost)?.status).toBe('removed');

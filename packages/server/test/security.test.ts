@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { keygen } from '@ste/core';
 import type { ModerationProvider } from '../src/moderation/provider.js';
-import { makeHarness, nextPhone, onboard, upload, type Harness } from './helpers.js';
+import { MemorySmsProvider } from '../src/registrar/sms.js';
+import { makeHarness, nextPhone, onboard, signedHeaders, upload, type Harness } from './helpers.js';
 
 let hs: Harness[] = [];
 afterEach(async () => {
@@ -170,5 +171,90 @@ describe('input hardening', () => {
     const r = await upload(down, u.keys, 'hi', 'text/plain');
     expect(r.statusCode).toBe(502);
     expect(r.json().error.code).toBe('CHAIN_UNAVAILABLE');
+  });
+});
+
+describe('client IP, proxies and per-IP limits (Dec 2026 review)', () => {
+  const limits = async (n: number) => ({ ...(await import('../src/config.js')).defaultRateLimits(), globalPerIpPerMin: n });
+  const hit = (h: Harness, remoteAddress: string, xff?: string) =>
+    h.server.app.inject({ method: 'GET', url: '/v1/health', remoteAddress, ...(xff !== undefined ? { headers: { 'x-forwarded-for': xff } } : {}) });
+
+  it('trustProxy=1 hop: a spoofed left-most X-Forwarded-For entry does not change the client IP', async () => {
+    const h = await harness({ config: { trustProxy: 1, rateLimits: await limits(3) } });
+    let seen = '';
+    h.server.app.addHook('onResponse', async (req) => {
+      seen = req.ip;
+    });
+    // the proxy (127.0.0.1) appends the real client 198.51.100.7; the attacker rotates the left-most entry
+    for (let i = 0; i < 3; i++) expect((await hit(h, '127.0.0.1', `10.9.9.${i}, 198.51.100.7`)).statusCode).toBe(200);
+    expect(seen).toBe('198.51.100.7');
+    expect((await hit(h, '127.0.0.1', '10.9.9.99, 198.51.100.7')).statusCode).toBe(429);
+    // a different real client is unaffected
+    expect((await hit(h, '127.0.0.1', '10.9.9.99, 198.51.100.8')).statusCode).toBe(200);
+  });
+
+  it('no trusted proxy: X-Forwarded-For is ignored entirely', async () => {
+    const h = await harness({ config: { rateLimits: await limits(2) } });
+    expect((await hit(h, '203.0.113.5', '1.1.1.1')).statusCode).toBe(200);
+    expect((await hit(h, '203.0.113.5', '2.2.2.2')).statusCode).toBe(200);
+    expect((await hit(h, '203.0.113.5', '3.3.3.3')).statusCode).toBe(429);
+  });
+
+  it('IPv6 clients are limited per /64 (rotating the interface id does not help)', async () => {
+    const h = await harness({ config: { rateLimits: await limits(3) } });
+    for (let i = 1; i <= 3; i++) expect((await hit(h, `2001:db8:1:2::${i.toString(16)}`)).statusCode).toBe(200);
+    expect((await hit(h, '2001:db8:1:2:dead:beef:0:1')).statusCode).toBe(429);
+    expect((await hit(h, '2001:db8:1:3::1')).statusCode).toBe(200);
+  });
+
+  it('OTP per-IP limits use the same /64 bucket', async () => {
+    const h = await harness();
+    const start = (ip: string) => h.server.app.inject({ method: 'POST', url: '/v1/registrar/otp/start', payload: { phone: nextPhone() }, remoteAddress: ip });
+    for (let i = 1; i <= 10; i++) expect((await start(`2001:db8:5:6::${i.toString(16)}`)).statusCode).toBe(200);
+    expect((await start('2001:db8:5:6:ffff::77')).statusCode).toBe(429);
+  });
+
+  it('OTP / passkey limits run on a separate fail-closed limiter', async () => {
+    const h = await harness();
+    expect(h.server.securityLimiter).not.toBe(h.server.limiter);
+    await h.server.app.inject({ method: 'POST', url: '/v1/registrar/otp/start', payload: { phone: nextPhone() }, remoteAddress: '203.0.113.20' });
+    expect(h.server.securityLimiter.size).toBeGreaterThan(0);
+  });
+});
+
+describe('dev-only components outside dev mode', () => {
+  it('the server refuses to start with a code-echoing (dev) SMS provider outside dev mode', async () => {
+    await expect(makeHarness({ config: { devMode: false }, deps: { sms: new MemorySmsProvider(true) } })).rejects.toThrow(/DEV ONLY/);
+    const h = await harness({ config: { devMode: false }, deps: { sms: new MemorySmsProvider(false) } });
+    expect(h.server.config.devMode).toBe(false);
+  });
+});
+
+describe('signed-request replay cache', () => {
+  it('a request that failed before doing anything (chain down) can be retried once; replays stay refused', async () => {
+    const h = await harness();
+    const u = await onboard(h);
+    let down = true;
+    const flaky = new Proxy(h.chain, {
+      get(target, prop, recv) {
+        const v = Reflect.get(target, prop, recv) as unknown;
+        if (prop === 'getAccount') return async (a: string) => (down ? Promise.reject(new Error('down')) : (v as (a: string) => Promise<unknown>).call(target, a));
+        return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+    const h2 = await harness({ sim: h.sim, chain: flaky });
+    const raw = Buffer.from('retry me', 'utf8');
+    const req = {
+      method: 'POST' as const,
+      url: '/v1/media',
+      payload: raw,
+      headers: { 'content-type': 'text/plain', ...signedHeaders(u.keys, 'POST', '/v1/media', raw, h2.clock.now()) },
+    };
+    expect((await h2.server.app.inject(req)).statusCode).toBe(502);
+    down = false;
+    expect((await h2.server.app.inject(req)).statusCode).toBe(201);
+    const replay = await h2.server.app.inject(req);
+    expect(replay.statusCode).toBe(401);
+    expect(replay.json().error.message).toMatch(/replayed/);
   });
 });

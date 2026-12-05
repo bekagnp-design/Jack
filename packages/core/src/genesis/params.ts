@@ -18,7 +18,7 @@ export function defaultParams(): ChainParams {
     maxClockDriftMs: 10_000,
     stakingEnabled: false,
     epochResultsKept: 30,
-    limits: { votesPerEpoch: 500, postsPerEpoch: 20, reportsPerEpoch: 20, moderationVotesPerEpoch: 100 },
+    limits: { votesPerEpoch: 500, postsPerEpoch: 20, reportsPerEpoch: 20, moderationVotesPerEpoch: 100, oracleFlagsPerEpoch: 500 },
     rewards: {
       vote: 1n * STE,
       spotterTop100: 20n * STE,
@@ -48,8 +48,10 @@ export function defaultParams(): ChainParams {
     moderation: {
       votingPeriodBlocks: 43_200,
       reportThreshold: 5,
-      quorumWeight: 10_000n * STE,
+      // quorum = 3x the per-voter cap and at least 3 distinct voters: no single holder decides
+      quorumWeight: 30_000n * STE,
       voteWeightCap: 10_000n * STE,
+      minVoters: 3,
       rulesHash: '0'.repeat(64),
     },
     mining: {
@@ -87,7 +89,7 @@ export function testParams(): ChainParams {
     maxTxLifetimeBlocks: 50,
     attestationTtlBlocks: 20,
     // Proof of Taste: nobody holds STE early on a fresh demo chain, so the removal quorum is small
-    moderation: { votingPeriodBlocks: 5, reportThreshold: 3, quorumWeight: 10n * STE },
+    moderation: { votingPeriodBlocks: 5, reportThreshold: 3, quorumWeight: 10n * STE, minVoters: 2 },
   });
 }
 

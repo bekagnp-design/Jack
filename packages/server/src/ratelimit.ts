@@ -12,9 +12,42 @@ export interface RateLimitResult {
 }
 
 export interface RateLimiterOptions {
-  /** max distinct keys kept (default 100k); expired keys are pruned first, then the oldest */
+  /** max distinct keys kept (default 100k); expired keys are pruned first */
   maxKeys?: number;
+  /**
+   * what to do when the table is full of LIVE windows:
+   *  - 'evict-oldest' (default): forget the oldest window (fine for coarse traffic shaping)
+   *  - 'refuse': fail closed, refuse every NEW key until a window expires. Use this for security
+   *    limits (OTP, passkeys): evicting would let an attacker reset its own counter by flooding keys.
+   */
+  onFull?: 'evict-oldest' | 'refuse';
   now?: () => number;
+}
+
+/**
+ * Rate-limit key for a client address. IPv6 clients get a whole /64 (one subscriber usually owns
+ * at least a /64, so per-address keys would be free to rotate); IPv4 and IPv4-mapped IPv6 use the
+ * address itself.
+ */
+export function clientKey(ip: string): string {
+  let a = ip.trim().toLowerCase();
+  if (a.startsWith('[') && a.endsWith(']')) a = a.slice(1, -1);
+  const zone = a.indexOf('%');
+  if (zone >= 0) a = a.slice(0, zone);
+  if (!a.includes(':')) return a;
+  const mapped = /^(?:0{0,4}:){0,5}(?:ffff:)(\d{1,3}(?:\.\d{1,3}){3})$/.exec(a);
+  if (mapped !== null) return mapped[1]!;
+  // expand "::" and take the first 4 hextets
+  const [head, tail] = a.includes('::') ? (a.split('::', 2) as [string, string]) : [a, null];
+  const h = head === '' ? [] : head.split(':');
+  const t = tail === null || tail === '' ? [] : tail.split(':');
+  const fill = tail === null ? [] : new Array<string>(Math.max(0, 8 - h.length - t.length)).fill('0');
+  const groups = [...h, ...fill, ...t];
+  if (groups.length < 4) return a;
+  return `${groups
+    .slice(0, 4)
+    .map((g) => (g.replace(/^0+/, '') || '0'))
+    .join(':')}::/64`;
 }
 
 interface Window {
@@ -25,10 +58,12 @@ interface Window {
 export class RateLimiter {
   private readonly windows = new Map<string, Window>();
   private readonly maxKeys: number;
+  private readonly onFull: 'evict-oldest' | 'refuse';
   private readonly now: () => number;
 
   constructor(opts: RateLimiterOptions = {}) {
     this.maxKeys = opts.maxKeys ?? 100_000;
+    this.onFull = opts.onFull ?? 'evict-oldest';
     this.now = opts.now ?? Date.now;
   }
 
@@ -38,8 +73,8 @@ export class RateLimiter {
     let w = this.windows.get(key);
     if (w === undefined || w.resetAt <= now) {
       if (w !== undefined) this.windows.delete(key);
+      if (!this.ensureRoom(now)) return { ok: false, remaining: 0, retryAfterSec: this.secondsUntilRoom(now) };
       w = { count: 0, resetAt: now + windowMs };
-      this.ensureRoom(now);
       this.windows.set(key, w);
     }
     const retryAfterSec = Math.max(1, Math.ceil((w.resetAt - now) / 1000));
@@ -69,16 +104,27 @@ export class RateLimiter {
     return this.windows.size;
   }
 
-  private ensureRoom(now: number): void {
-    if (this.windows.size < this.maxKeys) return;
+  /** make room for one new key; false = full of live windows and this limiter fails closed */
+  private ensureRoom(now: number): boolean {
+    if (this.windows.size < this.maxKeys) return true;
+    // only EXPIRED windows are pruned first
     for (const [k, w] of this.windows) if (w.resetAt <= now) this.windows.delete(k);
-    // still full: drop the oldest windows (Map keeps insertion order)
+    if (this.windows.size < this.maxKeys) return true;
+    if (this.onFull === 'refuse') return false;
+    // traffic-shaping limiter: drop the oldest live windows (Map keeps insertion order)
     const it = this.windows.keys();
     while (this.windows.size >= this.maxKeys) {
       const next = it.next();
       if (next.done === true) break;
       this.windows.delete(next.value);
     }
+    return true;
+  }
+
+  private secondsUntilRoom(now: number): number {
+    let soonest = Number.POSITIVE_INFINITY;
+    for (const w of this.windows.values()) if (w.resetAt < soonest) soonest = w.resetAt;
+    return Number.isFinite(soonest) ? Math.max(1, Math.ceil((soonest - now) / 1000)) : 60;
   }
 }
 

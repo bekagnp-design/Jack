@@ -13,7 +13,7 @@ export function emptyAccount(address: Address, epoch: Epoch): Account {
     joinedHeight: null,
     reputation: 0,
     staked: 0n,
-    usage: { epoch, votes: 0, posts: 0, reports: 0, moderationVotes: 0 },
+    usage: { epoch, votes: 0, posts: 0, reports: 0, moderationVotes: 0, flags: 0 },
   };
 }
 
@@ -37,7 +37,7 @@ export function normalizedAccount(a: Account, height: Height, epoch?: Epoch): Ac
   out.balance += released;
   out.vesting = keep;
   if (epoch !== undefined && out.usage.epoch !== epoch) {
-    out.usage = { epoch, votes: 0, posts: 0, reports: 0, moderationVotes: 0 };
+    out.usage = { epoch, votes: 0, posts: 0, reports: 0, moderationVotes: 0, flags: 0 };
   }
   return out;
 }

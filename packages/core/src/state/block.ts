@@ -25,6 +25,9 @@ import type {
   EpochResult,
   Evidence,
   Height,
+  ModerationCase,
+  Post,
+  RewardEntry,
   SignedTx,
   TxContext,
   TxReceipt,
@@ -133,14 +136,20 @@ function resolveCases(draft: ChainState, height: Height): ChainEvent[] {
   const closing = [...draft.cases.values()]
     .filter((c) => c.status === 'open' && c.closesHeight <= height)
     .sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
-  const quorum = draft.params.moderation.quorumWeight;
+  const m = draft.params.moderation;
   for (const c of closing) {
-    const removed = c.removeWeight > c.keepWeight && c.keepWeight + c.removeWeight >= quorum;
+    // remove only with: more remove than keep weight, total weight >= quorum (3x the per-voter
+    // cap by default) AND at least minVoters distinct voters: one holder never decides alone
+    const weighted = c.votes.filter((v) => v.weight > 0n).length;
+    const removed = c.removeWeight > c.keepWeight && c.keepWeight + c.removeWeight >= m.quorumWeight && weighted >= m.minVoters;
     c.status = removed ? 'removed' : 'kept';
     c.resolvedHeight = height;
     events.push({ type: 'case_resolved', caseId: c.id, postId: c.postId, outcome: removed ? 'removed' : 'kept' });
+    settleEscrow(draft, c, removed, height);
     const post = draft.posts.get(c.postId);
     if (!post) continue;
+    // reports since this case closed start from zero: fresh reporters can open a new case
+    post.reportCount = 0;
     if (removed && post.status !== 'removed') {
       post.status = 'removed';
       const author = draft.accounts.get(post.author);
@@ -154,6 +163,26 @@ function resolveCases(draft: ChainState, height: Height): ChainEvent[] {
   return events;
 }
 
+/** Credit one reward entry (balance or vesting) and the spotter reputation bonus (MUTATES state). */
+function creditReward(state: ChainState, e: RewardEntry, height: Height, epoch: number): void {
+  const a = normalizedAccount(state.accounts.get(e.address) ?? emptyAccount(e.address, epoch), height);
+  if (e.unlockHeight === null || e.unlockHeight <= height) a.balance += e.amount;
+  else addVesting(a, e.amount, e.unlockHeight);
+  if (e.kind === 'spotter_top1' || e.kind === 'spotter_top10' || e.kind === 'spotter_top100') a.reputation += 1;
+  state.accounts.set(e.address, a);
+}
+
+/** A closing case releases its escrow: to the earners if kept, back to the pot if removed (MUTATES). */
+function settleEscrow(state: ChainState, c: ModerationCase, removed: boolean, height: Height): void {
+  if (!c.escrow || c.escrow.length === 0) return;
+  const epoch = epochOf(height, state.params.epochLengthBlocks);
+  for (const e of c.escrow) {
+    if (removed) state.rewardsPool += e.amount;
+    else creditReward(state, e, height, epoch);
+  }
+  c.escrow = [];
+}
+
 /** Mint this block's subsidy into the pot (MUTATES draft). Never exceeds TOTAL_SUPPLY. */
 function mint(draft: ChainState, height: Height): void {
   let s = blockSubsidy(height, draft.params);
@@ -163,10 +192,20 @@ function mint(draft: ChainState, height: Height): void {
   draft.rewardsPool += s;
 }
 
+/** open case hiding this post (an oracle flag), if any */
+function heldByCase(state: ChainState, post: Post): ModerationCase | null {
+  if (post.status !== 'hidden' || post.caseId === null) return null;
+  const c = state.cases.get(post.caseId);
+  return c && c.status === 'open' ? c : null;
+}
+
 function gatherEpochInput(state: ChainState, epoch: number) {
   const p = state.params;
   const L = p.epochLengthBlocks;
-  const posts = [...state.posts.values()].filter((x) => x.epoch === epoch);
+  // A post hidden by a still-open case is ranked as if visible; what it earns is held in the
+  // case's escrow (endEpoch) until the community decides. A last-minute flag can therefore not
+  // erase a post's day or promote a competitor for good.
+  const posts = [...state.posts.values()].filter((x) => x.epoch === epoch).map((x) => (heldByCase(state, x) ? { ...x, status: 'visible' as const } : x));
   const votes = new Map(posts.map((x) => [x.id, state.postVotes.get(x.id) ?? []] as const));
   const joinedHeights = new Map<Address, Height>();
   const note = (addr: Address): void => {
@@ -204,11 +243,13 @@ export function endEpoch(state: ChainState, ctx: TxContext): EpochResult {
   const result = computeEpochRewards({ ...gatherEpochInput(state, epoch), rewardsPool: state.rewardsPool });
   if (result.paidTotal > state.rewardsPool) throw new BlockError('epoch payout exceeds the pool');
   for (const e of result.rewards) {
-    const a = normalizedAccount(state.accounts.get(e.address) ?? emptyAccount(e.address, epoch), ctx.height);
-    if (e.unlockHeight === null) a.balance += e.amount;
-    else addVesting(a, e.amount, e.unlockHeight);
-    if (e.kind === 'spotter_top1' || e.kind === 'spotter_top10' || e.kind === 'spotter_top100') a.reputation += 1;
-    state.accounts.set(e.address, a);
+    const post = e.postId === null ? undefined : state.posts.get(e.postId);
+    const held = post ? heldByCase(state, post) : null;
+    if (held) {
+      held.escrow = [...(held.escrow ?? []), e];
+      continue;
+    }
+    creditReward(state, e, ctx.height, epoch);
   }
   state.rewardsPool -= result.paidTotal;
   state.epochResults = [result, ...state.epochResults].slice(0, p.epochResultsKept);
