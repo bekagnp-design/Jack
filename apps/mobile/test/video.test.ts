@@ -165,7 +165,7 @@ describe('DEMO clip descriptors', () => {
     expect(decodeClipDoc(utf8Encode('{"v":1,"kind":"ste-demo-clip","clip":"../x","salt":""}'))).toBeNull();
     expect(decodeClipDoc(utf8Encode('not json'))).toBeNull();
     expect(() => encodeClipDoc('Bad Id', 's')).toThrow();
-    expect(isClipId('stub-a')).toBe(true);
+    expect(isClipId('tbilisi-sunset')).toBe(true);
     expect(isClipId('a'.repeat(49))).toBe(false);
   });
   it('the same clip on another day is a different file (unique on-chain hash)', () => {
