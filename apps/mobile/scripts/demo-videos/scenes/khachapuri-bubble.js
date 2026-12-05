@@ -1,4 +1,5 @@
-// Boat-shaped cheese bread seen from above: bubbling cheese, glossy yolk, butter swirl, steam.
+// Boat-shaped cheese bread seen from above: bubbling cheese, glossy yolk, butter swirl, steam, and a torn-off piece
+// of crust dipped in and pulled up with long cheese strings (the hook of the clip).
 scene('khachapuri-bubble', {
   duration: 6,
   seed: 51,
@@ -184,6 +185,131 @@ scene('khachapuri-bubble', {
       ctx.fill();
       glow(ctx, -22 + 3 * osc(u, 1), -18, 40, '#ffffff', 0.25 + 0.15 * osc(u, 2));
     });
+    // cheese pull: a torn piece of crust comes in, dips into the cheese, lifts with stretching strings that snap
+    withCtx(ctx, () => {
+      const dip = [402, 585];
+      const seg = (a, b) => clamp((u - a) / (b - a));
+      let x;
+      let y;
+      let sc = 1;
+      if (u < 0.15) {
+        const k = easeInOut(seg(0, 0.15));
+        x = lerp(820, 470, k);
+        y = lerp(120, 470, k);
+      } else if (u < 0.25) {
+        const k = easeInOut(seg(0.15, 0.25));
+        x = lerp(470, dip[0] + 18, k);
+        y = lerp(470, dip[1] - 20, k);
+        sc = lerp(1, 0.9, k);
+      } else if (u < 0.75) {
+        const k = easeInOut(seg(0.25, 0.75));
+        x = lerp(dip[0] + 18, 520, k);
+        y = lerp(dip[1] - 20, 230, k);
+        sc = lerp(0.9, 1.08, k);
+      } else {
+        const k = easeIn(seg(0.75, 1));
+        x = lerp(520, 860, k);
+        y = lerp(230, 40, k);
+        sc = 1.08;
+      }
+      // the dent the piece leaves in the cheese, filling back in
+      const dent = u < 0.2 ? 0 : u < 0.3 ? smooth(0.2, 0.3, u) : 1 - smooth(0.5, 0.95, u);
+      if (dent > 0) {
+        ctx.fillStyle = rgba('#d9a443', 0.55 * dent);
+        ellipse(ctx, dip[0], dip[1], 34 * dent, 22 * dent, 0.3);
+        ctx.fill();
+      }
+      // strings: from the dent to the underside of the piece; thinner as they stretch, then they snap and drop
+      const stretch = u >= 0.25 && u < 0.86 ? 1 : 0;
+      if (stretch) {
+        const snap = smooth(0.66, 0.74, u);
+        const fall = smooth(0.7, 0.86, u);
+        const bottom = [x - 6 * sc, y + 44 * sc];
+        const len = Math.hypot(bottom[0] - dip[0], bottom[1] - dip[1]);
+        for (let i = 0; i < 4; i++) {
+          const off = (i - 1.5) * 15;
+          const w = Math.max(1.2, (22 - i * 3) * (1 - clamp(len / 420)) + 3);
+          // a snapped string: its lower half falls back into the cheese, its upper half curls under the piece
+          const midY = lerp((dip[1] + bottom[1]) / 2, dip[1] + 10, fall);
+          ctx.strokeStyle = linGrad(ctx, 0, bottom[1], 0, dip[1], [
+            [0, '#fff3b8', 1 - snap * 0.6],
+            [1, '#f2c75a', 1 - fall],
+          ]);
+          ctx.lineWidth = w * (1 - 0.5 * snap);
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(dip[0] + off, dip[1]);
+          const sag = 30 + 50 * (i % 2) + 40 * osc(u, 2, i * 0.2) * 0.3;
+          if (snap < 0.5) {
+            ctx.quadraticCurveTo((dip[0] + bottom[0]) / 2 + off + sag * 0.4, midY + sag * 0.2, bottom[0] + off * 0.6, bottom[1]);
+          } else {
+            ctx.quadraticCurveTo(dip[0] + off + 10, midY - 20, dip[0] + off + 18, lerp(midY - 60, dip[1], fall));
+          }
+          ctx.stroke();
+        }
+        // the cheese hanging under the piece
+        if (snap > 0.3) {
+          ctx.fillStyle = rgba('#f7d36a', 0.9);
+          for (let i = 0; i < 3; i++) {
+            const dx = (i - 1) * 16 * sc;
+            const dl = (24 + i * 10) * (1 - fall * 0.4) * sc;
+            ellipse(ctx, bottom[0] + dx, bottom[1] + dl * 0.5, 7 * sc, dl * 0.6);
+            ctx.fill();
+          }
+        }
+      }
+      // the piece of crust itself
+      withCtx(ctx, () => {
+        ctx.translate(x, y);
+        ctx.rotate(-0.5 + 0.25 * seg(0.25, 0.75));
+        ctx.scale(sc * 1.25, sc * 0.85);
+        ctx.fillStyle = 'rgba(0,0,0,0.35)';
+        ctx.filter = 'blur(10px)';
+        ellipse(ctx, 18, 30, 70, 50);
+        ctx.fill();
+        ctx.filter = 'none';
+        ctx.beginPath();
+        ctx.moveTo(-62, -18);
+        ctx.bezierCurveTo(-58, -58, 40, -66, 66, -30);
+        ctx.bezierCurveTo(80, -2, 58, 40, 30, 46);
+        ctx.lineTo(18, 34);
+        ctx.lineTo(4, 50);
+        ctx.lineTo(-12, 36);
+        ctx.lineTo(-30, 48);
+        ctx.bezierCurveTo(-60, 30, -70, 8, -62, -18);
+        ctx.closePath();
+        ctx.fillStyle = radGrad(ctx, -10, -30, 10, 90, [
+          [0, '#f6c272'],
+          [0.6, '#d98a3a'],
+          [1, '#8a4a1c'],
+        ]);
+        ctx.fill();
+        // soft torn crumb along the edge, coated in cheese after the dip
+        ctx.fillStyle = u > 0.22 && u < 0.98 ? '#fbe08a' : '#f3dcb0';
+        ctx.beginPath();
+        ctx.moveTo(-36, 40);
+        ctx.lineTo(-12, 30);
+        ctx.lineTo(4, 44);
+        ctx.lineTo(18, 28);
+        ctx.lineTo(32, 40);
+        ctx.quadraticCurveTo(0, 62, -36, 40);
+        ctx.fill();
+        // baked crust: darker blisters and a few sesame-like flour specks, so it reads as bread (not a shell)
+        ctx.fillStyle = 'rgba(120,58,20,0.55)';
+        for (const [bx, by, br] of [[-30, -20, 9], [6, -40, 7], [34, -22, 10], [-4, -8, 6], [46, 4, 6]]) {
+          ellipse(ctx, bx, by, br * 1.3, br, 0.4);
+          ctx.fill();
+        }
+        ctx.fillStyle = 'rgba(255,240,210,0.7)';
+        for (const [bx, by] of [[-44, -6], [-16, -46], [20, -50], [56, -14], [16, -12]]) {
+          ellipse(ctx, bx, by, 3, 2, 0.5);
+          ctx.fill();
+        }
+        ctx.fillStyle = 'rgba(255,230,180,0.45)';
+        ellipse(ctx, -14, -34, 30, 8, -0.2);
+        ctx.fill();
+      });
+    });
     // steam
     softLayer(ctx, 18, (c) => {
       for (let w = 0; w < 4; w++) {
@@ -191,7 +317,7 @@ scene('khachapuri-bubble', {
           const k = frac(i / 12 + u * 1 + w * 0.13);
           const x = 220 + w * 90 + 40 * Math.sin(TAU * (k * 1.5 + w * 0.3));
           const y = 900 - k * 760;
-          c.fillStyle = rgba('#ffffff', 0.09 * Math.sin(Math.PI * k));
+          c.fillStyle = rgba('#ffffff', 0.13 * Math.sin(Math.PI * k));
           circle(c, x, y, 40 + k * 60);
           c.fill();
         }

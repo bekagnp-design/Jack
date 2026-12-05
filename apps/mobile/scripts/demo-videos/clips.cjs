@@ -1,6 +1,8 @@
 // Metadata of the DEMO video clips (single source of truth: build.cjs writes src/lib/demo/videoClips.ts from it).
 // person = index into DEMO_PEOPLE (src/lib/demo/samples.ts); q = hidden quality the demo bots like.
 // duration in seconds (6..10); crf = starting x264 quality, build.cjs nudges it to land in the size budget.
+// offset = fraction of the loop the clip starts at (so its first frame, which is also the poster, is not an empty
+// build-up frame); camera = { zoom, pan, phase }: a slow periodic push-in/drift over the rendered scene (lib.js).
 module.exports = [
   {
     id: 'tbilisi-sunset',
@@ -10,6 +12,7 @@ module.exports = [
     category: 'travel',
     q: 0.92,
     person: 2,
+    camera: { zoom: 0.1, pan: 0.8 },
   },
   {
     id: 'kazbegi-sunrise',
@@ -28,6 +31,7 @@ module.exports = [
     category: 'food',
     q: 0.88,
     person: 6,
+    offset: 0.3,
   },
   {
     id: 'cat-keyboard',
@@ -55,6 +59,8 @@ module.exports = [
     category: 'art',
     q: 0.84,
     person: 0,
+    offset: 0.5,
+    camera: { zoom: 0.06, pan: 0.5 },
   },
   {
     id: 'gudauri-snow',
@@ -91,6 +97,7 @@ module.exports = [
     category: 'tech',
     q: 0.76,
     person: 5,
+    offset: 0.45,
   },
   {
     id: 'vineyard-rays',
@@ -100,6 +107,7 @@ module.exports = [
     category: 'general',
     q: 0.75,
     person: 5,
+    camera: { zoom: 0.08, pan: 0.6, phase: 0.3 },
   },
   {
     id: 'churchkhela-sway',
@@ -145,5 +153,7 @@ module.exports = [
     category: 'humor',
     q: 0.6,
     person: 1,
+    offset: 0.4,
+    camera: { zoom: 0.06, pan: 0.4 },
   },
 ];

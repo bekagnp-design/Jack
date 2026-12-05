@@ -1,4 +1,4 @@
-// Golden-hour vineyard: rows converge to the hills, sun rays, a grape cluster swaying up close.
+// Golden-hour vineyard: rows converge to the hills, sun rays, a grape cluster hanging from the trellis cane up close.
 scene('vineyard-rays', {
   duration: 8,
   seed: 141,
@@ -109,15 +109,71 @@ scene('vineyard-rays', {
     }
     // foreground branch with leaves and a grape cluster, swaying
     const sway = 0.05 * osc(u, 1) + 0.015 * osc(u, 3, 0.2);
+    // trellis: a weathered post at the right edge and the wire the cane is tied to
+    // the whole vine hangs DY lower than the top edge, so the app's top bar never covers the wire it hangs from
+    const DY = 150;
+    const wireY = (x) => 96 + DY + 0.00011 * (x - 300) * (x - 300) - 12;
     withCtx(ctx, () => {
-      ctx.translate(560, -20);
-      ctx.rotate(sway);
+      ctx.fillStyle = linGrad(ctx, W - 46, 0, W + 10, 0, [
+        [0, '#3a2414'],
+        [0.4, '#7a5434'],
+        [1, '#2a1a0e'],
+      ]);
+      ctx.fillRect(W - 46, -10, 56, 360 + DY);
+      ctx.strokeStyle = 'rgba(40,24,12,0.5)';
+      ctx.lineWidth = 2;
+      for (const gx of [W - 34, W - 20, W - 8]) {
+        ctx.beginPath();
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx + 3, 350 + DY);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(70,60,50,0.9)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      for (let x = -10; x <= W - 30; x += 20) (x === -10 ? ctx.moveTo : ctx.lineTo).call(ctx, x, wireY(x));
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,230,180,0.5)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      // the cane along the wire, from the post to where the fruiting shoot hangs down
       ctx.strokeStyle = '#4a2e18';
-      ctx.lineWidth = 14;
+      ctx.lineWidth = 16;
       ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.moveTo(220, 60);
-      ctx.quadraticCurveTo(60, 80, -10, 250);
+      ctx.moveTo(W - 40, wireY(W - 40) - 4);
+      ctx.bezierCurveTo(640, wireY(640) - 12, 520, wireY(520) + 6, 380, wireY(380) - 2);
+      ctx.stroke();
+      // twine ties
+      ctx.strokeStyle = '#c8a870';
+      ctx.lineWidth = 4;
+      for (const tx of [600, 470]) {
+        ctx.beginPath();
+        ctx.ellipse(tx, wireY(tx) - 2, 6, 11, 0.3, 0, TAU);
+        ctx.stroke();
+      }
+    });
+    withCtx(ctx, () => {
+      // the shoot sways about the point where it leaves the cane on the wire
+      ctx.translate(560, wireY(560) - 2);
+      ctx.rotate(sway);
+      ctx.translate(0, -(wireY(560) - 2) - 20 + DY);
+      ctx.strokeStyle = '#4a2e18';
+      ctx.lineWidth = 12;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(0, wireY(560) + 18 - DY);
+      ctx.quadraticCurveTo(10, 140, -10, 250);
+      ctx.stroke();
+      // a tendril curling around the wire
+      ctx.strokeStyle = '#7a9a3a';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(4, 130);
+      for (let i = 0; i <= 24; i++) {
+        const a = i * 0.55;
+        ctx.lineTo(4 + 60 * (i / 24) + 9 * Math.cos(a), 130 - 30 * (i / 24) + 9 * Math.sin(a));
+      }
       ctx.stroke();
       const leaf = (x, y, s, rot, c) => {
         ctx.save();

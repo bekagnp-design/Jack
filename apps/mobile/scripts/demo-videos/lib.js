@@ -295,12 +295,31 @@ function withCtx(ctx, fn) {
   }
 }
 
-/** Called by build.cjs for every frame. */
-function renderFrame(id, t) {
+let sceneCanvas = null;
+
+/**
+ * Called by build.cjs for every frame. opts (from clips.cjs):
+ * - offset: fraction of the loop the clip starts at (scene time is rotated, so the loop stays seamless): a clip that
+ *   builds something up starts part-way, never on an empty first frame (which is also its poster)
+ * - camera: { zoom, pan } a slow handheld-like push-in / drift, periodic over the loop (zoom >= 1, so no edge shows)
+ */
+function renderFrame(id, t, opts) {
   const def = SCENES[id];
+  const o = opts || {};
   const canvas = document.getElementById('c');
-  const ctx = canvas.getContext('2d');
+  const out = canvas.getContext('2d');
   if (!def.state) def.state = def.setup ? def.setup(makeRng(def.seed || 1)) : {};
+  const st = frac(t / def.duration + (o.offset || 0)) * def.duration;
+  const cam = o.camera;
+  let ctx = out;
+  if (cam) {
+    if (!sceneCanvas) {
+      sceneCanvas = document.createElement('canvas');
+      sceneCanvas.width = W;
+      sceneCanvas.height = H;
+    }
+    ctx = sceneCanvas.getContext('2d');
+  }
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = 1;
@@ -308,6 +327,19 @@ function renderFrame(id, t) {
   ctx.filter = 'none';
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, W, H);
-  def.draw(ctx, t, t / def.duration, def.state);
+  def.draw(ctx, st, st / def.duration, def.state);
   ctx.restore();
+  if (cam) {
+    // camera time is the clip's own (not the rotated scene time), so the move also loops seamlessly
+    const u = t / def.duration;
+    const s = 1 + (cam.zoom || 0.08) * pingpong(u + (cam.phase || 0));
+    const room = (s - 1) / 2; // fraction of the frame that may drift without showing an edge
+    const px = room * (cam.pan == null ? 0.8 : cam.pan) * osc(u, 1, 0.25 + (cam.phase || 0));
+    const py = room * (cam.pan == null ? 0.8 : cam.pan) * 0.6 * osc(u, 1, (cam.phase || 0));
+    out.save();
+    out.setTransform(1, 0, 0, 1, 0, 0);
+    out.imageSmoothingQuality = 'high';
+    out.drawImage(sceneCanvas, 0, 0, W, H, (-(s - 1) / 2 + px) * W, (-(s - 1) / 2 + py) * H, W * s, H * s);
+    out.restore();
+  }
 }

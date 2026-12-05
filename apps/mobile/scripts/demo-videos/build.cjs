@@ -52,12 +52,14 @@ async function openPage(browser) {
 }
 
 async function frameJpeg(page, id, t, quality = 0.95) {
+  const clip = CLIPS.find((c) => c.id === id) || {};
+  const opts = { offset: clip.offset || 0, camera: clip.camera || null };
   const url = await page.evaluate(
-    ([id, t, q]) => {
-      renderFrame(id, t);
+    ([id, t, q, opts]) => {
+      renderFrame(id, t, opts);
       return document.getElementById('c').toDataURL('image/jpeg', q);
     },
-    [id, t, quality],
+    [id, t, quality, opts],
   );
   if (page.errors.length) throw page.errors[0];
   return Buffer.from(url.slice(url.indexOf(',') + 1), 'base64');
@@ -141,6 +143,7 @@ async function buildClip(page, clip, tmpRoot) {
     else break;
     size = encode(dir, mp4, crf);
   }
+  // the poster is the clip's first frame (the feed shows it until the video paints, then the video continues from it)
   const posterSize = poster(path.join(dir, '0000.jpg'), path.join(OUT_DIR, `${clip.id}.jpg`));
   const v = verify(mp4, clip.duration);
   fs.rmSync(dir, { recursive: true, force: true });

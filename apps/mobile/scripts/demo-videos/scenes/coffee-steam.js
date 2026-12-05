@@ -1,4 +1,5 @@
-// A cup of coffee by the window: curling steam, latte heart, warm bokeh.
+// A cup of coffee by the window: a milk pitcher pours latte art (a heart grows on the crema and is pulled through),
+// curling steam, warm bokeh. Loop: the finished heart melts back into the crema, then the next pour starts.
 scene('coffee-steam', {
   duration: 8,
   seed: 41,
@@ -124,23 +125,107 @@ scene('coffee-steam', {
       ]);
       ellipse(ctx, cx, top + 6, rx - 14, ry - 10);
       ctx.fill();
-      // latte heart, slowly turning
+      // latte art: the pour grows a white blob that becomes a heart, the pull-through draws its point; at the end
+      // of the loop it melts back into the crema
+      const pourK = smooth(0.08, 0.5, u);
+      const melt = smooth(0.86, 1, u);
+      const heartA = (1 - melt) * clamp(pourK * 1.6);
       ctx.translate(cx, top + 6);
       ctx.scale(1, (ry - 10) / (rx - 14));
-      ctx.rotate(0.15 * osc(u, 1));
-      ctx.fillStyle = 'rgba(250,232,205,0.92)';
+      ctx.rotate(0.12 * osc(u, 1));
+      if (heartA > 0.01) {
+        const g = 1.35 * (0.25 + 0.75 * easeOut(pourK));
+        const notch = smooth(0.48, 0.58, u); // the pull-through turns the round blob into a heart
+        ctx.globalAlpha = heartA;
+        ctx.fillStyle = 'rgba(250,232,205,0.94)';
+        ctx.beginPath();
+        if (notch < 0.02) {
+          ctx.ellipse(0, 4, 82 * g, 74 * g, 0, 0, TAU);
+        } else {
+          const d = 42 * notch;
+          ctx.moveTo(0, 70 * g + 6 * notch);
+          ctx.bezierCurveTo(-110 * g, 10 * g, -80 * g, -80 * g, -10 * g, -50 * g + d * 0.2);
+          ctx.quadraticCurveTo(0, -42 * g + d, 10 * g, -50 * g + d * 0.2);
+          ctx.bezierCurveTo(80 * g, -80 * g, 110 * g, 10 * g, 0, 70 * g + 6 * notch);
+        }
+        ctx.fill();
+        // ripples of the pour inside the blob
+        ctx.strokeStyle = 'rgba(200,150,100,0.35)';
+        ctx.lineWidth = 3;
+        for (let i = 1; i <= 3; i++) {
+          const rr = (i / 4) * 70 * g * (1 + 0.04 * osc(u, 4, i * 0.2));
+          ctx.beginPath();
+          ctx.ellipse(0, 10 - i * 6, rr, rr * 0.8, 0, Math.PI * 1.1, Math.PI * 1.9);
+          ctx.stroke();
+        }
+        if (notch > 0) {
+          ctx.strokeStyle = 'rgba(160,100,60,0.5)';
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.moveTo(0, -60 * g);
+          ctx.lineTo(0, -60 * g + 140 * g * notch);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+      }
+    });
+    // milk pitcher and its stream while pouring
+    withCtx(ctx, () => {
+      const inK = smooth(0.0, 0.08, u);
+      const outK = smooth(0.56, 0.66, u);
+      const vis = inK * (1 - outK);
+      if (vis <= 0.01) return;
+      const px = lerp(760, 470, inK) + 220 * outK;
+      const py = lerp(330, 520, inK) - 160 * outK;
+      // stream: from the spout to the cup, thinning for the pull-through
+      const pouring = smooth(0.08, 0.12, u) * (1 - smooth(0.5, 0.56, u));
+      if (pouring > 0.01) {
+        const sx = px - 88;
+        const sy = py + 30;
+        const tx = cx + 10 * osc(u, 3) + (u > 0.48 ? -60 * smooth(0.48, 0.56, u) : 0);
+        const w = (6 + 6 * (1 - smooth(0.42, 0.52, u))) * pouring;
+        ctx.strokeStyle = linGrad(ctx, 0, sy, 0, top, [
+          [0, '#fff8ec'],
+          [1, '#f3e2c8'],
+        ]);
+        ctx.lineWidth = w;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.quadraticCurveTo(sx - 30, sy + 60, tx, top + 4);
+        ctx.stroke();
+        ctx.fillStyle = rgba('#ffffff', 0.5 * pouring);
+        ellipse(ctx, tx, top + 6, 16 + 4 * osc(u, 6), 5);
+        ctx.fill();
+      }
+      ctx.globalAlpha = vis;
+      ctx.translate(px, py);
+      ctx.rotate(-0.55 - 0.15 * smooth(0.3, 0.5, u));
+      // stainless pitcher body with a spout
+      ctx.fillStyle = linGrad(ctx, -70, 0, 90, 0, [
+        [0, '#6f757d'],
+        [0.35, '#f2f4f7'],
+        [0.6, '#b9bec5'],
+        [1, '#5d636b'],
+      ]);
       ctx.beginPath();
-      ctx.moveTo(0, 70);
-      ctx.bezierCurveTo(-110, 10, -80, -80, -10, -50);
-      ctx.quadraticCurveTo(0, -42, 10, -50);
-      ctx.bezierCurveTo(80, -80, 110, 10, 0, 70);
+      ctx.moveTo(-70, -90);
+      ctx.lineTo(-110, -100);
+      ctx.lineTo(-74, -70);
+      ctx.lineTo(-62, 80);
+      ctx.quadraticCurveTo(0, 104, 62, 80);
+      ctx.lineTo(72, -90);
+      ctx.closePath();
       ctx.fill();
-      ctx.strokeStyle = 'rgba(160,100,60,0.5)';
-      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#8d939a';
+      ctx.lineWidth = 14;
       ctx.beginPath();
-      ctx.moveTo(0, -60);
-      ctx.lineTo(0, 80);
+      ctx.ellipse(86, -6, 34, 52, 0, -1.3, 1.3);
       ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      roundRect(ctx, -30, -70, 14, 130, 7);
+      ctx.fill();
+      ctx.globalAlpha = 1;
     });
     // spoon on the saucer
     withCtx(ctx, () => {

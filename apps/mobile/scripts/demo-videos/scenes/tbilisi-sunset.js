@@ -18,7 +18,7 @@ scene('tbilisi-sunset', {
       for (let c = 0; c < cols; c++)
         for (let r = 0; r < rows; r++) if (rng() < 0.55) h.wins.push({ c, r, cols, ph: rng(), on: rng() });
     }
-    const birds = seeds(6, 7);
+    const birds = seeds(14, 7);
     return { clouds, houses, birds };
   },
   draw(ctx, t, u, S) {
