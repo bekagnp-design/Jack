@@ -1,2 +1,0 @@
-# the root .gitignore ignores .env*; the example (no secrets) is committed
-!.env.example
