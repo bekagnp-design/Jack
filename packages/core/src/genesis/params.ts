@@ -28,11 +28,14 @@ export function defaultParams(): ChainParams {
       creatorPerLike: 2n * STE,
       creatorTop10: 500n * STE,
       creatorTop1: 5_000n * STE,
-      welcomeBonus: 1_000n * STE,
+      // Proof of Taste: NO welcome bonus. The fixed STE amounts above are superseded by
+      // `mining.points` (kept for wire compatibility, not paid by the state machine).
+      welcomeBonus: 0n,
       spotterWindow: 100,
       bottomPercent: 20,
       topN: 100,
       minVotesToRank: 1,
+      // superseded by mining.blockSubsidy / halvingIntervalBlocks (not used by the state machine)
       year1EmissionBudget: 200_000_000n * STE,
     },
     seniority: {
@@ -49,8 +52,31 @@ export function defaultParams(): ChainParams {
       voteWeightCap: 10_000n * STE,
       rulesHash: '0'.repeat(64),
     },
+    mining: {
+      blockSubsidy: BLOCK_SUBSIDY_R0,
+      halvingIntervalBlocks: HALVING_INTERVAL_BLOCKS,
+      scrollersPercent: 45,
+      creatorsPercent: 40,
+      validatorsPercent: 15,
+      points: {
+        vote: 1,
+        spotterTop100: 20,
+        spotterTop10: 200,
+        spotterTop1: 1_000,
+        correctDislike: 5,
+        creatorPerLike: 2,
+        creatorTop10: 500,
+        creatorTop1: 5_000,
+        validatorPerSig: 1,
+      },
+    },
   };
 }
+
+/** 4 years of 2 s blocks with 365.25-day years: 4 * 365.25 * 43,200. */
+export const HALVING_INTERVAL_BLOCKS = 63_115_200;
+/** floor(500,000,000 STE / HALVING_INTERVAL_BLOCKS) in base units: half the cap is mined in the first 4 years. */
+export const BLOCK_SUBSIDY_R0 = 7_922_021_953n;
 
 /** Small epochs for tests, the simulator and the app demo mode (10-block epochs, 5-block cases). */
 export function testParams(): ChainParams {
@@ -60,7 +86,8 @@ export function testParams(): ChainParams {
     epochsPerYear: 4,
     maxTxLifetimeBlocks: 50,
     attestationTtlBlocks: 20,
-    moderation: { votingPeriodBlocks: 5, reportThreshold: 3, quorumWeight: 1_000n * STE },
+    // Proof of Taste: nobody holds STE early on a fresh demo chain, so the removal quorum is small
+    moderation: { votingPeriodBlocks: 5, reportThreshold: 3, quorumWeight: 10n * STE },
   });
 }
 
@@ -73,6 +100,11 @@ export function mergeParams(base: ChainParams, o: ChainParamsOverrides = {}): Ch
     rewards: { ...base.rewards, ...(o.rewards ?? {}) },
     seniority: { ...base.seniority, ...(o.seniority ?? {}) },
     moderation: { ...base.moderation, ...(o.moderation ?? {}) },
+    mining: {
+      ...base.mining,
+      ...(o.mining ?? {}),
+      points: { ...base.mining.points, ...((o.mining?.points ?? {}) as Partial<ChainParams['mining']['points']>) },
+    },
   };
 }
 
