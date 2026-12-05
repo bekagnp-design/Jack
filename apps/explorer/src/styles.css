@@ -1,4 +1,4 @@
-/* Scroll to Earn explorer: black theme (same tokens as the app: black canvas, violet→pink accent). */
+/* Scroll to Earn explorer: black theme (same tokens as the app: black canvas, gold→orange accent). */
 :root {
   --bg: #000;
   --surface: #0c0c10;
@@ -117,6 +117,7 @@ h1, h2, h3 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 .tbl tbody tr:hover { background: var(--surface-2); }
 .tbl tbody tr:last-child td { border-bottom: none; }
 .tbl .summary { color: var(--muted); }
+.tbl .summary .up, .tbl .summary .down, .tbl .summary a, .nowrap { white-space: nowrap; }
 .tbl td > .mono, .tbl td > a.mono, .tbl .addr { white-space: nowrap; }
 /* fade only the overflow edge: the padding keeps the last tab fully visible when scrolled to the end */
 .nav { padding-right: 28px; mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }

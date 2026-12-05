@@ -125,7 +125,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   });
   // everything below navigates inside the app (a reload would restart the in-app demo chain)
   const back = async () => {
-    await page.locator('[aria-label="back"]').last().click();
+    await page.locator('[data-testid="header-back"]').last().click();
     await sleep(500);
   };
   const scroll = async (dy) => {

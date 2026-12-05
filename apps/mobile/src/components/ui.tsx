@@ -153,6 +153,7 @@ export function Header({ title, back = true, right, onBack }: { title?: string; 
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t('a11y.back')}
+            testID="header-back"
             hitSlop={12}
             onPress={onBack ?? (() => (router.canGoBack() ? router.back() : router.replace('/feed')))}
             style={styles.iconBtn}

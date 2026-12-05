@@ -80,11 +80,11 @@ export function txLink(id: string): HTMLElement {
 }
 
 export function postLink(id: string): HTMLElement {
-  return h('a', { href: href.post(id), class: 'mono', title: id }, short(id, 10, 6));
+  return h('a', { href: href.post(id), class: 'mono', title: id }, short(id, 8, 4));
 }
 
 export function caseLink(id: string): HTMLElement {
-  return h('a', { href: href.case(id), class: 'mono', title: id }, short(id, 10, 6));
+  return h('a', { href: href.case(id), class: 'mono', title: id }, short(id, 8, 4));
 }
 
 export function badge(text: string, kind = ''): HTMLElement {

@@ -14,3 +14,4 @@ apps/mobile/android/
 .DS_Store
 npm-debug.log*
 .claude/
+dist-web/

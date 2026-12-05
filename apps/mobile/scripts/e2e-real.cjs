@@ -186,7 +186,7 @@ async function addressOf(page) {
     return m ? 'ste1' + m[1].replace(/\s+/g, '') : null;
   });
   if (!a || !/^ste1[02-9ac-hj-np-z]{38}$/.test(a)) throw new Error('address not found on the receive screen: ' + a);
-  await page.locator('[aria-label="back"]').last().click();
+  await page.locator('[data-testid="header-back"]').last().click();
   await sleep(400);
   return a;
 }

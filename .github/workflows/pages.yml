@@ -80,7 +80,7 @@ jobs:
           else
             cat > site/app/index.html <<'HTML'
           <!doctype html><html lang="ka"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-          <title>Scroll to Earn · app</title><style>body{background:#000;color:#f4f4f7;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;text-align:center;padding:20px}a{color:#c4b5fd}</style></head>
+          <title>Scroll to Earn · app</title><style>body{background:#000;color:#f4f4f7;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;text-align:center;padding:20px}a{color:#ffc83d}</style></head>
           <body><div><h1>Scroll to Earn</h1><p>აპლიკაციის ვებ-ვერსია ჯერ არ არის აწყობილი.<br>The web build of the app is not available yet.</p><p><a href="../">← back</a></p></div></body></html>
           HTML
           fi
@@ -88,7 +88,7 @@ jobs:
           cat > site/404.html <<HTML
           <!doctype html><html><head><meta charset="utf-8"><title>Scroll to Earn</title>
           <script>var b="${REPO_BASE}";var p=location.pathname;location.replace(p.indexOf(b+"/app/")===0?b+"/app/":b+"/");</script></head>
-          <body style="background:#000;color:#fff;font-family:system-ui"><a href="${REPO_BASE}/" style="color:#c4b5fd">Scroll to Earn</a></body></html>
+          <body style="background:#000;color:#fff;font-family:system-ui"><a href="${REPO_BASE}/" style="color:#ffc83d">Scroll to Earn</a></body></html>
           HTML
           touch site/.nojekyll
           ls -la site site/explorer site/app | head -50

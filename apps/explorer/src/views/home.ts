@@ -63,7 +63,7 @@ export async function homeView(ctx: Ctx): Promise<HTMLElement> {
 
   const blockRows = blocks.slice(0, 8).map((b) => [
     blockLink(b.header.height),
-    h('span', { class: 'muted' }, fmtAgo(b.header.timeMs, now, lang)),
+    h('span', { class: 'muted nowrap' }, fmtAgo(b.header.timeMs, now, lang)),
     addrLink(ctx, b.header.proposer),
     h('span', { class: b.txs.length ? '' : 'muted' }, String(b.txs.length)),
     b.lastCommit ? `${b.lastCommit.sigs.length}/${i.validators.length}` : '–',
