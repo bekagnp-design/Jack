@@ -1,22 +1,27 @@
 // Full-screen viewer of one post (opened from the profile grids: my posts / liked / saved), with the same rail
-// as the feed. Liking here sends the same signed vote tx as a swipe; a post can be rated once.
+// as the feed. Liking here sends the same signed vote tx as a swipe; a post can be rated once. A video plays here
+// (muted unless sound is on); tap = pause / play, double-tap = like.
 import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
-import { GestureDetector, useTapGesture } from 'react-native-gesture-handler';
+import { GestureDetector, useExclusiveGestures, useTapGesture } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { HeartBurst } from '@/components/HeartBurst';
 import { Icon } from '@/components/Icon';
 import { PostCard } from '@/components/PostCard';
 import { PostRail, RAIL_GUTTER } from '@/components/PostRail';
+import { DOUBLE_TAP_WINDOW_MS } from '@/components/SwipeDeck';
+import { pressedVideoControlRecently } from '@/components/video/PostVideo';
 import { toast } from '@/components/Toast';
 import { Button, Txt } from '@/components/ui';
 import type { PostJson } from '@/lib/chain/types';
 import { errCode } from '@/lib/errors';
 import { registrationGate } from '@/lib/gate';
 import { errorText, type MessageKey } from '@/lib/i18n';
+import { cardPlayback } from '@/lib/video/autoplay';
+import { usePlaybackAllowed } from '@/hooks/usePlayback';
 import { useBookmarks } from '@/state/bookmarks';
 import { useChain } from '@/state/chain';
 import { useSettings } from '@/state/settings';
@@ -40,6 +45,9 @@ export default function PostViewer() {
   /** my vote cast in this viewer (optimistic, until the chain data catches up) */
   const [pending, setPending] = useState<1 | -1 | null>(null);
   const [hearts, setHearts] = useState<{ id: number; x: number; y: number }[]>([]);
+  const [userPaused, setUserPaused] = useState(false);
+  const playbackAllowed = usePlaybackAllowed();
+  const playback = cardPlayback({ isTop: true, screenFocused: playbackAllowed, pageVisible: true, userPaused, failed: false });
   const seq = useRef(0);
   const width = useRef(0);
   const sending = useRef(false);
@@ -132,14 +140,28 @@ export default function PostViewer() {
     if (width.current && x > width.current - RAIL_GUTTER) return;
     vote(1, { x, y });
   };
-  const tap = useTapGesture({
+  const onSingleTap = (x: number) => {
+    if ((width.current && x > width.current - RAIL_GUTTER) || pressedVideoControlRecently()) return;
+    setUserPaused((p) => !p);
+  };
+  const doubleTap = useTapGesture({
     numberOfTaps: 2,
     maxDistance: 24,
+    maxDelay: DOUBLE_TAP_WINDOW_MS,
     onActivate: (e) => {
       'worklet';
       scheduleOnRN(onDoubleTap, e.x, e.y);
     },
   });
+  const singleTap = useTapGesture({
+    numberOfTaps: 1,
+    maxDistance: 14,
+    onActivate: (e) => {
+      'worklet';
+      scheduleOnRN(onSingleTap, e.x);
+    },
+  });
+  const tap = useExclusiveGestures(doubleTap, singleTap);
   const removeHeart = useCallback((hid: number) => setHearts((h) => h.filter((x) => x.id !== hid)), []);
 
   // counts include my vote at once, until the chain reports it
@@ -161,6 +183,8 @@ export default function PostViewer() {
               <View style={StyleSheet.absoluteFill} testID="post-viewer">
                 <PostCard
                   post={post}
+                  playback={playback}
+                  userPaused={userPaused}
                   insetTop={insets.top + 56}
                   insetBottom={insets.bottom}
                   extra={
@@ -181,6 +205,7 @@ export default function PostViewer() {
                       onLike={() => vote(1)}
                       onDislike={() => vote(-1)}
                       offChain={offChain}
+                      sound={post.mediaType === 'video'}
                     />
                   }
                 />

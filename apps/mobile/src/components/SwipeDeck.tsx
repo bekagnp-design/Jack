@@ -1,8 +1,9 @@
 // Full-screen swipe deck: right = like, left = dislike, up = next. LIKE / NOPE stamps follow the finger.
-// Double-tap = like (the screen shows a big heart). The action rail is drawn on each card by `renderRail`.
-import { forwardRef, useEffect, useImperativeHandle, useRef, type ReactNode } from 'react';
+// Double-tap = like (the screen shows a big heart), single tap = pause / play the video. The action rail is drawn on
+// each card by `renderRail`. Only the top card may play its video; the card behind shows its poster and preloads.
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
-import { GestureDetector, usePanGesture, useSimultaneousGestures, useTapGesture } from 'react-native-gesture-handler';
+import { GestureDetector, useExclusiveGestures, usePanGesture, useSimultaneousGestures, useTapGesture } from 'react-native-gesture-handler';
 import Animated, {
   Extrapolation,
   interpolate,
@@ -14,11 +15,13 @@ import Animated, {
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import type { PostJson } from '@/lib/chain/types';
+import { cardPlayback } from '@/lib/video/autoplay';
 import { useT } from '@/state/settings';
 import { colors, fonts } from '@/theme';
 import { PostCard } from './PostCard';
 import { RAIL_GUTTER } from './PostRail';
 import { Txt } from './ui';
+import { pressedVideoControlRecently } from './video/PostVideo';
 
 export type SwipeDir = 'like' | 'dislike' | 'skip';
 
@@ -30,6 +33,8 @@ const SWIPE_X = 110;
 const SWIPE_Y = 130;
 /** a double-tap shows the heart first; the card then leaves to the right after this long */
 export const DOUBLE_TAP_FLY_MS = 380;
+/** a single tap (pause) waits this long for a second tap (like) */
+export const DOUBLE_TAP_WINDOW_MS = 260;
 
 export type RenderRail = (post: PostJson, interactive: boolean) => ReactNode;
 
@@ -37,6 +42,8 @@ interface DeckLayout {
   /** space covered by the floating header */
   insetTop: number;
   renderRail?: RenderRail;
+  /** the screen is focused and the page / app visible: the top card may play */
+  playbackAllowed?: boolean;
 }
 
 function Stamp({ kind, x, top }: { kind: 'like' | 'nope'; x: SharedValue<number>; top: number }) {
@@ -63,8 +70,15 @@ type TopCardProps = DeckLayout & {
 };
 
 const TopCard = forwardRef<DeckHandle, TopCardProps>(
-  function TopCard({ post, progress, onSwiped, canVote, onDoubleTap, insetTop, renderRail }, ref) {
+  function TopCard({ post, progress, onSwiped, canVote, onDoubleTap, insetTop, renderRail, playbackAllowed = true }, ref) {
     const { width, height } = useWindowDimensions();
+    const [userPaused, setUserPaused] = useState(false);
+    const playback = cardPlayback({ isTop: true, screenFocused: playbackAllowed, pageVisible: true, userPaused, failed: false });
+    const togglePause = () => {
+      // a tap on the video's own retry button is not a pause
+      if (gone.value === 1 || pressedVideoControlRecently()) return;
+      setUserPaused((p) => !p);
+    };
     const x = useSharedValue(0);
     const y = useSharedValue(0);
     const allowed = useSharedValue(1);
@@ -166,13 +180,25 @@ const TopCard = forwardRef<DeckHandle, TopCardProps>(
     const tap = useTapGesture({
       numberOfTaps: 2,
       maxDistance: 24,
+      maxDelay: DOUBLE_TAP_WINDOW_MS,
       onActivate: (e) => {
         'worklet';
         if (gone.value === 1 || dragged.value === 1 || e.x > cardW.value - RAIL_GUTTER) return;
         scheduleOnRN(doubleTap, e.x, e.y);
       },
     });
-    const gesture = useSimultaneousGestures(pan, tap);
+    // single tap = pause / play; it only fires once the double-tap failed (no second tap in time)
+    const single = useTapGesture({
+      numberOfTaps: 1,
+      maxDistance: 14,
+      onActivate: (e) => {
+        'worklet';
+        if (gone.value === 1 || dragged.value === 1 || e.x > cardW.value - RAIL_GUTTER) return;
+        scheduleOnRN(togglePause);
+      },
+    });
+    const taps = useExclusiveGestures(tap, single);
+    const gesture = useSimultaneousGestures(pan, taps);
 
     const st = useAnimatedStyle(() => ({
       transform: [
@@ -193,7 +219,7 @@ const TopCard = forwardRef<DeckHandle, TopCardProps>(
             cardW.value = e.nativeEvent.layout.width;
           }}
         >
-          <PostCard post={post} active insetTop={insetTop} rail={renderRail?.(post, true)} />
+          <PostCard post={post} playback={playback} userPaused={userPaused} insetTop={insetTop} rail={renderRail?.(post, true)} />
           <Animated.View pointerEvents="none" style={[styles.glow, { borderColor: colors.like }, likeGlow]} />
           <Animated.View pointerEvents="none" style={[styles.glow, { borderColor: colors.dislike }, nopeGlow]} />
           <Stamp kind="like" x={x} top={insetTop + 36} />
@@ -218,7 +244,7 @@ function BehindCard({ post, progress, insetTop, renderRail }: DeckLayout & { pos
       importantForAccessibility="no-hide-descendants"
       aria-hidden
     >
-      <PostCard post={post} active={false} insetTop={insetTop} rail={renderRail?.(post, false)} />
+      <PostCard post={post} playback="poster" preload insetTop={insetTop} rail={renderRail?.(post, false)} />
     </Animated.View>
   );
 }
@@ -232,7 +258,7 @@ type DeckProps = Partial<DeckLayout> & {
 };
 
 export const SwipeDeck = forwardRef<DeckHandle, DeckProps>(
-  function SwipeDeck({ posts, onSwiped, canVote, empty, onDoubleTap, insetTop = 0, renderRail }, ref) {
+  function SwipeDeck({ posts, onSwiped, canVote, empty, onDoubleTap, insetTop = 0, renderRail, playbackAllowed = true }, ref) {
     const progress = useSharedValue(0);
     const top = posts[0];
     const next = posts[1];
@@ -254,6 +280,7 @@ export const SwipeDeck = forwardRef<DeckHandle, DeckProps>(
             onDoubleTap={onDoubleTap}
             insetTop={insetTop}
             renderRail={renderRail}
+            playbackAllowed={playbackAllowed}
           />
         ) : (
           empty

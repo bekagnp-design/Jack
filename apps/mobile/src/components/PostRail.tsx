@@ -1,12 +1,15 @@
 // Vertical action rail on the right edge of a full-screen post: like / dislike (with counts), save (private
-// bookmark), share, report and, in the feed, next. Every button has a dark translucent disc so it stays legible
+// bookmark), share, sound (videos: muted by default, remembered), report and, in the feed, next. Every button has a dark translucent disc so it stays legible
 // over light and dark posts.
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import type { PostJson } from '@/lib/chain/types';
 import { fmtCount } from '@/lib/format';
-import { useMedia } from '@/hooks/useMedia';
+import { captionText } from '@/lib/content/media';
+import { applyMutedNow } from '@/lib/video/sound';
+import { useMedia, useMediaInfo } from '@/hooks/useMedia';
+import { useMuted } from '@/hooks/usePlayback';
 import { useSharePost } from '@/hooks/useSharePost';
 import { useBookmarks } from '@/state/bookmarks';
 import { useSettings } from '@/state/settings';
@@ -31,10 +34,11 @@ export function railGap(windowHeight: number): number {
 /** a count under a button: marginTop + lineHeight */
 const COUNT_H = 3 + 16;
 
-/** Height of the rail (in the feed: with "next"); its top button is the heart. */
-export function railHeight(withSkip: boolean, gap: number): number {
+/** Height of the rail (in the feed: with "next" and the sound button); its top button is the heart. */
+export function railHeight(withSkip: boolean, gap: number, withSound = withSkip): number {
   const big = BTN + COUNT_H; // like, dislike
-  const items = [big, big, BTN, BTN, Math.max(BTN_SMALL, MIN_TAP), ...(withSkip ? [Math.max(BTN_SMALL, MIN_TAP)] : [])];
+  const small = Math.max(BTN_SMALL, MIN_TAP);
+  const items = [big, big, BTN, BTN, ...(withSound ? [small] : []), small, ...(withSkip ? [small] : [])];
   const height = items.reduce((a, b) => a + b, 0) + gap * (items.length - 1);
   return height;
 }
@@ -102,10 +106,14 @@ export interface PostRailProps {
   interactive?: boolean;
   /** only a saved snapshot of the post exists (not on this chain): it cannot be reported */
   offChain?: boolean;
+  /** show the sound button (feed: always, so the rail keeps its height; viewer: video posts) */
+  sound?: boolean;
 }
 
-export function PostRail({ post, myVote, likes, dislikes, onLike, onDislike, onSkip, interactive = true, offChain = false }: PostRailProps) {
-  const { t, lang } = useSettings();
+export function PostRail({ post, myVote, likes, dislikes, onLike, onDislike, onSkip, interactive = true, offChain = false, sound = false }: PostRailProps) {
+  const { t, lang, update } = useSettings();
+  const { muted } = useMuted();
+  const info = useMediaInfo(post.contentHash, post.mediaType);
   const gap = railGap(useWindowDimensions().height);
   const bookmarks = useBookmarks();
   const share = useSharePost();
@@ -113,13 +121,27 @@ export function PostRail({ post, myVote, likes, dislikes, onLike, onDislike, onS
   const saved = bookmarks.isSaved(post.id);
 
   const onSave = () => {
-    const now = bookmarks.toggle(post);
+    const now = bookmarks.toggle(post, info?.clip);
     if (Platform.OS !== 'web') void Haptics.selectionAsync();
     toast(t(now ? 'post.saved' : 'post.unsaved'), now ? 'ok' : 'info');
   };
   const onShare = () => {
-    const text = media?.kind === 'card' ? (lang === 'en' ? media.doc.en || media.doc.ka : media.doc.ka || media.doc.en) : media?.kind === 'text' ? media.text : '';
+    const text =
+      media?.kind === 'card'
+        ? lang === 'en'
+          ? media.doc.en || media.doc.ka
+          : media.doc.ka || media.doc.en
+        : media?.kind === 'text'
+          ? media.text
+          : captionText(info?.caption, lang);
     share(text);
+  };
+  // iOS / Safari: a video may only start making sound inside the user's gesture, so the element is unmuted right
+  // here in the press handler; the remembered preference follows
+  const onSound = () => {
+    const next = !muted;
+    applyMutedNow(next);
+    update({ muted: next });
   };
   const onReport = () => (offChain ? toast(t('post.offChain'), 'info') : router.push({ pathname: '/report', params: { postId: post.id } }));
 
@@ -159,6 +181,19 @@ export function PostRail({ post, myVote, likes, dislikes, onLike, onDislike, onS
         disabled={!bookmarks.loaded}
       />
       <RailBtn icon="share" label={t('post.share')} onPress={onShare} testID="btn-share" interactive={interactive} />
+      {sound ? (
+        <RailBtn
+          icon={muted ? 'volumeOff' : 'volume'}
+          label={muted ? t('video.unmute') : t('video.mute')}
+          selected={!muted}
+          onPress={onSound}
+          testID="btn-sound"
+          interactive={interactive}
+          small
+          filled
+          color={muted ? colors.text : colors.gold}
+        />
+      ) : null}
       <RailBtn icon="flag" label={t('feed.report')} onPress={onReport} testID="btn-report" interactive={interactive} small />
       {onSkip ? <RailBtn icon="up" label={t('a11y.skip')} onPress={onSkip} testID="btn-skip" interactive={interactive} small color={colors.textDim} /> : null}
     </View>

@@ -1,8 +1,10 @@
 // REAL mode client of the off-chain server (docs/API.md section 2) with wallet-signed requests.
+import { base64 } from '@scure/base';
 import { addressFromPubKey, httpAuthSigningBytes, sha256, sign, toHex, utf8Encode, type KeyPair, type ReportReason } from '@ste/core';
 import {
   ServerError,
   type AttestationResult,
+  type MediaInfoWire,
   type ModerationRules,
   type OtpStart,
   type OtpVerify,
@@ -85,6 +87,32 @@ export function createHttpServer(baseUrl: string, opts: { fetchImpl?: typeof fet
       }
       if (!res.ok) return null;
       return { bytes: new Uint8Array(await res.arrayBuffer()), mime: res.headers.get('content-type') ?? 'application/octet-stream' };
+    },
+    async setMediaMeta(keys, contentHash, meta) {
+      if (!/^[0-9a-f]{64}$/.test(contentHash)) throw new ServerError('BAD_REQUEST', 400, 'contentHash');
+      const path = `/v1/media/${contentHash}/meta`;
+      const o: Record<string, unknown> = {};
+      if (meta.caption !== undefined) o.caption = meta.caption;
+      if (meta.durationMs !== undefined) o.durationMs = meta.durationMs;
+      if (meta.poster !== undefined) o.poster = base64.encode(meta.poster);
+      const body = utf8Encode(JSON.stringify(o));
+      await request('PUT', path, body, { ...jsonHeaders, ...signedHeaders(keys, 'PUT', path, body, now()) });
+    },
+    async mediaInfo(contentHash) {
+      if (!/^[0-9a-f]{64}$/.test(contentHash)) return null;
+      let m: { caption?: unknown; durationMs?: unknown; poster?: unknown };
+      try {
+        m = await request('GET', `/v1/media/${contentHash}/meta`);
+      } catch (e) {
+        if (e instanceof ServerError && e.status === 404) return null;
+        throw e;
+      }
+      const info: MediaInfoWire = {
+        caption: typeof m.caption === 'string' && m.caption.length > 0 ? m.caption.slice(0, 600) : null,
+        durationMs: typeof m.durationMs === 'number' && Number.isFinite(m.durationMs) && m.durationMs > 0 ? m.durationMs : null,
+        posterUri: m.poster === true ? `${base}/v1/media/${contentHash}/poster` : null,
+      };
+      return info;
     },
     mediaUrl: (contentHash) => (/^[0-9a-f]{64}$/.test(contentHash) ? `${base}/v1/media/${contentHash}` : null),
     async report(keys, postId, reason: ReportReason, details) {

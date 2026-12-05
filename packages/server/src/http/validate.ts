@@ -80,3 +80,12 @@ export function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   const field = issue && issue.path.length > 0 ? issue.path.join('.') : 'body';
   throw badRequest(`${field}: ${issue?.message ?? 'invalid'}`, field);
 }
+
+/** PUT /v1/media/:hash/meta: what an uploader stores with its video (caption rules are checked by the service) */
+export const VideoMetaBody = z
+  .strictObject({
+    caption: z.string().max(600).optional(),
+    durationMs: z.number().int().min(1).max(60_600).optional(),
+    poster: b64(56_000).optional(),
+  })
+  .refine((o) => o.caption !== undefined || o.durationMs !== undefined || o.poster !== undefined, 'nothing to set');

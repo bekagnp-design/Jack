@@ -1,15 +1,17 @@
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useVideoPlayer, VideoView } from 'expo-video';
 import { useState, type ReactNode } from 'react';
 import { ActivityIndicator, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { paletteFor, type CardDoc } from '@/lib/content/card';
 import { fitWordFont } from '@/lib/format';
-import { useMedia } from '@/hooks/useMedia';
+import type { CardPlayback } from '@/lib/video/autoplay';
+import { fmtClipDuration } from '@/lib/video/policy';
+import { useMedia, useMediaInfo } from '@/hooks/useMedia';
 import { useSettings } from '@/state/settings';
-import { colors, MAX_WIDTH, space } from '@/theme';
+import { colors, MAX_WIDTH, radius, space } from '@/theme';
 import { Icon } from './Icon';
 import { Txt } from './ui';
+import { PostVideo } from './video/PostVideo';
 
 /** grid thumbnails (compact): room kept free at the bottom for the counts bar of PostThumb */
 export const THUMB_FOOTER_H = 28;
@@ -72,37 +74,115 @@ export function CardArt({ doc, contentHash, compact, inset, underlay }: { doc: C
   );
 }
 
-function VideoMedia({ uri, active }: { uri: string; active: boolean }) {
-  const player = useVideoPlayer(uri, (p) => {
-    p.loop = true;
-    p.muted = true;
-    if (active) p.play();
-  });
+function Tampered() {
+  const { t } = useSettings();
   return (
-    <View style={StyleSheet.absoluteFill} pointerEvents="none">
-      <VideoView player={player} style={StyleSheet.absoluteFill} contentFit="cover" nativeControls={false} />
+    <View style={[StyleSheet.absoluteFill, { backgroundColor: '#2A0E13', alignItems: 'center', justifyContent: 'center', padding: space.xl, gap: 12 }]}>
+      <Icon name="shield" size={44} color={colors.danger} />
+      <Txt v="h3" center color={colors.danger}>
+        {t('feed.tampered')}
+      </Txt>
     </View>
   );
 }
 
+/** Grid thumbnail of a video: its poster, a play icon and the duration (no video bytes are loaded). */
+function VideoThumb({ contentHash }: { contentHash: string }) {
+  const info = useMediaInfo(contentHash, 'video');
+  return (
+    <View style={[StyleSheet.absoluteFill, { backgroundColor: '#101116' }]} pointerEvents="none">
+      {info?.poster != null ? (
+        <Image source={info.poster} style={StyleSheet.absoluteFill} contentFit="cover" transition={150} cachePolicy="memory-disk" draggable={false} />
+      ) : (
+        <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center', paddingBottom: THUMB_FOOTER_H }]}>
+          <Icon name="video" size={26} color={colors.textMute} />
+        </View>
+      )}
+      <View style={styles.thumbBadge} testID="thumb-video">
+        <Icon name="play" size={10} color={colors.text} filled />
+        {info?.durationMs ? (
+          <Txt v="num" style={{ fontSize: 10.5, lineHeight: 13 }} color={colors.text}>
+            {fmtClipDuration(info.durationMs)}
+          </Txt>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+/** Full-screen video post: poster at once, the verified video when this card may play. */
+function VideoFull({
+  contentHash,
+  playback,
+  userPaused,
+  preload,
+  progressBottom,
+}: {
+  contentHash: string;
+  playback: CardPlayback;
+  userPaused: boolean;
+  preload: boolean;
+  progressBottom: number;
+}) {
+  const info = useMediaInfo(contentHash, 'video');
+  const m = useMedia(contentHash, 'video');
+  if (m?.kind === 'tampered') return <Tampered />;
+  const source = m?.kind === 'video' ? m.source : null;
+  if (m && m.kind !== 'video' && !info?.poster) {
+    return (
+      <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.bgElevated, alignItems: 'center', justifyContent: 'center' }]}>
+        <Icon name="video" size={36} color={colors.textMute} />
+      </View>
+    );
+  }
+  return <PostVideo source={source} poster={info?.poster ?? null} playback={playback} userPaused={userPaused} preload={preload} progressBottom={progressBottom} />;
+}
+
 /** Full-bleed media of a post, verified against its on-chain SHA-256 before display. */
-export function PostMedia({
+export function PostMedia(props: {
+  contentHash: string;
+  mediaType: string;
+  compact?: boolean;
+  inset?: MediaInset;
+  /** see CardArt; only text posts draw it (for images and videos the caller puts its scrim on top) */
+  underlay?: ReactNode;
+  /** videos: what this card does (autoplay controller); default poster only */
+  playback?: CardPlayback;
+  userPaused?: boolean;
+  preload?: boolean;
+  /** videos: distance of the progress bar from the bottom edge */
+  progressBottom?: number;
+}) {
+  if (props.mediaType === 'video') {
+    return props.compact ? (
+      <VideoThumb contentHash={props.contentHash} />
+    ) : (
+      <VideoFull
+        contentHash={props.contentHash}
+        playback={props.playback ?? 'poster'}
+        userPaused={props.userPaused ?? false}
+        preload={props.preload ?? false}
+        progressBottom={props.progressBottom ?? 0}
+      />
+    );
+  }
+  return <StillMedia {...props} />;
+}
+
+/** older posts: generated text cards, plain text and photos (the app no longer creates them, but still shows them) */
+function StillMedia({
   contentHash,
   mediaType,
-  active = true,
   compact,
   inset,
   underlay,
 }: {
   contentHash: string;
   mediaType: string;
-  active?: boolean;
   compact?: boolean;
   inset?: MediaInset;
-  /** see CardArt; only text posts draw it (for images and videos the caller puts its scrim on top) */
   underlay?: ReactNode;
 }) {
-  const { t } = useSettings();
   const m = useMedia(contentHash, mediaType);
   if (!m) {
     return (
@@ -139,23 +219,8 @@ export function PostMedia({
           <Image source={{ uri: m.uri }} style={StyleSheet.absoluteFill} contentFit="cover" transition={200} draggable={false} />
         </View>
       );
-    case 'video':
-      return compact ? (
-        <View style={[StyleSheet.absoluteFill, { backgroundColor: '#111', alignItems: 'center', justifyContent: 'center' }]}>
-          <Icon name="image" color={colors.textDim} />
-        </View>
-      ) : (
-        <VideoMedia uri={m.uri} active={active} />
-      );
     case 'tampered':
-      return (
-        <View style={[StyleSheet.absoluteFill, { backgroundColor: '#2A0E13', alignItems: 'center', justifyContent: 'center', padding: space.xl, gap: 12 }]}>
-          <Icon name="shield" size={44} color={colors.danger} />
-          <Txt v="h3" center color={colors.danger}>
-            {t('feed.tampered')}
-          </Txt>
-        </View>
-      );
+      return <Tampered />;
     default:
       return (
         <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.bgElevated, alignItems: 'center', justifyContent: 'center' }]}>
@@ -166,5 +231,17 @@ export function PostMedia({
 }
 
 const styles = StyleSheet.create({
+  thumbBadge: {
+    position: 'absolute',
+    bottom: THUMB_FOOTER_H + 5,
+    left: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(8,9,12,0.62)',
+    borderRadius: radius.pill,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
   orb: { position: 'absolute', width: 260, height: 260, borderRadius: 200 },
 });

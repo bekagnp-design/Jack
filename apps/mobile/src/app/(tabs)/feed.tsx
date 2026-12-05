@@ -22,6 +22,7 @@ import { registrationGate } from '@/lib/gate';
 import { fmtCountdown } from '@/lib/format';
 import { errorText } from '@/lib/i18n';
 import { useEpochClock } from '@/hooks/useEpochClock';
+import { usePlaybackAllowed } from '@/hooks/usePlayback';
 import { useChain } from '@/state/chain';
 import { useSettings } from '@/state/settings';
 import { useWallet } from '@/state/wallet';
@@ -73,6 +74,8 @@ export default function Feed() {
   const wallet = useWallet();
   const insets = useSafeAreaInsets();
   const clock = useEpochClock();
+  // videos play only while the feed tab is focused and the page / app is visible
+  const playbackAllowed = usePlaybackAllowed();
   const [queue, setQueue] = useState<PostJson[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [bursts, setBursts] = useState<{ id: number; dir: 'like' | 'dislike' }[]>([]);
@@ -139,6 +142,7 @@ export default function Feed() {
         onDislike={() => deck.current?.fly('dislike')}
         onSkip={() => deck.current?.fly('skip')}
         interactive={interactive}
+        sound
       />
     ),
     [],
@@ -200,7 +204,7 @@ export default function Feed() {
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <View style={{ width: '100%', maxWidth: MAX_WIDTH, alignSelf: 'center', flex: 1, overflow: 'hidden' }} onLayout={(e) => setAreaH(e.nativeEvent.layout.height)}>
         {/* the post fills the whole screen; the header floats over it */}
-        <SwipeDeck ref={deck} posts={queue} onSwiped={onSwiped} canVote={canVote} empty={empty} onDoubleTap={onDoubleTap} insetTop={coverTop} renderRail={renderRail} />
+        <SwipeDeck ref={deck} posts={queue} onSwiped={onSwiped} canVote={canVote} empty={empty} onDoubleTap={onDoubleTap} insetTop={coverTop} renderRail={renderRail} playbackAllowed={playbackAllowed} />
         {hearts.map((h) => (
           <HeartBurst key={h.id} id={h.id} x={h.x} y={h.y} onDone={removeHeart} />
         ))}

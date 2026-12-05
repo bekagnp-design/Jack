@@ -22,7 +22,7 @@ export function PostThumb({ post, showStatus, saved, testID }: { post: PostJson;
       accessibilityLabel={`${t('post.open')} · ${t(('cat.' + post.category) as 'cat.general')} · ${t('post.likeA11y', { n: post.likes })}`}
       style={({ pressed }) => ({ width: '31.8%', aspectRatio: 0.72, borderRadius: radius.md, overflow: 'hidden', backgroundColor: colors.bgElevated, opacity: pressed ? 0.85 : 1 })}
     >
-      <PostMedia contentHash={post.contentHash} mediaType={post.mediaType} active={false} compact />
+      <PostMedia contentHash={post.contentHash} mediaType={post.mediaType} compact />
       <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, padding: 6, backgroundColor: 'rgba(6,7,10,0.6)', flexDirection: 'row', alignItems: 'center', gap: 4 }}>
         <Icon name="heart" size={12} color={colors.like} />
         <Txt v="small" style={{ fontSize: 11 }}>

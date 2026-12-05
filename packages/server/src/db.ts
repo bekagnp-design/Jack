@@ -47,6 +47,12 @@ export interface MediaMeta {
   posts: string[];
   /** deleted after a "removed" moderation outcome */
   removed: boolean;
+  /** videos: caption set by the uploader (PUT /v1/media/:hash/meta, once, before a post uses the file) */
+  caption?: string;
+  /** videos: duration the uploader reported (ms) */
+  durationMs?: number;
+  /** videos: SHA-256 of the re-encoded first-frame JPEG in the media store */
+  posterHash?: string;
 }
 
 export interface BackupRecord {

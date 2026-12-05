@@ -1,9 +1,12 @@
 #!/usr/bin/env node
-// Drives the web export in DEMO mode through every screen at 390x844 and saves PNGs.
-// Feed selectors: top-card, and the rail on it: btn-like, btn-nope, btn-save, btn-share, btn-report, btn-skip.
+// Drives the web export in DEMO mode through every screen at iPhone 15 size (393x852) and saves PNGs.
+// Feed selectors: top-card (its <video data-testid="post-video"> plays muted inline), and the rail on it: btn-like,
+// btn-nope, btn-save, btn-share, btn-sound, btn-report, btn-skip. Create: pick-video / record-video, create-caption.
 //   node scripts/serve.mjs dist 8090 &   then   node scripts/screenshots.cjs http://127.0.0.1:8090 out-dir [ka|en]
-// Uses the globally installed playwright (require('playwright')).
+// Uses the globally installed playwright (require('playwright')); a Chromium with H.264 (Chrome for Testing) plays
+// the clips. The video posted on the create screen is generated with ffmpeg (testsrc) when ffmpeg is installed.
 const { chromium } = require('playwright');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -15,9 +18,38 @@ fs.mkdirSync(out, { recursive: true });
 const log = (...a) => console.log('[shots]', ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** a small portrait H.264 clip to post (ffmpeg testsrc2); falls back to a bundled demo clip */
+function sampleVideo() {
+  const file = path.join(out, 'sample-upload.mp4');
+  try {
+    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=360x640:rate=30:duration=4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-profile:v', 'main', '-movflags', '+faststart', '-an', file]);
+    return file;
+  } catch {
+    const dir = path.join(__dirname, '..', 'assets', 'demo-videos');
+    const any = fs.existsSync(dir) ? fs.readdirSync(dir).find((f) => f.endsWith('.mp4')) : null;
+    return any ? path.join(dir, any) : null;
+  }
+}
+
+/** state of the one shared <video> element */
+const videoState = (page) =>
+  page.evaluate(() => {
+    const v = document.querySelector('video[data-testid="post-video"]');
+    return v ? { paused: v.paused, muted: v.muted, t: v.currentTime, playsinline: v.hasAttribute('playsinline'), mutedAttr: v.hasAttribute('muted'), count: document.querySelectorAll('video').length, src: v.currentSrc } : null;
+  });
+const waitPlaying = (page, timeout = 20000) =>
+  page.waitForFunction(
+    () => {
+      const v = document.querySelector('video[data-testid="post-video"]');
+      return !!v && !v.paused && v.currentTime > 0.4 && v.readyState >= 2;
+    },
+    null,
+    { timeout },
+  );
+
 (async () => {
   const browser = await chromium.launch();
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const ctx = await browser.newContext({ viewport: { width: 393, height: 852 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
@@ -102,7 +134,27 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   });
   await step('feed', async () => {
     await tid('top-card').waitFor({ timeout: 30000 });
-    await shot('feed', { wait: 1500 });
+    // the top card's clip autoplays muted + inline; it is the only <video> on the page
+    await waitPlaying(page);
+    const vs = await videoState(page);
+    log('video', JSON.stringify(vs));
+    if (!vs || !vs.muted || !vs.playsinline || !vs.mutedAttr || vs.count !== 1) errors.push('feed video not muted/inline/single: ' + JSON.stringify(vs));
+    await shot('feed', { wait: 300 });
+    // tap = pause (play icon), tap again = play
+    const vb = await tid('top-card').boundingBox();
+    await page.touchscreen.tap(vb.x + vb.width * 0.4, vb.y + vb.height * 0.4);
+    await tid('video-paused').waitFor({ timeout: 3000 });
+    if (!(await videoState(page)).paused) errors.push('tap did not pause the video');
+    await shot('feed-paused', { wait: 300 });
+    await page.touchscreen.tap(vb.x + vb.width * 0.4, vb.y + vb.height * 0.4);
+    await waitPlaying(page, 5000);
+    // sound on inside the tap, then muted again (remembered in the settings)
+    await tid('btn-sound').click();
+    await sleep(300);
+    if ((await videoState(page)).muted) errors.push('sound button did not unmute');
+    await shot('feed-sound-on', { wait: 200 });
+    await tid('btn-sound').click();
+    await sleep(200);
     const box = await tid('top-card').boundingBox();
     const cx = box.x + box.width / 2;
     const cy = box.y + box.height / 2;
@@ -157,11 +209,21 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   });
   await step('create', async () => {
     await tid('tab-create').click();
-    await tid('create-text').waitFor();
-    await tid('create-text').fill(lang === 'en' ? 'My first post on Scroll to Earn ✨' : 'ჩემი პირველი პოსტი Scroll to Earn-ზე ✨');
-    await shot('create', { wait: 800 });
+    await tid('pick-video').waitFor();
+    await shot('create-empty', { wait: 600 });
+    const file = sampleVideo();
+    if (!file) throw new Error('no sample video (install ffmpeg)');
+    const chooser = page.waitForEvent('filechooser');
+    await tid('pick-video').click();
+    await (await chooser).setFiles(file);
+    await tid('create-preview').waitFor({ timeout: 10000 });
+    await page.waitForFunction(() => /\d:\d\d/.test(document.querySelector('[data-testid="create-duration"]')?.textContent ?? ''), null, { timeout: 10000 });
+    await tid('create-caption').fill(lang === 'en' ? 'My first video on Scroll to Earn ✨' : 'ჩემი პირველი ვიდეო Scroll to Earn-ზე ✨');
+    await tid('cat-art').click();
+    await waitPlaying(page, 10000);
+    await shot('create', { wait: 500 });
     await tid('publish').click();
-    await page.waitForFunction(() => /გამოქვეყნდა|Published/.test(document.body.innerText), null, { timeout: 20000 });
+    await page.waitForFunction(() => /გამოქვეყნდა|Published/.test(document.body.innerText), null, { timeout: 30000 });
     await shot('create-published', { wait: 400 });
   });
   await step('wallet', async () => {
@@ -206,9 +268,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await shot('profile-saved', { wait: 1000 });
     await tid('thumb-saved-0').click();
     await tid('post-viewer').waitFor();
-    await shot('post-viewer', { wait: 1200 });
+    await waitPlaying(page, 10000).catch(() => errors.push('viewer video did not play'));
+    await shot('post-viewer', { wait: 400 });
     await back();
     await tid('profile-tab-posts').click();
+    // my own uploaded video: poster thumbnail with duration; it plays in the viewer
+    await tid('thumb-posts-0').waitFor({ timeout: 15000 });
+    await shot('profile-my-videos', { wait: 1200 });
+    await tid('thumb-posts-0').click();
+    await tid('post-viewer').waitFor();
+    await waitPlaying(page, 10000).catch(() => errors.push('my video did not play in the viewer'));
+    await shot('post-viewer-mine', { wait: 400 });
+    await back();
     await scroll(800);
     await shot('profile-more', { wait: 700 });
   });

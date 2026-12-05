@@ -265,9 +265,12 @@ What it checks (screenshots and `results.json` in `OUT`):
 1. two people onboard in REAL mode: phone → OTP **read from the server log** (console SMS provider) → passkey
    through the registrar's real WebAuthn verification (Chromium virtual authenticator) → Ed25519 key made in the
    browser → registrar attestation → `register` tx in a block → recovery phrase quiz;
-2. it waits for a fresh day, then A posts a photo (a unique JPEG with EXIF per run): wallet-signed upload → the
-   server re-encodes it and strips EXIF → the app downloads the stored copy and checks its SHA-256 before signing
-   the `post` tx; the script checks the on-chain hash = the served bytes and that the EXIF is gone;
+2. it waits for a fresh day, then A posts a video (a unique ffmpeg testsrc MP4 per run, with a title tag in
+   `moov/udta` and a GPS `uuid` box; needs `ffmpeg` on PATH, or `VIDEO=clip.mp4`) and a caption: wallet-signed
+   upload → the server blanks the metadata boxes in place → the app downloads the stored copy and checks its
+   SHA-256 → caption, duration and a canvas poster are stored with the file (`PUT /v1/media/:hash/meta`) → `post`
+   tx; the script checks the on-chain hash = the served bytes, that both metadata markers are gone, the stored
+   caption and poster, and that the video plays muted inline (one `<video>` element) in A's viewer;
 3. B **swipes right** on A's post in the feed (signed `vote` tx), the like is on chain;
 4. the day ends: the epoch result ranks the post, A gets creator points, B early-spotter #1 + vote points
    (new accounts: 50 % weight and 7-day vesting); the Rewards and Wallet screens show it;

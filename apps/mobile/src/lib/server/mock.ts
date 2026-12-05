@@ -2,6 +2,7 @@
 // the real server; the simulator's dev registrar signs attestations. Everything here is DEMO ONLY:
 // OTP codes are shown on screen, the passkey step accepts DEMO_PASSKEY_BYPASS, media lives in memory.
 import { hmac } from '@noble/hashes/hmac.js';
+import { base64 } from '@scure/base';
 import { sha256 as nobleSha256 } from '@noble/hashes/sha2.js';
 import { randomBytes } from '@noble/hashes/utils.js';
 import {
@@ -19,11 +20,15 @@ import {
 } from '@ste/core';
 import { signedHeaders } from './http';
 import { FLAG_THRESHOLD, moderateText } from './heuristic';
-import { checkUpload } from './media';
+import { checkUpload, sniffMatches } from './media';
 import { decodeCard } from '@/lib/content/card';
+import { DEMO_CLIP_MIME, encodeClipDoc } from '@/lib/content/clip';
+import { checkCaption, isValidDurationMs, POSTER_MAX_BYTES } from '@/lib/video/policy';
 import {
   DEMO_PASSKEY_BYPASS,
   ServerError,
+  type Caption,
+  type MediaInfoWire,
   type ModerationVerdict,
   type ServerApi,
   type ServerConfig,
@@ -42,6 +47,14 @@ export interface StoredMedia {
   uploadedBy: string;
   createdAtMs: number;
   moderation: ModerationVerdict;
+  /** stored with a video by its uploader (or the DEMO clip's own Georgian / English caption override) */
+  caption?: Caption;
+  /** first-frame JPEG and its data: URI */
+  poster?: Uint8Array;
+  posterUri?: string;
+  durationMs?: number;
+  /** DEMO clip descriptor: the bundled clip it names */
+  clip?: string;
 }
 
 export interface MockServer extends ServerApi {
@@ -51,6 +64,11 @@ export interface MockServer extends ServerApi {
   readonly lastOtp: () => string | null;
   /** phoneHash for a phone (HMAC with the public demo pepper) */
   phoneHash(phone: string): string;
+  /**
+   * DEMO bots post bundled clips: the stored "file" is a small descriptor naming the clip (see content/clip.ts).
+   * `caption` overrides the clip's own caption (the daily scam post of the moderation demo).
+   */
+  uploadDemoClip(keys: KeyPair, clip: string, salt: string, caption?: Caption): Promise<UploadResult>;
 }
 
 export function verifySignedRequest(
@@ -75,6 +93,14 @@ export function verifySignedRequest(
   if (!verifyHex(sig, msg, pubKey)) return { ok: false };
   seen.set(replayKey, nowMs);
   return { ok: true, address };
+}
+
+function captionModeration(c: Caption): ModerationVerdict {
+  return moderateText(typeof c === 'string' ? c : `${c.ka}\n${c.en}`);
+}
+
+function stronger(a: ModerationVerdict, b: ModerationVerdict): ModerationVerdict {
+  return b.score > a.score ? b : a;
 }
 
 export function createMockServer(sim: Simulator, opts: { now?: () => number } = {}): MockServer {
@@ -172,6 +198,68 @@ export function createMockServer(sim: Simulator, opts: { now?: () => number } = 
         media.set(contentHash, { bytes, mime, mediaType: chk.mediaType, uploadedBy: auth.address, createdAtMs: now(), moderation });
       }
       return { mediaRef: 'srv:' + contentHash, contentHash, size: bytes.length, mediaType: chk.mediaType, mime, moderation };
+    },
+    async uploadDemoClip(keys, clip, salt, caption) {
+      if (!state().accounts.get(addressFromPubKey(keys.pubKey))?.registered) throw new ServerError('NOT_REGISTERED', 403, 'wallet not registered on chain');
+      const bytes = encodeClipDoc(clip, salt);
+      const contentHash = toHex(sha256(bytes));
+      const moderation = caption ? captionModeration(caption) : { flagged: false, score: 2, labels: [] };
+      if (!media.has(contentHash)) {
+        media.set(contentHash, {
+          bytes,
+          mime: DEMO_CLIP_MIME,
+          mediaType: 'video',
+          uploadedBy: addressFromPubKey(keys.pubKey),
+          createdAtMs: now(),
+          moderation,
+          clip,
+          ...(caption ? { caption } : {}),
+        });
+      }
+      return { mediaRef: 'srv:' + contentHash, contentHash, size: bytes.length, mediaType: 'video', mime: DEMO_CLIP_MIME, moderation };
+    },
+    async setMediaMeta(keys, contentHash, meta) {
+      const path = `/v1/media/${contentHash}/meta`;
+      const body = utf8Encode(JSON.stringify({ caption: meta.caption, durationMs: meta.durationMs, posterBytes: meta.poster?.length }));
+      const auth = verifySignedRequest(signedHeaders(keys, 'PUT', path, body, now()), 'PUT', path, body, now(), seenSigs);
+      if (!auth.ok) throw new ServerError('UNAUTHORIZED', 401, 'bad signature');
+      const m = media.get(contentHash);
+      if (!m) throw new ServerError('NOT_FOUND', 404, 'media not found');
+      if (m.uploadedBy !== auth.address) throw new ServerError('FORBIDDEN', 403, 'only the uploader can describe this file');
+      if (m.mediaType !== 'video') throw new ServerError('BAD_REQUEST', 400, 'only videos carry a caption and poster');
+      // a post already uses the file: its caption can no longer change (no bait and switch)
+      if (state().contentIndex.has(contentHash)) throw new ServerError('CONFLICT', 409, 'the file is already posted');
+      let caption: string | undefined;
+      if (meta.caption !== undefined) {
+        const c = checkCaption(meta.caption);
+        if (!c.ok) throw new ServerError(c.code, 400, c.code, { field: 'caption' });
+        caption = c.caption;
+      }
+      if (meta.durationMs !== undefined && !isValidDurationMs(meta.durationMs)) throw new ServerError('BAD_REQUEST', 400, 'durationMs', { field: 'durationMs' });
+      if (meta.poster !== undefined && (meta.poster.length === 0 || meta.poster.length > POSTER_MAX_BYTES || !sniffMatches('image/jpeg', meta.poster))) {
+        throw new ServerError('BAD_REQUEST', 400, 'poster must be a JPEG up to ' + POSTER_MAX_BYTES + ' bytes', { field: 'poster' });
+      }
+      // write once: the same values again are fine (a retried request), different ones are not
+      if (caption && m.caption !== undefined && m.caption !== caption) throw new ServerError('CONFLICT', 409, 'caption already set');
+      if (caption) {
+        m.caption = caption;
+        m.moderation = stronger(m.moderation, captionModeration(caption));
+      }
+      if (meta.durationMs !== undefined) m.durationMs = meta.durationMs;
+      if (meta.poster !== undefined && !m.poster) {
+        m.poster = meta.poster;
+        m.posterUri = 'data:image/jpeg;base64,' + base64.encode(meta.poster);
+      }
+    },
+    async mediaInfo(contentHash): Promise<MediaInfoWire | null> {
+      const m = media.get(contentHash);
+      if (!m) return null;
+      return {
+        caption: m.caption ?? null,
+        posterUri: m.posterUri ?? null,
+        durationMs: m.durationMs ?? null,
+        ...(m.clip ? { clip: m.clip } : {}),
+      };
     },
     async fetchMedia(contentHash) {
       const m = media.get(contentHash);

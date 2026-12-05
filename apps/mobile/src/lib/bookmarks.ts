@@ -2,6 +2,7 @@
 // Pure logic + a tiny store over a key-value backend (AsyncStorage in the app, a Map in tests).
 // Stored data is untrusted on read: anything malformed is dropped, never thrown.
 import type { PostJson } from '@/lib/chain/types';
+import { isClipId } from '@/lib/content/clip';
 
 export const BOOKMARKS_KEY = 'ste.bookmarks.v1';
 /** oldest bookmarks are dropped beyond this, so the stored blob stays small */
@@ -15,6 +16,11 @@ export interface Bookmark {
   id: string;
   savedAt: number;
   post: PostJson | null;
+  /**
+   * DEMO: id of the bundled clip the post showed, so it still plays after the demo chain restarted. Only ids and
+   * the chain snapshot are stored, never video bytes or object URLs.
+   */
+  clip?: string;
 }
 
 interface StoredV1 {
@@ -66,7 +72,8 @@ export function parseBookmarks(raw: string | null | undefined): Bookmark[] {
     const savedAt = typeof e.savedAt === 'number' && Number.isFinite(e.savedAt) && e.savedAt >= 0 ? e.savedAt : 0;
     const prev = byId.get(e.id);
     if (prev && prev.savedAt >= savedAt) continue;
-    byId.set(e.id, { id: e.id, savedAt, post: isPostSnapshot(e.post, e.id) ? e.post : null });
+    const post = isPostSnapshot(e.post, e.id) ? e.post : null;
+    byId.set(e.id, { id: e.id, savedAt, post, ...(post && isClipId(e.clip) ? { clip: e.clip } : {}) });
   }
   return sortBookmarks([...byId.values()]).slice(0, MAX_BOOKMARKS);
 }
@@ -86,18 +93,18 @@ export function hasBookmark(list: readonly Bookmark[], id: string): boolean {
 }
 
 /** Save (or move to the top with a fresh snapshot if already saved). */
-export function addBookmark(list: readonly Bookmark[], post: PostJson, nowMs: number): Bookmark[] {
+export function addBookmark(list: readonly Bookmark[], post: PostJson, nowMs: number, clip?: string | null): Bookmark[] {
   if (!isPostId(post.id)) return [...list];
   const rest = list.filter((b) => b.id !== post.id);
-  return [{ id: post.id, savedAt: nowMs, post: { ...post } }, ...rest].slice(0, MAX_BOOKMARKS);
+  return [{ id: post.id, savedAt: nowMs, post: { ...post }, ...(isClipId(clip) ? { clip } : {}) }, ...rest].slice(0, MAX_BOOKMARKS);
 }
 
 export function removeBookmark(list: readonly Bookmark[], id: string): Bookmark[] {
   return list.filter((b) => b.id !== id);
 }
 
-export function toggleBookmark(list: readonly Bookmark[], post: PostJson, nowMs: number): { list: Bookmark[]; saved: boolean } {
-  return hasBookmark(list, post.id) ? { list: removeBookmark(list, post.id), saved: false } : { list: addBookmark(list, post, nowMs), saved: true };
+export function toggleBookmark(list: readonly Bookmark[], post: PostJson, nowMs: number, clip?: string | null): { list: Bookmark[]; saved: boolean } {
+  return hasBookmark(list, post.id) ? { list: removeBookmark(list, post.id), saved: false } : { list: addBookmark(list, post, nowMs, clip), saved: true };
 }
 
 /** Same post data (the chain hands out new objects on every call, mostly with nothing changed). */
@@ -188,9 +195,9 @@ export class BookmarkStore {
     return hasBookmark(this.items, id);
   }
 
-  add(post: PostJson): void {
+  add(post: PostJson, clip?: string | null): void {
     this.touch(post.id);
-    this.set(addBookmark(this.items, post, this.now()));
+    this.set(addBookmark(this.items, post, this.now(), clip));
   }
 
   remove(id: string): void {
@@ -200,9 +207,9 @@ export class BookmarkStore {
   }
 
   /** returns true when the post is now saved */
-  toggle(post: PostJson): boolean {
+  toggle(post: PostJson, clip?: string | null): boolean {
     this.touch(post.id);
-    const r = toggleBookmark(this.items, post, this.now());
+    const r = toggleBookmark(this.items, post, this.now(), clip);
     this.set(r.list);
     return r.saved;
   }
