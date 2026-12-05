@@ -265,3 +265,20 @@ The simulator wires N engines + state + mempools on a seeded virtual network; sa
   unregistered and so count as "old", receive their 15 % share immediately available and can fund demo users).
   Integration test: `test/simulator-integration.test.ts` (4 validators, 6 epochs, register/post/vote/report/
   oracle flag/moderation vote/transfer; invariant after every block, identical roots, follower replay, determinism).
+- 2026-12-05 node (A3): **RPC implemented** in `packages/core/src/rpc/` (`handler.ts`, `client.ts`, `views.ts`, `feed.ts`):
+  `createRpcHandler`, `createRpcClient`, `httpTransport`, `wsTransport` (reconnect with backoff, re-subscribes, subscription ids
+  stay stable for the caller), `inProcessTransport` (JSON round trip, async notifications: demo mode = `createSimulator()` +
+  `createRpcHandler(sim)` + `inProcessTransport`). Additive: `ste_getFeed` gets `sort: 'mix'` (the app's feed: repeating
+  [newest, fresh, top, fresh] where "fresh" = least-voted visible posts in seeded random order, so every new post gets exposure)
+  and optional `seed` (`[A-Za-z0-9_-]{1,64}`; the cursor carries it). Cursors: `n:<height>:<postId>` (new), `t:<offset>` (top),
+  `m:<offset>:<seed>` (mix); a cursor must match its sort. `AccountView.usage` shows the current epoch's counters. New exports:
+  `RpcMethodError`, `CLIENT_ERROR` (-32099, client-side transport failure), `accountViewOf`, `blockSummary`, `chainInfoOf`,
+  `epochResultOf`, `postViewOf`, `supplyOf`, `feedPage`, `mixOrder`, `parseFeedCursor`, `visiblePostsOf`, `compareNew`,
+  `compareTop`, `FEED_FRESH_VOTES`, `FEED_SEED_RE`. `ste_getRewards` default limit 100 (max 500); `ste_getMempool` limit 1..1000.
+- 2026-12-05 node (A3): `packages/node` = `ste-node` (`keygen | init | start | devnet | status`), `npm run devnet` writes
+  `.devnet/` (keys 0600, `genesis.json`, `devnet.json` summary with URLs + key paths: **server agent: registrar key =
+  `.devnet/keys/registrar.json`, oracle key = `.devnet/keys/oracle.json`**, format `{kind:'ste-ed25519-key', privKey, pubKey,
+  address, devOnly:true}`; read with `readKeyFile` from `@ste/node`). Devnet chain id `ste-devnet-1`, 1 s blocks, 300-block
+  epochs, moderation quorum 10 STE. Node wire protocol (p2p, JSON over WS, signed handshake domain `STE/p2p/auth/v1`):
+  `hello`/`auth`, then `cons` (ConsensusMessage), `tx` (SignedTx gossip), `status`, `getBlocks`/`blocks` (sync). Storage and
+  recovery: see `docs/RUNBOOK.md`.

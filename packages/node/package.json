@@ -12,7 +12,9 @@
   "scripts": {
     "build": "tsc -b",
     "test": "vitest run",
-    "devnet": "node -e \"console.error('devnet not implemented yet (node agent owns packages/node)'); process.exit(1)\""
+    "devnet": "tsc -b && node dist/cli.js devnet",
+    "start": "node dist/cli.js start",
+    "typecheck:test": "tsc -p tsconfig.test.json"
   },
   "dependencies": {
     "@ste/core": "0.1.0",
