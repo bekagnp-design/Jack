@@ -6,6 +6,7 @@
 import { join } from 'node:path';
 import {
   applyBlock,
+  blockBodyMismatch,
   blockHash,
   blockSummary,
   buildBlock,
@@ -49,8 +50,18 @@ const SYNC_BATCH = 32;
 const SYNC_MAX_BYTES = 8 * 1024 * 1024;
 const SYNC_TIMEOUT_MS = 5000;
 const STATUS_INTERVAL_MS = 1000;
-/** behind the best peer by more than this -> "syncing" (RPC refuses writes) */
+/** behind the best credible peer by more than this -> "syncing" (RPC refuses writes) */
 const SYNCING_LAG = 3;
+/** a peer that announced a height and then did not serve it is not believed for this long (doubles per failure) */
+const DISTRUST_BASE_MS = 5_000;
+const DISTRUST_MAX_MS = 10 * 60_000;
+/**
+ * Consensus messages per peer: a validator sends a proposal and two votes per round plus
+ * rebroadcasts, so a few dozen per second is plenty. Each costs an Ed25519 verify (~0.1-1 ms):
+ * the budget caps the CPU one peer can burn; messages over it are dropped unverified.
+ */
+const CONS_MSGS_PER_SEC = 50;
+const CONS_MSGS_BURST = 200;
 
 export interface NodeOptions {
   /** node home directory (data dir and relative paths resolve here) */
@@ -92,7 +103,11 @@ export class SteNode implements ChainQuerySource {
   private readonly listeners = new Set<(n: ChainNotification) => void>();
   private readonly proposalCache = new Map<Hash, AppliedOk>();
   private readonly valHistory = new Map<Height, ValidatorInfo[]>();
+  /** heights peers CLAIM in 'status' (unproven); see credibleHeight */
   private readonly peerHeights = new Map<string, { height: number; name: string }>();
+  /** peers that failed to serve a height they announced: ignored until `until`, penalty doubles */
+  private readonly distrust = new Map<string, { until: number; penaltyMs: number }>();
+  private readonly consLimiter = new KeyedRateLimiter(CONS_MSGS_PER_SEC, CONS_MSGS_BURST, 1024);
   private sync: { peer: string; from: number; deadline: number } | null = null;
   /** block-sync requests served per peer (each can cost up to SYNC_BATCH blocks of disk reads) */
   private readonly syncServeLimiter = new KeyedRateLimiter(20, 40, 1000);
@@ -207,10 +222,12 @@ export class SteNode implements ChainQuerySource {
       ...(this.config.p2p.port > 0 ? { listen: { host: this.config.p2p.host, port: this.config.p2p.port } } : {}),
       peers: this.config.p2p.peers,
       isAllowed: (pub) => allowed.has(pub) || this.state().validators.some((v) => v.pubKey === pub),
-      maxMessageBytes: this.config.p2p.maxMessageBytes,
+      // no message needs to be bigger than one full block (JSON roughly doubles the binary size)
+      maxMessageBytes: Math.min(this.config.p2p.maxMessageBytes, 2 * params.maxBlockTxs * params.maxTxBytes + 1024 * 1024),
       onMessage: (peer, msg, bytes) => this.guarded(() => this.onPeerMessage(peer, msg, bytes)),
       onPeerUp: (peer) => this.p2p?.send(peer.id, this.statusMsg()),
       onPeerDown: (peer) => {
+        // the distrust record stays (keyed by identity): reconnecting does not clear a penalty
         this.peerHeights.delete(peer.id);
         if (this.sync?.peer === peer.id) this.sync = null;
       },
@@ -278,6 +295,9 @@ export class SteNode implements ChainQuerySource {
 
   private onCommit(block: Block, commit: Commit): void {
     const hash = blockHash(block.header);
+    // the cache below is keyed by header hash: re-check that this body is the one it validated
+    const mismatch = blockBodyMismatch(block);
+    if (mismatch !== null) throw new Error(`committed block ${block.header.height} body does not match its header: ${mismatch}`);
     let res = this.proposalCache.get(hash);
     if (!res) {
       const r = applyBlock(this.state(), block);
@@ -342,22 +362,42 @@ export class SteNode implements ChainQuerySource {
     this.maybeSync();
   }
 
+  /** a peer's claimed height, or null while it is distrusted for not serving an earlier claim */
+  private credibleHeight(peerId: string): number | null {
+    const p = this.peerHeights.get(peerId);
+    if (!p) return null;
+    const d = this.distrust.get(peerId);
+    if (d && Date.now() < d.until) return null;
+    return p.height;
+  }
+
   private bestPeer(): { id: string; height: number } | null {
     let best: { id: string; height: number } | null = null;
-    for (const [id, p] of this.peerHeights) if (!best || p.height > best.height) best = { id, height: p.height };
+    for (const id of this.peerHeights.keys()) {
+      const h = this.credibleHeight(id);
+      if (h !== null && (!best || h > best.height)) best = { id, height: h };
+    }
     return best;
   }
 
   /**
-   * A peer that announced a height but did not deliver a valid next block is not believed until
-   * its next status message (otherwise a lying peer could keep this node in "syncing" forever,
-   * which makes the RPC refuse writes).
+   * A peer that announced a height but did not deliver a valid next block is ignored for a
+   * penalty that doubles on every failure (5 s .. 10 min) and survives its later status messages
+   * and reconnects. Otherwise one lying peer could keep this node "syncing" (RPC refuses writes)
+   * and be picked as the only sync source forever. Serving a verified block resets the penalty.
    */
   private distrustHeight(peerId: string): void {
-    const p = this.peerHeights.get(peerId);
-    if (p) p.height = Math.min(p.height, this.state().height);
+    const prev = this.distrust.get(peerId);
+    const penaltyMs = prev ? Math.min(DISTRUST_MAX_MS, prev.penaltyMs * 2) : DISTRUST_BASE_MS;
+    this.distrust.set(peerId, { until: Date.now() + penaltyMs, penaltyMs });
+    if (this.distrust.size > 4096) this.distrust.delete(this.distrust.keys().next().value as string);
+    this.log.debug('peer did not serve its announced height', { peer: this.peerHeights.get(peerId)?.name ?? peerId.slice(0, 12), penaltyMs });
   }
 
+  /**
+   * "Syncing" (RPC refuses writes) only while a credible peer is ahead by more than SYNCING_LAG.
+   * A claim stops being credible as soon as the peer fails to serve it (see distrustHeight).
+   */
   isSyncing(): boolean {
     const best = this.bestPeer();
     return best !== null && best.height > this.state().height + SYNCING_LAG;
@@ -377,6 +417,8 @@ export class SteNode implements ChainQuerySource {
     const p2p = this.p2p as P2P;
     switch (msg.t) {
       case 'cons': {
+        // per-peer budget BEFORE any parsing or signature work
+        if (!this.consLimiter.take(peer.id)) return;
         let m;
         try {
           m = parseConsensusMessage(msg.m);
@@ -384,7 +426,9 @@ export class SteNode implements ChainQuerySource {
           p2p.reportInvalid(peer.id, `bad consensus message: ${e instanceof ValidationError ? e.field : 'parse'}`);
           return;
         }
-        this.engine?.handleMessage(m, peer.name);
+        const verdict = this.engine?.handleMessage(m, peer.name);
+        // bad signatures / tampered bodies are never sent by an honest peer: count them (ban)
+        if (verdict === 'invalid') p2p.reportInvalid(peer.id, `invalid consensus ${m.kind}`);
         return;
       }
       case 'tx': {
@@ -436,8 +480,11 @@ export class SteNode implements ChainQuerySource {
           p2p.reportInvalid(peer.id, 'bad blocks');
           return;
         }
-        if (this.sync?.peer === peer.id) this.sync = null;
+        // only the peer we asked may answer, and only once per request (no unsolicited blocks)
+        if (this.sync?.peer !== peer.id) return;
+        this.sync = null;
         const startHeight = this.state().height;
+        let stale = items.length > 0;
         for (const it of items) {
           let block: Block;
           let commit: Commit;
@@ -449,13 +496,22 @@ export class SteNode implements ChainQuerySource {
             p2p.reportInvalid(peer.id, 'bad block in sync');
             return;
           }
+          if (blockBodyMismatch(block) !== null) {
+            p2p.reportInvalid(peer.id, 'sync block body does not match its header');
+            break;
+          }
+          if (block.header.height > this.state().height) stale = false;
           if (block.header.height !== this.state().height + 1) continue;
           const before = this.state().height;
           // the engine verifies the commit certificate and the block, then decides it (onCommit)
-          this.engine?.handleMessage({ kind: 'commit', block, commit }, peer.name);
+          const verdict = this.engine?.handleMessage({ kind: 'commit', block, commit }, peer.name);
+          if (verdict === 'invalid') p2p.reportInvalid(peer.id, 'invalid block or commit in sync');
           if (this.state().height === before) break; // rejected: stop this batch
         }
-        if (this.state().height === startHeight) this.distrustHeight(peer.id);
+        if (this.state().height === startHeight) {
+          // blocks we already have (consensus got there first) are not a failure to serve
+          if (!stale) this.distrustHeight(peer.id);
+        } else this.distrust.delete(peer.id); // proven: it served verified blocks above our height
         this.maybeSync();
         return;
       }

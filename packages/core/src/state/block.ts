@@ -1,5 +1,5 @@
 // OWNER: core-chain agent. Block execution, end-of-block processing and epoch end.
-import { PROTOCOL_VERSION, TOTAL_SUPPLY } from '../constants.js';
+import { MAX_EVIDENCE_AGE_BLOCKS, PROTOCOL_VERSION, TOTAL_SUPPLY } from '../constants.js';
 import { verifyHex } from '../crypto/index.js';
 import {
   blockHash,
@@ -112,7 +112,9 @@ export function checkEvidence(draft: ChainState, ev: Evidence, height: Height, s
     return 'evidence votes are not for the same validator/height/round/type';
   }
   if (a.blockHash === b.blockHash) return 'evidence votes do not conflict';
-  if (a.height < 1 || a.height > height) return 'evidence height out of range';
+  // Strictly below the block height: same rule as the consensus engine (computeValidity). Evidence
+  // of the current height would be built into proposals that every engine then rejects (halt).
+  if (a.height < 1 || a.height >= height || height - a.height > MAX_EVIDENCE_AGE_BLOCKS) return 'evidence height out of range';
   const v = draft.validators.find((x) => x.address === a.validator);
   if (!v) return 'evidence validator not in the current set';
   if (!verifyVoteSig(draft.chainId, a, v.pubKey) || !verifyVoteSig(draft.chainId, b, v.pubKey)) return 'evidence signature invalid';

@@ -3,7 +3,7 @@
 // Proof of Taste (docs/SYSTEM.md CHANGE 5 Dec 2026): 100% mined, NO premine. Genesis holds zero
 // token balances: no allocations, empty rewards pool. Validators, registrars, moderation oracles
 // and governance keys are listed but own nothing. STE comes into existence only as block subsidies.
-import { TOTAL_SUPPLY } from '../constants.js';
+import { MAX_TOTAL_VOTING_POWER, MAX_VALIDATORS, TOTAL_SUPPLY } from '../constants.js';
 import { addressFromPubKey } from '../crypto/index.js';
 import { ValidationError } from '../errors.js';
 import { maxMintable } from '../rewards/index.js';
@@ -104,6 +104,15 @@ export function validateValidatorSet(validators: readonly ValidatorInfo[], field
     }
     if (derived !== v.address) throw new ValidationError(`${field}[${i}].address`, 'does not match pubKey');
   }
+  // The consensus engine's weighted proposer schedule has one slot per unit of power: a set the
+  // state accepts must be schedulable, or activating it halts every engine (and the restart).
+  if (validators.length > MAX_VALIDATORS) throw new ValidationError(field, `at most ${MAX_VALIDATORS} validators`);
+  let total = 0;
+  for (const [i, v] of validators.entries()) {
+    if (!Number.isSafeInteger(v.power) || v.power < 1) throw new ValidationError(`${field}[${i}].power`, 'must be a positive integer');
+    total += v.power;
+  }
+  if (total > MAX_TOTAL_VOTING_POWER) throw new ValidationError(field, `total voting power must be <= ${MAX_TOTAL_VOTING_POWER}`);
 }
 
 /**

@@ -14,6 +14,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, write
 import { join } from 'node:path';
 import {
   applyBlock,
+  blockBodyMismatch,
   blockHash,
   createState,
   decode,
@@ -257,6 +258,11 @@ export class ChainStore {
     if (height !== this.height + 1) throw new Error(`append: expected height ${this.height + 1}, got ${height}`);
     const hash = blockHash(block.header);
     if (newState.height !== height || newState.lastBlockHash !== hash) throw new Error('append: state does not match block');
+    // the header hash covers only the header: never persist a body that does not match it
+    // (it would be served to peers, break the tx index and make the log unreplayable)
+    const mismatch = blockBodyMismatch(block);
+    if (mismatch !== null) throw new Error(`append: block body does not match its header (${mismatch})`);
+    if (commit.height !== height || commit.blockHash !== hash) throw new Error('append: commit is not for this block');
     const rec: BlockRecord = { v: 1, height, hash, block, commit, receipts };
     const offset = this.blockLog.append(encodeRecord(rec));
     this.offsets.push(offset);

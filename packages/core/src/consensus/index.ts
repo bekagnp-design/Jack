@@ -11,8 +11,9 @@
 // Safety holds while Byzantine voting power is < 1/3: a correct validator never signs two
 // different votes for the same (height, round, type), locks on a polka and only unlocks on a
 // later polka, and a block is decided only with > 2/3 precommits.
+import { MAX_EVIDENCE_AGE_BLOCKS, MAX_TOTAL_VOTING_POWER } from '../constants.js';
 import { verifyHex, sign, addressFromPubKey, getPublicKey } from '../crypto/index.js';
-import { blockHash, evidenceHash, proposalSigningBytes, voteSigningBytes } from '../encoding/ids.js';
+import { blockBodyMismatch, blockHash, evidenceHash, proposalSigningBytes, voteSigningBytes } from '../encoding/ids.js';
 import { isHex, toHex } from '../bytes.js';
 import type {
   Address,
@@ -123,7 +124,18 @@ export interface EngineStatus {
   self: Address | null;
   /** evidence detected and not yet seen in a committed block */
   pendingEvidence: number;
+  /** verified messages buffered for later heights */
+  bufferedMessages: number;
 }
+
+/**
+ * What the engine made of one network message, so the host can penalise the sender:
+ *  - 'ok': accepted (counted, buffered or decided)
+ *  - 'ignored': harmless but useless (stale height/round, duplicate, unknown signer, full slot)
+ *  - 'invalid': provably bad (bad signature from a known validator, body that does not match its
+ *    header, malformed); an honest peer never sends one, so the host should report the peer
+ */
+export type MessageVerdict = 'ok' | 'ignored' | 'invalid';
 
 export interface ConsensusEngine {
   /** start the first round (schedules timers, proposes if proposer) */
@@ -135,7 +147,7 @@ export interface ConsensusEngine {
    * dedupes, buffers future-height messages (bounded), and ignores anything invalid.
    * `{kind:'commit'}` messages carry a block + commit for catch-up.
    */
-  handleMessage(msg: ConsensusMessage, fromPeer?: string): void;
+  handleMessage(msg: ConsensusMessage, fromPeer?: string): MessageVerdict;
   /** host applied blocks up to `height` by sync; jump to height+1 (pass that block's time if known) */
   syncedTo(height: Height, lastCommit: Commit, blockTimeMs?: number): void;
   status(): EngineStatus;
@@ -154,18 +166,27 @@ export const DEFAULT_TIMEOUTS: ConsensusTimeouts = {
 export const CONSENSUS_LIMITS = {
   /** votes/proposals for rounds further ahead than this are ignored */
   maxRoundsAhead: 64,
-  /** messages for heights h+1 .. h+maxFutureHeights are buffered, later ones dropped */
-  maxFutureHeights: 64,
+  /**
+   * Votes and proposals for heights h+1 .. h+maxFutureHeights are buffered (after their signature
+   * and signer were checked against the current validator set), later ones dropped.
+   */
+  maxFutureHeights: 2,
+  /** proposals for a future height are buffered only for rounds 0 .. this (they carry whole blocks) */
+  maxFutureProposalRound: 8,
+  /** verified catch-up commits (block + commit) are buffered for heights h+1 .. h+this */
+  maxFutureCommitHeights: 32,
   /** total buffered future-height messages */
   maxBufferedMessages: 4096,
   /** detected evidence kept until committed */
   maxPendingEvidence: 256,
+  /** pending evidence per validator (one is enough to make the equivocation accountable) */
+  maxPendingEvidencePerValidator: 4,
   /** evidence included per proposed block */
   maxEvidencePerBlock: 16,
-  /** evidence older than this many blocks is not accepted in a block */
-  maxEvidenceAgeBlocks: 100_000,
-  /** max total voting power for the weighted proposer schedule */
-  maxSchedulePower: 100_000,
+  /** evidence older than this many blocks is not accepted in a block (same rule as the state machine) */
+  maxEvidenceAgeBlocks: MAX_EVIDENCE_AGE_BLOCKS,
+  /** max total voting power for the weighted proposer schedule (the state machine enforces the same bound) */
+  maxSchedulePower: MAX_TOTAL_VOTING_POWER,
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -286,6 +307,12 @@ export function verifyCommit(
   } catch {
     return false;
   }
+}
+
+/** One equivocation = one (validator, height, round, type); the state machine records one evidence per key. */
+export function evidenceKey(ev: Evidence): string {
+  const a = ev.voteA;
+  return `${a.validator}|${a.height}|${a.round}|${a.type}`;
 }
 
 /** Canonical order of the two votes in duplicate-vote evidence (so every detector builds the same bytes). */
@@ -414,11 +441,20 @@ export function createEngine(config: EngineConfig): ConsensusEngine {
   let lastCommit: Commit | null = config.lastCommit;
   let lastBlockTimeMs = config.lastBlockTimeMs ?? 0;
   const timers = new Set<unknown>();
-  /** future-height messages, keyed by height */
+  /** future-height messages (already verified against the current set), keyed by height */
   const future = new Map<Height, ConsensusMessage[]>();
+  /** dedupe keys of the buffered messages, per height */
+  const futureKeys = new Map<Height, Set<string>>();
+  /** buffered votes per (round, type, validator) slot, per height */
+  const futureSlots = new Map<Height, Map<string, number>>();
   let futureCount = 0;
-  const pendingEvidence = new Map<Hash, Evidence>();
-  const knownEvidence = new Set<Hash>();
+  /**
+   * Detected equivocations not yet seen in a committed block, at most one per
+   * (validator, height, round, type) key (the state machine records one per key too).
+   */
+  const pendingEvidence = new Map<string, Evidence>();
+  /** keys already detected (pruned below the current height: older votes are never processed) */
+  const knownEvidence = new Map<string, Height>();
 
   let hs: HeightState = newHeightState(config.height, config.validators);
 
@@ -513,8 +549,25 @@ export function createEngine(config: EngineConfig): ConsensusEngine {
     schedule(timeouts.rebroadcastMs, () => {
       if (hs.height !== h || hs.decision) return;
       for (const o of hs.own) if (o.round >= hs.round - 1) config.onBroadcast(o.msg);
+      relayPolka();
       scheduleRebroadcast();
     });
+  }
+
+  /**
+   * Re-send the prevotes that justify our validBlock (the polka of validRound, signed by others).
+   * A node locked in an old round only moves when it sees a re-proposal WITH its POL prevotes
+   * (L28); peers that missed that round (partition, loss) would otherwise never get them, since
+   * everyone re-sends only its own recent messages. Votes are signed, so relaying is safe.
+   */
+  function relayPolka(): void {
+    if (hs.validRound < 0 || hs.validHash === null) return;
+    const rs = hs.rounds.get(hs.validRound);
+    if (!rs) return;
+    for (const list of rs.prevotes.values()) {
+      const v = list.find((x) => x.blockHash === hs.validHash);
+      if (v && v.validator !== self) config.onBroadcast({ kind: 'vote', vote: v });
+    }
   }
 
   function startRound(r: number): void {
@@ -532,11 +585,12 @@ export function createEngine(config: EngineConfig): ConsensusEngine {
       } else {
         try {
           const timeMs = Math.max(config.now(), lastBlockTimeMs + 1);
-          const ev = [...pendingEvidence.entries()]
-            .sort((a, b) => (a[0] < b[0] ? -1 : 1))
-            .slice(0, CONSENSUS_LIMITS.maxEvidencePerBlock)
-            .map((e) => e[1]);
+          const ev = selectEvidence();
           block = app.createProposalBlock(hs.height, r, timeMs, lastCommit, ev);
+          // evidence the state machine dropped from the block is permanently invalid there
+          // (already recorded, validator gone, too old): forget it so it cannot crowd the pool
+          const included = new Set(block.evidence.map(evidenceKey));
+          for (const e of ev) if (!included.has(evidenceKey(e))) pendingEvidence.delete(evidenceKey(e));
         } catch (e) {
           log('createProposalBlock failed', { error: String(e) });
           block = null;
@@ -550,6 +604,7 @@ export function createEngine(config: EngineConfig): ConsensusEngine {
         const msg: ConsensusMessage = { kind: 'proposal', proposal };
         hs.own.push({ round: r, msg });
         config.onBroadcast(msg);
+        if (polRound >= 0) relayPolka(); // the POL prevotes that let locked peers accept it
       }
     }
     const h = hs.height;
@@ -560,6 +615,38 @@ export function createEngine(config: EngineConfig): ConsensusEngine {
         hs.step = 'prevote';
       }
     });
+  }
+
+  /**
+   * Evidence for the next proposal: only heights strictly below this one and within the age
+   * limit (the same rule computeValidity and the state machine apply), picked round-robin across
+   * validators so one equivocator cannot crowd out another.
+   */
+  function selectEvidence(): Evidence[] {
+    const byVal = new Map<Address, Evidence[]>();
+    for (const ev of pendingEvidence.values()) {
+      const h = ev.voteA.height;
+      if (h >= hs.height || hs.height - h > CONSENSUS_LIMITS.maxEvidenceAgeBlocks) continue;
+      const list = byVal.get(ev.voteA.validator) ?? [];
+      list.push(ev);
+      byVal.set(ev.voteA.validator, list);
+    }
+    const lists = [...byVal.entries()]
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+      .map(([, l]) => l.sort((x, y) => x.voteA.height - y.voteA.height || (evidenceKey(x) < evidenceKey(y) ? -1 : 1)));
+    const out: Evidence[] = [];
+    for (let i = 0; out.length < CONSENSUS_LIMITS.maxEvidencePerBlock; i++) {
+      let any = false;
+      for (const l of lists) {
+        const e = l[i];
+        if (!e) continue;
+        any = true;
+        out.push(e);
+        if (out.length >= CONSENSUS_LIMITS.maxEvidencePerBlock) break;
+      }
+      if (!any) break;
+    }
+    return out;
   }
 
   /** consensus-level + app validity of a block at this height (cached per hash); no time check */
@@ -576,6 +663,8 @@ export function createEngine(config: EngineConfig): ConsensusEngine {
     try {
       const hd = block.header;
       if (hd.chainId !== chainId) return { ok: false, reason: 'chainId' };
+      const mismatch = blockBodyMismatch(block); // defence in depth: callers already checked
+      if (mismatch !== null) return { ok: false, reason: mismatch };
       if (hd.height !== hs.height) return { ok: false, reason: 'height' };
       if (!isNat(hd.round)) return { ok: false, reason: 'round' };
       if (weightedProposerFor(hs.height, hd.round, hs.validators).address !== hd.proposer) {
@@ -776,11 +865,7 @@ export function createEngine(config: EngineConfig): ConsensusEngine {
     hs.decision = { block, hash, round, commit };
     hs.step = 'commit';
     lastBlockTimeMs = block.header.timeMs;
-    for (const ev of block.evidence) {
-      const eh = evidenceHash(ev);
-      pendingEvidence.delete(eh);
-      knownEvidence.add(eh);
-    }
+    for (const ev of block.evidence) pendingEvidence.delete(evidenceKey(ev));
     log('commit', { height, round, hash, viaCatchup });
     clearAllTimers();
     config.onCommit(block, commit);
@@ -800,12 +885,16 @@ export function createEngine(config: EngineConfig): ConsensusEngine {
     const validators = app.validatorsAt(height);
     if (validators.length === 0) throw new Error(`empty validator set at height ${height}`);
     hs = newHeightState(height, validators);
+    for (const [k, h] of knownEvidence) if (h < height) knownEvidence.delete(k);
+    for (const [k, ev] of pendingEvidence) if (height - ev.voteA.height > CONSENSUS_LIMITS.maxEvidenceAgeBlocks) pendingEvidence.delete(k);
     // drop stale buffered heights, take this one's messages
     let replay: ConsensusMessage[] = [];
     for (const k of [...future.keys()]) {
       if (k > height) continue;
       const msgs = future.get(k) ?? [];
       future.delete(k);
+      futureKeys.delete(k);
+      futureSlots.delete(k);
       futureCount -= msgs.length;
       if (k === height) replay = msgs;
     }
@@ -821,9 +910,15 @@ export function createEngine(config: EngineConfig): ConsensusEngine {
 
   // ---- message intake ----------------------------------------------------------
 
-  function bufferFuture(height: Height, msg: ConsensusMessage): void {
-    if (height > hs.height + CONSENSUS_LIMITS.maxFutureHeights) return;
-    if (futureCount >= CONSENSUS_LIMITS.maxBufferedMessages) return;
+  function pushFuture(height: Height, key: string, msg: ConsensusMessage): MessageVerdict {
+    if (futureCount >= CONSENSUS_LIMITS.maxBufferedMessages) return 'ignored';
+    let keys = futureKeys.get(height);
+    if (!keys) {
+      keys = new Set();
+      futureKeys.set(height, keys);
+    }
+    if (keys.has(key)) return 'ignored';
+    keys.add(key);
     let arr = future.get(height);
     if (!arr) {
       arr = [];
@@ -831,6 +926,73 @@ export function createEngine(config: EngineConfig): ConsensusEngine {
     }
     arr.push(msg);
     futureCount++;
+    return 'ok';
+  }
+
+  /**
+   * Buffer a message for a later height, but only after checking it the way it will be checked
+   * at that height, against the CURRENT validator set (normally the next one too; after a set
+   * change honest messages that fail this are re-sent by the rebroadcast / re-requested by sync).
+   * Nothing unsigned or unverified is kept: an attacker cannot park memory here.
+   */
+  function bufferFuture(height: Height, msg: ConsensusMessage): MessageVerdict {
+    if (msg.kind === 'vote') {
+      if (height > hs.height + CONSENSUS_LIMITS.maxFutureHeights) return 'ignored';
+      const v = msg.vote;
+      if (v.type !== 'prevote' && v.type !== 'precommit') return 'invalid';
+      if (!isNat(v.round) || v.round > CONSENSUS_LIMITS.maxRoundsAhead) return 'ignored';
+      if (v.blockHash !== null && !isHash(v.blockHash)) return 'invalid';
+      if (typeof v.sig !== 'string' || typeof v.validator !== 'string') return 'invalid';
+      const val = hs.byAddr.get(v.validator);
+      if (!val) return 'ignored';
+      const slot = `v/${v.round}/${v.type}/${v.validator}`;
+      const voteKey = `${slot}/${v.blockHash ?? 'nil'}`;
+      const keys = futureKeys.get(height);
+      if (keys?.has(voteKey)) return 'ignored';
+      if ((futureSlots.get(height)?.get(slot) ?? 0) >= MAX_VOTES_PER_SLOT) return 'ignored';
+      if (!verifySig(v.sig, voteSigningBytes({ chainId, type: v.type, height: v.height, round: v.round, blockHash: v.blockHash }), val.pubKey)) {
+        return 'invalid';
+      }
+      const res = pushFuture(height, voteKey, msg);
+      if (res === 'ok') {
+        let slots = futureSlots.get(height);
+        if (!slots) {
+          slots = new Map();
+          futureSlots.set(height, slots);
+        }
+        slots.set(slot, (slots.get(slot) ?? 0) + 1);
+      }
+      return res;
+    }
+    if (msg.kind === 'proposal') {
+      if (height > hs.height + CONSENSUS_LIMITS.maxFutureHeights) return 'ignored';
+      const p = msg.proposal;
+      if (!isNat(p.round) || p.round > CONSENSUS_LIMITS.maxFutureProposalRound) return 'ignored';
+      if (!Number.isSafeInteger(p.polRound) || p.polRound < -1 || p.polRound >= p.round) return 'invalid';
+      if (futureKeys.get(height)?.has(`p/${p.round}`)) return 'ignored';
+      const expected = weightedProposerFor(height, p.round, hs.validators);
+      if (p.proposer !== expected.address) return 'ignored';
+      const block = p.block;
+      if (!block || typeof block !== 'object' || !block.header || block.header.height !== height) return 'invalid';
+      const hash = blockHash(block.header);
+      if (!verifySig(p.sig, proposalSigningBytes({ chainId, height: p.height, round: p.round, polRound: p.polRound, blockHash: hash }), expected.pubKey)) {
+        return 'invalid';
+      }
+      if (blockBodyMismatch(block) !== null) return 'invalid';
+      return pushFuture(height, `p/${p.round}`, msg);
+    }
+    if (msg.kind === 'commit') {
+      if (height > hs.height + CONSENSUS_LIMITS.maxFutureCommitHeights) return 'ignored';
+      if (futureKeys.get(height)?.has('c')) return 'ignored';
+      const { block, commit } = msg;
+      if (!block || !block.header || !commit || block.header.height !== height) return 'invalid';
+      const hash = blockHash(block.header);
+      if (hash !== commit.blockHash) return 'invalid';
+      if (!verifyCommit(chainId, commit, hs.validators, { height, blockHash: hash }, verifySig)) return 'ignored';
+      if (blockBodyMismatch(block) !== null) return 'invalid';
+      return pushFuture(height, 'c', msg);
+    }
+    return 'invalid';
   }
 
   function roundInWindow(r: number): boolean {
@@ -843,21 +1005,29 @@ export function createEngine(config: EngineConfig): ConsensusEngine {
     roundState(p.round).seen.add(p.proposer);
   }
 
-  function onProposal(p: Proposal): void {
-    if (!roundInWindow(p.round)) return;
-    if (!Number.isSafeInteger(p.polRound) || p.polRound < -1 || p.polRound >= p.round) return;
+  function onProposal(p: Proposal): MessageVerdict {
+    if (!roundInWindow(p.round)) return 'ignored';
+    if (!Number.isSafeInteger(p.polRound) || p.polRound < -1 || p.polRound >= p.round) return 'invalid';
     const expected = weightedProposerFor(hs.height, p.round, hs.validators);
-    if (p.proposer !== expected.address) return;
-    if (hs.proposals.has(p.round)) return; // first valid proposal per round wins
+    if (p.proposer !== expected.address) return 'ignored';
+    if (hs.proposals.has(p.round)) return 'ignored'; // first valid proposal per round wins
     const block = p.block;
-    if (!block || typeof block !== 'object' || !block.header) return;
+    if (!block || typeof block !== 'object' || !block.header) return 'invalid';
     const hash = blockHash(block.header);
     if (!verifySig(p.sig, proposalSigningBytes({ chainId, height: p.height, round: p.round, polRound: p.polRound, blockHash: hash }), expected.pubKey)) {
-      return;
+      return 'invalid';
     }
-    if (block.header.height !== hs.height || !isNat(block.header.round)) return;
-    if (p.polRound === -1 ? block.header.round !== p.round : block.header.round > p.polRound) return;
+    if (block.header.height !== hs.height || !isNat(block.header.round)) return 'invalid';
+    if (p.polRound === -1 ? block.header.round !== p.round : block.header.round > p.polRound) return 'invalid';
+    // The proposer signs the header hash only: a relay can swap the body. Never let a body that
+    // does not match its header into hs.blocks / the validity cache keyed by that hash.
+    const mismatch = blockBodyMismatch(block);
+    if (mismatch !== null) {
+      log('dropped proposal: body does not match header', { height: hs.height, round: p.round, reason: mismatch });
+      return 'invalid';
+    }
     acceptProposal(p, hash);
+    return 'ok';
   }
 
   function addVote(v: Vote, own: boolean): void {
@@ -866,8 +1036,9 @@ export function createEngine(config: EngineConfig): ConsensusEngine {
     const list = slot.get(v.validator);
     if (list) {
       if (own || list.some((x) => x.blockHash === v.blockHash)) return;
-      reportEquivocation(list[0] as Vote, v);
+      // a full slot ignores further conflicting votes: one evidence per (h, r, type) is enough
       if (list.length >= MAX_VOTES_PER_SLOT) return;
+      reportEquivocation(list[0] as Vote, v);
       list.push(v);
     } else {
       slot.set(v.validator, [v]);
@@ -880,44 +1051,59 @@ export function createEngine(config: EngineConfig): ConsensusEngine {
     }
   }
 
-  function onVote(v: Vote): void {
-    if (v.type !== 'prevote' && v.type !== 'precommit') return;
-    if (!roundInWindow(v.round)) return;
-    if (v.blockHash !== null && !isHash(v.blockHash)) return;
-    if (typeof v.sig !== 'string' || typeof v.validator !== 'string') return;
+  function onVote(v: Vote): MessageVerdict {
+    if (v.type !== 'prevote' && v.type !== 'precommit') return 'invalid';
+    if (!roundInWindow(v.round)) return 'ignored';
+    if (v.blockHash !== null && !isHash(v.blockHash)) return 'invalid';
+    if (typeof v.sig !== 'string' || typeof v.validator !== 'string') return 'invalid';
     const val = hs.byAddr.get(v.validator);
-    if (!val) return;
+    if (!val) return 'ignored';
     const rs = hs.rounds.get(v.round);
     const prior = rs ? (v.type === 'prevote' ? rs.prevotes : rs.precommits).get(v.validator) : undefined;
-    if (prior && prior.some((x) => x.blockHash === v.blockHash)) return; // already counted for this block (or nil)
+    if (prior && prior.some((x) => x.blockHash === v.blockHash)) return 'ignored'; // already counted for this block (or nil)
+    if (prior && prior.length >= MAX_VOTES_PER_SLOT) return 'ignored'; // full slot: no signature work
     if (!verifySig(v.sig, voteSigningBytes({ chainId, type: v.type, height: v.height, round: v.round, blockHash: v.blockHash }), val.pubKey)) {
-      return;
+      return 'invalid';
     }
     addVote(v, false);
+    return 'ok';
   }
 
   function reportEquivocation(a: Vote, b: Vote): void {
     const ev = makeDuplicateVoteEvidence(a, b);
-    const eh = evidenceHash(ev);
-    if (knownEvidence.has(eh)) return;
-    knownEvidence.add(eh);
-    if (pendingEvidence.size < CONSENSUS_LIMITS.maxPendingEvidence) pendingEvidence.set(eh, ev);
+    const key = evidenceKey(ev);
+    if (knownEvidence.has(key)) return;
+    knownEvidence.set(key, a.height);
+    if (pendingEvidence.size < CONSENSUS_LIMITS.maxPendingEvidence) {
+      let mine = 0;
+      for (const e of pendingEvidence.values()) if (e.voteA.validator === a.validator) mine++;
+      if (mine < CONSENSUS_LIMITS.maxPendingEvidencePerValidator) pendingEvidence.set(key, ev);
+    }
     log('equivocation', { validator: a.validator, height: a.height, round: a.round, type: a.type });
     config.onEvidence?.(ev);
   }
 
-  function onCommitMsg(block: Block, commit: Commit): void {
-    if (hs.decision) return;
-    if (!block || !block.header || !commit || commit.height !== hs.height || block.header.height !== hs.height) return;
+  function onCommitMsg(block: Block, commit: Commit): MessageVerdict {
+    if (hs.decision) return 'ignored';
+    if (!block || !block.header || !commit || commit.height !== hs.height || block.header.height !== hs.height) return 'invalid';
     const hash = blockHash(block.header);
-    if (hash !== commit.blockHash) return;
-    if (!verifyCommit(chainId, commit, hs.validators, { height: hs.height, blockHash: hash }, verifySig)) return;
-    if (!hs.blocks.has(hash)) hs.blocks.set(hash, block);
-    if (!blockValid(block, hash)) {
-      log('catch-up commit for a block we consider invalid', { height: hs.height, hash });
-      return;
+    if (hash !== commit.blockHash) return 'invalid';
+    if (!verifyCommit(chainId, commit, hs.validators, { height: hs.height, blockHash: hash }, verifySig)) return 'invalid';
+    // the commit signs the header hash only: check the body before it can be cached or decided
+    const mismatch = blockBodyMismatch(block);
+    if (mismatch !== null) {
+      log('dropped catch-up block: body does not match header', { height: hs.height, reason: mismatch });
+      return 'invalid';
     }
-    decide(block, hash, commit.round, commit, true);
+    if (!hs.blocks.has(hash)) hs.blocks.set(hash, block);
+    const known = hs.blocks.get(hash) as Block;
+    if (!blockValid(known, hash)) {
+      log('catch-up commit for a block we consider invalid', { height: hs.height, hash });
+      return 'ignored';
+    }
+    // decide the body that was validated, never the one in this message
+    decide(known, hash, commit.round, commit, true);
+    return 'ok';
   }
 
   function msgHeight(msg: ConsensusMessage): number | null {
@@ -934,17 +1120,15 @@ export function createEngine(config: EngineConfig): ConsensusEngine {
   }
 
   /** route one message without running the rules */
-  function ingest(msg: ConsensusMessage): void {
+  function ingest(msg: ConsensusMessage): MessageVerdict {
     const h = msgHeight(msg);
-    if (!isNat(h)) return;
-    if (h > hs.height) {
-      bufferFuture(h, msg);
-      return;
-    }
-    if (h < hs.height) return;
-    if (msg.kind === 'proposal') onProposal(msg.proposal);
-    else if (msg.kind === 'vote') onVote(msg.vote);
-    else if (msg.kind === 'commit') onCommitMsg(msg.block, msg.commit);
+    if (!isNat(h)) return 'invalid';
+    if (h > hs.height) return bufferFuture(h, msg);
+    if (h < hs.height) return 'ignored';
+    if (msg.kind === 'proposal') return onProposal(msg.proposal);
+    if (msg.kind === 'vote') return onVote(msg.vote);
+    if (msg.kind === 'commit') return onCommitMsg(msg.block, msg.commit);
+    return 'invalid';
   }
 
   return {
@@ -959,15 +1143,18 @@ export function createEngine(config: EngineConfig): ConsensusEngine {
       stopped = true;
       clearAllTimers();
     },
-    handleMessage(msg: ConsensusMessage, fromPeer?: string): void {
-      if (stopped || msg === null || typeof msg !== 'object') return;
+    handleMessage(msg: ConsensusMessage, fromPeer?: string): MessageVerdict {
+      if (stopped) return 'ignored';
+      if (msg === null || typeof msg !== 'object') return 'invalid';
+      let verdict: MessageVerdict;
       try {
-        ingest(msg);
+        verdict = ingest(msg);
       } catch (e) {
         log('dropped malformed message', { fromPeer: fromPeer ?? null, error: String(e) });
-        return;
+        return 'invalid';
       }
       if (started) pump();
+      return verdict;
     },
     syncedTo(height: Height, commit: Commit, blockTimeMs?: number): void {
       if (stopped || !isNat(height) || height < hs.height || commit.height !== height) return;
@@ -976,6 +1163,8 @@ export function createEngine(config: EngineConfig): ConsensusEngine {
         if (k > height) continue;
         futureCount -= future.get(k)?.length ?? 0;
         future.delete(k);
+        futureKeys.delete(k);
+        futureSlots.delete(k);
       }
       enterHeight(height + 1, commit);
     },
@@ -990,6 +1179,7 @@ export function createEngine(config: EngineConfig): ConsensusEngine {
         validBlockHash: hs.validHash,
         self,
         pendingEvidence: pendingEvidence.size,
+        bufferedMessages: futureCount,
       };
     },
   };

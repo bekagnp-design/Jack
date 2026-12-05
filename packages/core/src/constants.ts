@@ -23,6 +23,16 @@ export const SIGNATURE_BYTES = 64;
 export const HASH_BYTES = 32;
 
 /**
+ * Validator-set bounds shared by the state machine (genesis + validator_set_change) and the
+ * consensus engine (weighted proposer schedule). A set the state accepts must be schedulable,
+ * otherwise activating it halts every engine.
+ */
+export const MAX_TOTAL_VOTING_POWER = 100_000;
+export const MAX_VALIDATORS = 150;
+/** Equivocation evidence older than this many blocks is not accepted in a block (state + consensus). */
+export const MAX_EVIDENCE_AGE_BLOCKS = 100_000;
+
+/**
  * Domain-separation tags. Every hash/signature is over `utf8(tag) || 0x00 || payload`
  * (see `domainBytes` in encoding). Never reuse a tag for a different payload type.
  */

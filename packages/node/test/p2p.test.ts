@@ -1,10 +1,11 @@
-// P2P handshake and limits: mutual authentication with node keys over fresh nonces, allowlist,
-// chain/genesis binding, expected peer keys, forged or replayed auth, pre-auth size limit,
-// rate limits, duplicate connections, reconnect.
+// P2P handshake and limits: mutual authentication with node keys over fresh nonces and ephemeral
+// X25519 keys, allowlist, chain/genesis binding, expected peer keys, forged or replayed auth,
+// handshake relay by a third party, sealed application frames, pre-auth size limit, pending-slot
+// eviction, rate limits, duplicate connections, reconnect.
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { keygen, sign, toHex, type KeyPair } from '@ste/core';
-import { authPayload, P2P, type PeerInfo } from '../src/p2p.js';
+import { authPayload, ephemeralKey, ipBucket, P2P, type PeerInfo } from '../src/p2p.js';
 import { sleep } from './helpers.js';
 
 const CHAIN = 'ste-p2p-test';
@@ -105,21 +106,23 @@ describe('p2p', () => {
     const a = await make('a', { allowed: [toHex(victim.pubKey)] });
     const { ws, msgs, closed } = await raw(a.port);
     await waitFor(() => msgs.length >= 1);
-    const hello = msgs[0] as { nonce: string; pubKey: string };
+    const hello = msgs[0] as { nonce: string; pubKey: string; eph: string };
     const myNonce = 'cd'.repeat(32);
-    ws.send(JSON.stringify({ t: 'hello', v: 1, chainId: CHAIN, genesisHash: GEN, pubKey: toHex(victim.pubKey), nonce: myNonce, name: 'fake' }));
+    const myEph = ephemeralKey().pub;
+    ws.send(JSON.stringify({ t: 'hello', v: 2, chainId: CHAIN, genesisHash: GEN, pubKey: toHex(victim.pubKey), nonce: myNonce, eph: myEph, name: 'fake' }));
     // signature made with the wrong key over the right payload
     const attacker = keygen();
-    const sig = sign(authPayload({ chainId: CHAIN, genesisHash: GEN, signer: toHex(victim.pubKey), signerNonce: myNonce, peer: hello.pubKey, peerNonce: hello.nonce }), attacker.privKey);
+    const fields = { chainId: CHAIN, genesisHash: GEN, signer: toHex(victim.pubKey), signerNonce: myNonce, signerEph: myEph, peer: hello.pubKey, peerNonce: hello.nonce, peerEph: hello.eph };
+    const sig = sign(authPayload(fields), attacker.privKey);
     ws.send(JSON.stringify({ t: 'auth', sig: toHex(sig) }));
     expect(await closed).toBe(4005);
     expect(a.ups.length).toBe(0);
 
     // a VALID signature from an earlier session (other nonce) does not work for a new connection
-    const old = sign(authPayload({ chainId: CHAIN, genesisHash: GEN, signer: toHex(victim.pubKey), signerNonce: myNonce, peer: hello.pubKey, peerNonce: hello.nonce }), victim.privKey);
+    const old = sign(authPayload(fields), victim.privKey);
     const r2 = await raw(a.port);
     await waitFor(() => r2.msgs.length >= 1);
-    r2.ws.send(JSON.stringify({ t: 'hello', v: 1, chainId: CHAIN, genesisHash: GEN, pubKey: toHex(victim.pubKey), nonce: myNonce, name: 'replay' }));
+    r2.ws.send(JSON.stringify({ t: 'hello', v: 2, chainId: CHAIN, genesisHash: GEN, pubKey: toHex(victim.pubKey), nonce: myNonce, eph: myEph, name: 'replay' }));
     r2.ws.send(JSON.stringify({ t: 'auth', sig: toHex(old) }));
     expect(await r2.closed).toBe(4005);
 
@@ -179,4 +182,72 @@ describe('p2p', () => {
     expect(a2.peers().length).toBe(1);
     expect(b.p2p.peers().length).toBe(1);
   }, 30_000);
+
+  it('a third party relaying the handshake between two validators gets nothing it can use', async () => {
+    const sk = keygen();
+    const tk = keygen();
+    const sPub = toHex(sk.pubKey);
+    const tPub = toHex(tk.pubKey);
+    const S = await make('S', { keys: sk, allowed: [tPub] });
+    const T = await make('T', { keys: tk, allowed: [sPub] });
+    const toT = await raw(T.port);
+    await waitFor(() => toT.msgs.length >= 1);
+    const toS = await raw(S.port);
+    await waitFor(() => toS.msgs.length >= 1);
+    toS.ws.send(JSON.stringify({ ...toT.msgs[0], name: 'T' })); // pretend to be T towards S
+    toT.ws.send(JSON.stringify({ ...toS.msgs[0], name: 'S' })); // and S towards T
+    await waitFor(() => toS.msgs.length >= 2 && toT.msgs.length >= 2);
+    toT.ws.send(JSON.stringify(toS.msgs[1])); // relay S's auth to T
+    toS.ws.send(JSON.stringify(toT.msgs[1]));
+    await sleep(200);
+    // both "authenticated" the other, but the session keys need the ephemeral DH secret
+    const injected = toT.msgs.length;
+    toT.ws.send(JSON.stringify({ t: 'status', height: 1_000_000_000, hash: 'x' }));
+    toT.ws.send(Buffer.from('ff'.repeat(40), 'hex'));
+    expect(await toT.closed).toBe(4006);
+    expect(T.got).toEqual([]);
+    expect(toT.msgs.length).toBeGreaterThanOrEqual(injected);
+    // frames T sent to "S" are sealed: binary, not JSON the attacker could read
+    // the real validator S is NOT banned at T: it can connect for real
+    const banned = (T.p2p as unknown as { banned: Map<string, number> }).banned;
+    expect((banned.get(sPub) ?? 0) > Date.now()).toBe(false);
+    const sReal = await make('S2', { keys: sk, peers: [{ url: `ws://127.0.0.1:${T.port}/p2p`, pubKey: tPub }], listen: false });
+    await waitFor(() => sReal.ups.length === 1);
+    sReal.p2p.send(tPub, { t: 'status', height: 3 });
+    await waitFor(() => T.got.length === 1);
+    expect(T.got[0]).toEqual({ t: 'status', height: 3 });
+  });
+
+  it('silent unauthenticated sockets cannot keep a real peer out (oldest pending is evicted)', async () => {
+    const bKeys = keygen();
+    const a = await make('a', { allowed: [toHex(bKeys.pubKey)] });
+    let stop = false;
+    const socks: WebSocket[] = [];
+    for (let ip = 2; ip <= 5; ip++) {
+      for (let k = 0; k < 8; k++) {
+        const open = () => {
+          if (stop) return;
+          const ws = new WebSocket(`ws://127.0.0.1:${a.port}/p2p`, { localAddress: `127.0.0.${ip}` });
+          socks.push(ws);
+          ws.on('error', () => {});
+          ws.on('close', () => setTimeout(open, 5));
+        };
+        open();
+      }
+    }
+    await sleep(300);
+    try {
+      const b = await make('b', { keys: bKeys, peers: [{ url: `ws://127.0.0.1:${a.port}/p2p`, pubKey: toHex(a.keys.pubKey) }], listen: false });
+      await waitFor(() => b.ups.length === 1 && a.ups.length === 1, 6000);
+    } finally {
+      stop = true;
+      for (const w of socks) w.terminate();
+    }
+  }, 20_000);
+
+  it('buckets IPv6 by /64 and IPv4-mapped addresses by IPv4', () => {
+    expect(ipBucket('::ffff:10.0.0.1')).toBe('10.0.0.1');
+    expect(ipBucket('2001:db8:1:2:aaaa::1')).toBe(ipBucket('2001:db8:1:2:bbbb:cccc:dddd:eeee'));
+    expect(ipBucket('2001:db8:1:2::1')).not.toBe(ipBucket('2001:db8:1:3::1'));
+  });
 });

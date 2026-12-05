@@ -465,7 +465,7 @@ describe('engine: Tendermint rules (validator `me`, others signed by the test)',
     // a third conflicting vote is neither stored nor double-reported
     const fake = 'ef'.repeat(32);
     t.engine.handleMessage({ kind: 'vote', vote: t.vote(bad, 'prevote', 0, fake) });
-    expect(t.evidence.length).toBe(2); // (null, fake) is a new pair -> new evidence
+    expect(t.evidence.length).toBe(1); // the slot is full: ignored before any signature work, no new evidence
     expect(t.engine.status().lockedRound).toBe(-1); // me + bad = 2 < quorum
     // the equivocator's h0 vote counts toward h0 (safe: two same-round quorums would need > 1/3 equivocators)
     t.engine.handleMessage({ kind: 'vote', vote: t.vote(t.others[1]!, 'prevote', 0, h0) });

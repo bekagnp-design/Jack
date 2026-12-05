@@ -182,6 +182,24 @@ export function evidenceRootOf(evidence: readonly Evidence[]): Hash {
   return merkleRoot(evidence.map(evidenceHash));
 }
 
+/**
+ * Does the block body (txs, evidence, lastCommit) match the roots in its header? The header
+ * hash (what proposals and commits sign) covers only the header, so every holder of a block
+ * object must check this before trusting the body. Returns null when it matches, else the
+ * mismatching part. Never throws (malformed bodies report 'malformed body').
+ */
+export function blockBodyMismatch(block: { header: BlockHeader; txs: readonly SignedTx[]; evidence: readonly Evidence[]; lastCommit: Commit | null }): string | null {
+  try {
+    if (!Array.isArray(block.txs) || !Array.isArray(block.evidence)) return 'malformed body';
+    if (block.header.txRoot !== txRootOf(block.txs)) return 'txRoot mismatch';
+    if (block.header.evidenceRoot !== evidenceRootOf(block.evidence)) return 'evidenceRoot mismatch';
+    if (block.header.lastCommitHash !== commitHash(block.lastCommit)) return 'lastCommitHash mismatch';
+    return null;
+  } catch {
+    return 'malformed body';
+  }
+}
+
 function pubKeyHexOf(privKey: Uint8Array): string {
   return toHex(getPublicKey(privKey));
 }

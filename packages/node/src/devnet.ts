@@ -144,9 +144,10 @@ export function generateDevnet(opts: DevnetOptions): DevnetLayout {
     c.keyFile = isRpcNode ? '../keys/rpc-node.json' : `../keys/validator-${idx}.json`;
     c.p2p.host = host;
     c.p2p.port = Number(new URL(node.p2pUrl.replace(/^ws/, 'http')).port);
-    // full mesh: validator i dials validators < i (the others dial it), the RPC node dials every
-    // validator; validators accept the RPC node's key as a trusted peer
-    c.p2p.peers = nodes.filter((o) => o.mode === 'validator' && o.name !== node.name && (isRpcNode || idx > nodes.indexOf(o))).map((o) => ({ url: o.p2pUrl, pubKey: o.pubKey, name: o.name }));
+    // full mesh, dialed from BOTH ends: every node dials every validator (the p2p layer keeps one
+    // connection per pair), so a link comes back even if one side's listener is unreachable or
+    // flooded; validators accept the RPC node's key as a trusted peer
+    c.p2p.peers = nodes.filter((o) => o.mode === 'validator' && o.name !== node.name).map((o) => ({ url: o.p2pUrl, pubKey: o.pubKey, name: o.name }));
     c.p2p.trustedPeers = isRpcNode ? [] : [rpcKey.pubKey];
     c.rpc.host = host;
     c.rpc.port = Number(new URL(node.rpcUrl).port);

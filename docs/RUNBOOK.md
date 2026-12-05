@@ -114,8 +114,12 @@ genesis validator set (or added later by a `validator_set_change` governance tx)
 | `double-sign prevented` warning | expected once after a validator crash mid-height |
 
 ## 5. Production gaps (do NOT run real value on v0.1)
-- Validator keys are plain files: use an HSM / remote signer. p2p is plain `ws://`: use TLS (wss) or a
-  private network; messages are authenticated (signed handshake, signed votes/txs) but not encrypted.
+- Validator keys are plain files: use an HSM / remote signer. p2p runs over plain `ws://` but every
+  session is bound by an ephemeral X25519 key exchange signed with the node keys, and every frame
+  after the handshake is sealed (ChaCha20-Poly1305), so relaying or injecting frames gets an
+  attacker nothing. Still: **firewall the validator p2p ports to the known peer IPs** (or put
+  validators behind sentry nodes) so strangers cannot even open sockets; list each peer in
+  `p2p.peers` on BOTH sides of a pair so either end can re-establish the link.
 - Put the RPC behind a reverse proxy with TLS and its own limits; the node trusts the socket IP only.
 - In-memory tx/address indexes and full-log scans on start are fine for a testnet, not for years of blocks.
 - An external security audit of the chain is required before any launch (scope: [SECURITY.md](SECURITY.md) §6).
