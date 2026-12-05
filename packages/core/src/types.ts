@@ -109,6 +109,42 @@ export interface ModerationParams {
   rulesHash: Hash;
 }
 
+/**
+ * "Proof of Taste" mining (docs/SYSTEM.md CHANGE 5 Dec 2026, supersedes the genesis allocation,
+ * welcome bonus, fixed per-action STE amounts and the 400M-pool emission).
+ * Points are plain integers; the epoch pot is split by `*Percent` and each share is paid
+ * pro rata to (points x seniority weight).
+ */
+export interface PointParams {
+  /** scroller: each counted vote */
+  vote: number; // 1
+  /** scroller: early spotter (liked among first `rewards.spotterWindow` voters), highest tier only */
+  spotterTop100: number; // 20
+  spotterTop10: number; // 200
+  spotterTop1: number; // 1,000
+  /** scroller: dislike on a post that ends in the bottom `rewards.bottomPercent`% */
+  correctDislike: number; // 5
+  /** creator: per like received on a visible post */
+  creatorPerLike: number; // 2
+  /** creator: post rank <= 10 / rank 1 (highest only) */
+  creatorTop10: number; // 500
+  creatorTop1: number; // 5,000
+  /** validator: per precommit signature included in the epoch's commit certificates */
+  validatorPerSig: number; // 1
+}
+
+export interface MiningParams {
+  /** subsidy of every block before any halving, base units. R0 = floor(500M STE / 63,115,200) */
+  blockSubsidy: Amount; // 7_922_021_953n
+  /** subsidy halves (integer right shift) every this many blocks: 4 years of 2 s blocks */
+  halvingIntervalBlocks: number; // 63_115_200
+  /** daily pot split; must sum to 100 */
+  scrollersPercent: number; // 45
+  creatorsPercent: number; // 40
+  validatorsPercent: number; // 15
+  points: PointParams;
+}
+
 export interface ChainParams {
   /** target block time (proposer timestamps are validated against it, state never reads a clock) */
   blockTimeMs: number; // 2000
@@ -137,6 +173,8 @@ export interface ChainParams {
   rewards: RewardParams;
   seniority: SeniorityParams;
   moderation: ModerationParams;
+  /** Proof of Taste mining (added 2026-12-05, see ARCHITECTURE.md section 9) */
+  mining: MiningParams;
 }
 
 /** Deep-partial overrides for params (simulator / tests). */
@@ -192,9 +230,11 @@ export interface GenesisConfig {
   /** moderation-oracle pubkeys allowed to send `moderation_flag` */
   moderationOracles: PubKeyHex[];
   governance: GovernanceConfig;
-  /** the 5 non-pool allocations (40% pool is `rewardsPool`, not an account) */
+  /**
+   * Proof of Taste (100% mined, no premine): MUST be empty. Kept for wire compatibility.
+   */
   allocations: GenesisAllocation[];
-  /** module balance, not an account. sum(allocations incl. vesting) + rewardsPool == TOTAL_SUPPLY */
+  /** Proof of Taste: MUST be 0n (everything is mined block by block). */
   rewardsPool: Amount;
 }
 
@@ -498,7 +538,9 @@ export type RewardKind =
   | 'correct_dislike'
   | 'creator_like'
   | 'creator_top10'
-  | 'creator_top1';
+  | 'creator_top1'
+  /** Proof of Taste: validator share, 1 point per included precommit signature */
+  | 'validator';
 
 export interface RewardEntry {
   address: Address;
@@ -508,6 +550,20 @@ export interface RewardEntry {
   postId: Hash | null;
   /** null = immediately available; else vests until this height */
   unlockHeight: Height | null;
+  /** Proof of Taste: raw points of this entry (before seniority weight) */
+  points?: number;
+  /** Proof of Taste: seniority weight in percent applied to `points` (100 or youngWeightPercent) */
+  weightPercent?: number;
+}
+
+/** Proof of Taste: one share of the epoch pot (scrollers / creators / validators). */
+export interface PotShare {
+  /** floor(pot * percent / 100) */
+  share: Amount;
+  /** sum over entries of points * weightPercent (a full-weight point counts 100) */
+  weightedPoints: number;
+  /** actually paid from this share (<= share); the rest rolls over */
+  paid: Amount;
 }
 
 export interface RankedPost {
@@ -539,6 +595,14 @@ export interface EpochResult {
   paidTotal: Amount;
   /** canonical order: by address asc, then kind asc, then postId asc */
   rewards: RewardEntry[];
+  /** Proof of Taste: pot before payout (= rollover from earlier epochs + minted this epoch) */
+  pot?: Amount;
+  /** Proof of Taste: block subsidies minted during this epoch */
+  minted?: Amount;
+  /** Proof of Taste: pool left after payout, rolls over into the next epoch's pot */
+  rollover?: Amount;
+  /** Proof of Taste: the 45/40/15 split */
+  split?: { scrollers: PotShare; creators: PotShare; validators: PotShare };
 }
 
 /** Everything computeEpochRewards needs. Pure input, no state handle. */
@@ -555,6 +619,10 @@ export interface EpochRewardInput {
   votes: Map<Hash, PostVote[]>;
   /** joinedHeight of every author/voter that appears in posts/votes */
   joinedHeights: Map<Address, Height>;
+  /** Proof of Taste: precommit signatures per validator address included during this epoch */
+  validatorPoints?: Map<Address, number>;
+  /** Proof of Taste: subsidies minted during this epoch (informational, part of rewardsPool) */
+  minted?: Amount;
 }
 
 // ---------------------------------------------------------------------------
@@ -671,7 +739,12 @@ export interface ChainState {
   lastBlockTimeMs: number;
   /** current epoch = epochOf(height + 1) */
   epoch: Epoch;
+  /**
+   * Proof of Taste: total MINTED so far (block subsidies; 0 at genesis), never above TOTAL_SUPPLY
+   * (the hard cap). Invariant: sum(balance + vesting + staked) + rewardsPool + burned == totalSupply.
+   */
   totalSupply: Amount;
+  /** Proof of Taste: minted but not yet distributed (current epoch pot incl. rollover) */
   rewardsPool: Amount;
   /** cumulative burned fees */
   burned: Amount;
@@ -694,6 +767,11 @@ export interface ChainState {
   epochResults: EpochResult[];
   /** recorded misbehaviour (no slashing in v0.1) */
   evidence: Evidence[];
+  /**
+   * Proof of Taste: precommit signatures per validator address included (via block.lastCommit)
+   * in blocks of the current epoch. Reset at epoch end. (added 2026-12-05)
+   */
+  validatorPoints: Map<Address, number>;
 }
 
 /** Deterministic context of the block being applied. */

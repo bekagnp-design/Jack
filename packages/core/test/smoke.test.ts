@@ -54,7 +54,8 @@ describe('@ste/core smoke', () => {
   it('params: defaults follow SYSTEM.md, test params override deeply', () => {
     const d = core.defaultParams();
     expect(d.epochLengthBlocks).toBe(43_200);
-    expect(d.rewards.welcomeBonus).toBe(1_000n * core.STE);
+    expect(d.rewards.welcomeBonus).toBe(0n); // Proof of Taste: no welcome bonus
+    expect(d.mining.blockSubsidy).toBe(7_922_021_953n);
     expect(d.rewards.year1EmissionBudget).toBe(200_000_000n * core.STE);
     expect(d.stakingEnabled).toBe(false);
     const t = core.testParams();

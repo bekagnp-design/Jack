@@ -7,7 +7,10 @@ export const STE_TICKER = 'STE';
 export const STE_DECIMALS = 9;
 /** 1 STE in base units (10^9). All amounts are bigint base units. */
 export const STE = 1_000_000_000n;
-/** Fixed total supply: 1,000,000,000 STE, created at genesis, never minted again. */
+/**
+ * Hard cap: 1,000,000,000 STE. Proof of Taste: nothing exists at genesis; block subsidies are
+ * mined with a 4-year halving and the total ever minted stays just below this cap.
+ */
 export const TOTAL_SUPPLY = 1_000_000_000n * STE;
 
 /** Bech32m human-readable part of addresses: `ste1...`. */

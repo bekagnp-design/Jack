@@ -1,5 +1,12 @@
 // OWNER: core-chain agent (buildGenesis, validateGenesis). params.ts is scaffold-owned.
-import { NotImplementedError } from '../errors.js';
+//
+// Proof of Taste (docs/SYSTEM.md CHANGE 5 Dec 2026): 100% mined, NO premine. Genesis holds zero
+// token balances: no allocations, empty rewards pool. Validators, registrars, moderation oracles
+// and governance keys are listed but own nothing. STE comes into existence only as block subsidies.
+import { TOTAL_SUPPLY } from '../constants.js';
+import { addressFromPubKey } from '../crypto/index.js';
+import { ValidationError } from '../errors.js';
+import { maxMintable } from '../rewards/index.js';
 import type {
   Address,
   AllocationLabel,
@@ -9,10 +16,15 @@ import type {
   PubKeyHex,
   ValidatorInfo,
 } from '../types.js';
+import { validateGenesisShape } from '../validate/index.js';
+import { defaultParams, mergeParams } from './params.js';
 
 export * from './params.js';
 
-/** Genesis split in percent of TOTAL_SUPPLY (docs/SYSTEM.md). Sums to 100. */
+/**
+ * SUPERSEDED by Proof of Taste (no premine): the pre-CHANGE genesis split, kept only for
+ * reference/wire compatibility. buildGenesis allocates NOTHING.
+ */
 export const ALLOCATION_PERCENT: Readonly<Record<AllocationLabel, number>> = {
   rewards_pool: 40,
   team: 15,
@@ -21,6 +33,9 @@ export const ALLOCATION_PERCENT: Readonly<Record<AllocationLabel, number>> = {
   treasury_community: 15,
   partners_airdrops: 5,
 };
+
+/** Proof of Taste daily pot split in percent (scrollers / creators / validators). */
+export const MINING_SPLIT_PERCENT = { scrollers: 45, creators: 40, validators: 15 } as const;
 
 export type NonPoolAllocationLabel = Exclude<AllocationLabel, 'rewards_pool'>;
 
@@ -33,24 +48,90 @@ export interface BuildGenesisOptions {
   registrars: PubKeyHex[];
   moderationOracles: PubKeyHex[];
   governance: GovernanceConfig;
-  /** recipient account of each non-pool allocation */
-  allocationAddresses: Record<NonPoolAllocationLabel, Address>;
+  /** SUPERSEDED (no premine): ignored. Kept optional so older callers still compile. */
+  allocationAddresses?: Record<NonPoolAllocationLabel, Address>;
+}
+
+function cmp(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 /**
- * Build a GenesisConfig with the fixed 1B STE split. Team: 1-year cliff (25%) then monthly
- * (30-epoch) unlocks to 4 years, expressed as Vesting entries in heights. Everything else
- * available at genesis. Must satisfy validateGenesis.
+ * Build a Proof of Taste GenesisConfig: zero balances, no allocations, rewardsPool 0n.
+ * Validators are sorted by address (canonical order). Validated before it is returned.
  */
-export function buildGenesis(_opts: BuildGenesisOptions): GenesisConfig {
-  throw new NotImplementedError('buildGenesis');
+export function buildGenesis(opts: BuildGenesisOptions): GenesisConfig {
+  const genesis: GenesisConfig = {
+    chainId: opts.chainId,
+    genesisTimeMs: opts.genesisTimeMs,
+    params: mergeParams(defaultParams(), opts.params ?? {}),
+    validators: [...opts.validators].map((v) => ({ ...v })).sort((a, b) => cmp(a.address, b.address)),
+    registrars: [...opts.registrars],
+    moderationOracles: [...opts.moderationOracles],
+    governance: { members: [...opts.governance.members], threshold: opts.governance.threshold },
+    allocations: [],
+    rewardsPool: 0n,
+  };
+  validateGenesis(genesis);
+  return genesis;
+}
+
+function unique(list: readonly string[], field: string): void {
+  const seen = new Set<string>();
+  for (const x of list) {
+    if (seen.has(x)) throw new ValidationError(field, `duplicate ${x}`);
+    seen.add(x);
+  }
+}
+
+/** Semantic validator-set rules shared by genesis and validator_set_change. Throws ValidationError. */
+export function validateValidatorSet(validators: readonly ValidatorInfo[], field = 'validators'): void {
+  if (validators.length < 1) throw new ValidationError(field, 'at least one validator');
+  unique(
+    validators.map((v) => v.address),
+    `${field}.address`,
+  );
+  unique(
+    validators.map((v) => v.pubKey),
+    `${field}.pubKey`,
+  );
+  for (const [i, v] of validators.entries()) {
+    let derived: string;
+    try {
+      derived = addressFromPubKey(v.pubKey);
+    } catch {
+      throw new ValidationError(`${field}[${i}].pubKey`, 'invalid public key');
+    }
+    if (derived !== v.address) throw new ValidationError(`${field}[${i}].address`, 'does not match pubKey');
+  }
 }
 
 /**
- * Throws ValidationError unless: chainId format, sum(allocations incl. vesting) + rewardsPool
- * == TOTAL_SUPPLY, valid unique validators (1..LIMITS.maxValidators), registrars/oracles/governance
- * pubkeys valid, 1 <= threshold <= members, params sane (all positive, percents 0..100).
+ * Throws ValidationError unless: shape and bounds (validate/ schema), Proof of Taste supply
+ * (no allocations, rewardsPool 0n, everything ever mintable <= TOTAL_SUPPLY), valid unique validators
+ * bound to their pubkeys, unique registrars/oracles/governance members, 1 <= threshold <= members,
+ * pot split sums to 100, sane epoch/case lengths.
  */
-export function validateGenesis(_genesis: GenesisConfig): void {
-  throw new NotImplementedError('validateGenesis');
+export function validateGenesis(genesis: GenesisConfig): void {
+  validateGenesisShape(genesis);
+  const p = genesis.params;
+  if (genesis.allocations.length !== 0) throw new ValidationError('allocations', 'Proof of Taste: no premine allowed');
+  if (genesis.rewardsPool !== 0n) throw new ValidationError('rewardsPool', 'Proof of Taste: must be 0 at genesis');
+  validateValidatorSet(genesis.validators);
+  unique(genesis.registrars, 'registrars');
+  unique(genesis.moderationOracles, 'moderationOracles');
+  unique(genesis.governance.members, 'governance.members');
+  if (genesis.governance.threshold > genesis.governance.members.length) {
+    throw new ValidationError('governance.threshold', 'greater than the number of members');
+  }
+  const m = p.mining;
+  if (m.scrollersPercent + m.creatorsPercent + m.validatorsPercent !== 100) {
+    throw new ValidationError('params.mining', 'scrollers + creators + validators percent must be 100');
+  }
+  if (maxMintable(p) > TOTAL_SUPPLY) throw new ValidationError('params.mining', 'would mint more than TOTAL_SUPPLY');
+  if (p.moderation.votingPeriodBlocks < 1) throw new ValidationError('params.moderation.votingPeriodBlocks', 'must be >= 1');
+  if (p.rewards.topN < 1) throw new ValidationError('params.rewards.topN', 'must be >= 1');
+  let power = 0;
+  for (const v of genesis.validators) power += v.power;
+  if (!Number.isSafeInteger(power)) throw new ValidationError('validators', 'total power overflow');
 }

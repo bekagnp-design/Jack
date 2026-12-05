@@ -191,3 +191,37 @@ The simulator wires N engines + state + mempools on a seeded virtual network; sa
 ## 9. Contract changes (append-only log)
 
 - 2026-12-05 scaffold: initial contracts.
+- 2026-12-05 core-state (A1): **Proof of Taste** (SYSTEM.md CHANGE) implemented in core; it supersedes the
+  allocation/welcome-bonus/400M-pool parts of sections 6 and 7. Additive contract changes:
+  - `types.ts`: new `MiningParams`/`PointParams`, required `ChainParams.mining` (filled by `defaultParams`;
+    `mergeParams` merges `mining` and `mining.points`); required `ChainState.validatorPoints`
+    (precommit sigs per validator in the current epoch, built by `createState`); `RewardKind` + `'validator'`;
+    optional `RewardEntry.points/weightPercent`, `EpochResult.pot/minted/rollover/split` (`PotShare`),
+    `EpochRewardInput.validatorPoints/minted`.
+  - Semantics: genesis has **no allocations and rewardsPool 0n** (validateGenesis rejects a premine);
+    `state.totalSupply` = minted so far (cap stays `TOTAL_SUPPLY`); `state.rewardsPool` = minted, not yet paid
+    (epoch pot incl. rollover). Supply invariant: `sum(balance+vesting+staked) + rewardsPool + burned == totalSupply`.
+    `ChainInfo.circulating = totalSupply - rewardsPool - burned` stays correct. `SupplyInfo.allocations` is empty.
+  - Block `h` mints `blockSubsidy(h)` into the pot at end of block (before case resolution and endEpoch).
+    `emissionCapForEpoch(e)` now = subsidies minted by epoch e's blocks. Epoch payout = 45/40/15 split of the pot,
+    pro rata to points (`params.mining.points`); unpaid shares and remainders roll over. `EpochResult.cap` = pot,
+    `nominalTotal` = sum of shares that had points. Reward entries: `vote` and `correct_dislike` are aggregated
+    per address (`postId: null`); spotter/creator entries per post; `validator` per address.
+  - Seniority 50 % weight applies to scroller AND creator points (not validators); unregistered recipients count as old.
+  - `params.rewards.welcomeBonus` default **0n** (the code path still exists; a bonus would come out of the pot).
+  - `applyBlock` now **verifies `lastCommit`** (height-1, blockHash = previous block, signers sorted/unique and in
+    the set of height-1, valid precommit sigs, >= quorum; must be null at height 1) because validator rewards are
+    paid per included signature. It also verifies evidence (same validator/height/round/type, different hash,
+    valid sigs, signer in current set, not recorded before) and checks `proposer` is in the validator set.
+  - `stateRoot` excludes `lastBlockHash` (the header that carries the root also determines that hash).
+  - `moderation_vote` weight = `min(balance + vesting locked beyond closesHeight, voteWeightCap)`; the balance
+    part is locked (vesting entry at `closesHeight + 1`) so tokens cannot be moved to vote twice on one case.
+  - Report cases open when distinct reporters **reach** `reportThreshold` (once), not on every later report.
+  - `moderation_flag` on a `removed` post -> `POST_HIDDEN`. Post `srv:` mediaRef must equal `contentHash`.
+  - `testParams()` moderation quorum lowered to 10 STE (nobody holds 1,000 STE early on a fresh mined chain).
+  - New exports: `blockSubsidy`, `mintedThrough`, `maxMintable`, `previewEpochRewards`, `checkLastCommit`,
+    `checkEvidence`, `prepareTx`, `normalizedAccount`, `lockedOf`, `lockedAfter`, `canonicalStateForm`,
+    `validateValidatorSet`, `MINING_SPLIT_PERCENT`, `HALVING_INTERVAL_BLOCKS`, `BLOCK_SUBSIDY_R0`,
+    `validateSignedTxShape`, `validateBlockShape`, `validateParamsShape`, `validateGenesisShape`, `parseVote`,
+    `parseCommit`, `parseParams`, `isPlainObject`, `CHAIN_ID_RE`, `MEDIA_REF_RE`, `PARSE_LIMITS`, `idiv`, `isqrt`,
+    `compareRewardEntries`. `parseGenesis` is structural only: call `validateGenesis` (or `createState`) after it.
