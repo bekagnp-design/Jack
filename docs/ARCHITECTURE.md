@@ -297,3 +297,10 @@ The simulator wires N engines + state + mempools on a seeded virtual network; sa
   with the dev registrar/oracle keys and exposes that RPC subset at `POST /rpc` (DEV ONLY). Moderation rules:
   `docs/MODERATION_RULES.md`, SHA-256 `4e3c7046eaf3481b233fc26d16614b5207abd7929d4531109af3f60b7c50d829` (genesis builders
   should put it in `params.moderation.rulesHash`; the server logs a warning when the chain's value differs).
+- 2026-12-05 explorer/docs/CI (A8): no core contract changes. `apps/explorer` answers the `ste_*` read methods of
+  API.md itself (`src/api/dispatch.ts`, same wire form via `toJson`) on top of `createSimulator` in demo mode, so it
+  does not depend on `packages/node`; after the node merge it should switch to the node's RPC handler (the dispatcher
+  has no `mix` feed sort). Demo mode uses the SYSTEM.md emission (R0 = 3.168808781 STE, halving every 157,788,000
+  blocks, 2 s blocks) via `mergeParams`; **core `defaultParams()` still uses the 4-year interval**, which
+  TOKENOMICS.md flags. `docs/RUNBOOK.md` is a superset of the node branch's RUNBOOK (sections 1-5 identical): on merge
+  take this version. New: `docs/SECURITY.md`, `docs/ROADMAP.md`, `.github/workflows/{ci,pages}.yml`.

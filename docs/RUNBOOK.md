@@ -1,7 +1,23 @@
-# Runbook: running Scroll to Earn nodes (v0.1, testnet)
+# Runbook: running Scroll to Earn (v0.1, testnet)
 
 > **Testnet only. STE has no value.** Every key the tools below create is an **unencrypted DEV key** on
 > disk. Never use them for anything real, never commit them (`.devnet/` and `.data/` are gitignored).
+
+Contents: 0. quick start · 1. local devnet · 2. one node by hand · 3. data directory and recovery ·
+4. node troubleshooting · 5. production gaps · 6. server · 7. explorer · 8. mobile app in Expo Go · 9. web builds
+and GitHub Pages · 10. CI · 11. full local stack.
+
+## 0. Quick start (no servers at all)
+
+```bash
+nvm use            # Node 22 (.nvmrc); npm >= 10
+npm install
+npm test           # every workspace (core, node, server, explorer, mobile)
+npm run dev -w @ste/explorer      # http://localhost:5173  -> explorer in DEMO mode (4 validators in your browser)
+```
+
+Demo mode runs the real core (consensus engine, state machine, Proof of Taste rewards) inside the browser or app,
+with dev keys, so you can see the whole system without starting any server.
 
 ## 1. Local devnet (4 validators + 1 RPC node)
 
@@ -88,7 +104,7 @@ genesis validator set (or added later by a `validator_set_change` governance tx)
   with one it signed before the crash (sign guard).
 - Start over: stop the node, delete `<home>/data` (it re-syncs from peers).
 
-## 4. Troubleshooting
+## 4. Node troubleshooting
 | Symptom | Check |
 |---|---|
 | `data directory ... is in use by process N` | another node runs on this home; or delete a stale `LOCK` if N is gone |
@@ -102,4 +118,119 @@ genesis validator set (or added later by a `validator_set_change` governance tx)
   private network; messages are authenticated (signed handshake, signed votes/txs) but not encrypted.
 - Put the RPC behind a reverse proxy with TLS and its own limits; the node trusts the socket IP only.
 - In-memory tx/address indexes and full-log scans on start are fine for a testnet, not for years of blocks.
-- An external security audit of the chain is required before any launch.
+- An external security audit of the chain is required before any launch (scope: [SECURITY.md](SECURITY.md) §6).
+
+## 6. Server (registrar, media, moderation oracle)
+
+```bash
+npm run build                                                        # from the repo root
+cp packages/server/.env.example packages/server/.env                 # non-secret settings only
+node --env-file=packages/server/.env packages/server/dist/main.js    # http://127.0.0.1:8787, talks to STE_RPC_URL
+npm run dev:sim -w @ste/server                                       # DEV ONLY: in-process simulator + POST /rpc
+npx tsx packages/server/scripts/smoke-sim.ts http://127.0.0.1:8787   # end-to-end smoke over HTTP
+```
+
+- With the devnet: set `STE_RPC_URL=http://127.0.0.1:8000/rpc` and use the devnet's registrar and oracle keys
+  (their **public** keys are in `.devnet/genesis.json`): `STE_REGISTRAR_KEY=$(jq -r .privKey .devnet/keys/registrar.json)`
+  and `STE_ORACLE_KEY=$(jq -r .privKey .devnet/keys/oracle.json)` (never paste keys into chat or git).
+- Without keys in env, the server generates its own into `STE_DATA_DIR/keys/` (mode 0600, DEV ONLY) and logs their
+  public keys. Those must then be in the genesis (`registrars`, `moderationOracles`), otherwise the chain rejects
+  its attestations (`BAD_ATTESTATION`) and flags (`NOT_ORACLE`).
+- Dev mode (`STE_DEV_MODE=1`) returns OTP codes in the API (`devCode`) and allows CORS `*`. **Never** in production.
+- AI moderation: a local heuristic by default; set `ANTHROPIC_API_KEY` (env only) to add the Claude provider. It is
+  optional and never required.
+- Health: `GET /v1/health`; config the app reads: `GET /v1/config`.
+
+## 7. Explorer
+
+```bash
+npm run dev -w @ste/explorer                       # http://localhost:5173 (demo mode)
+open "http://localhost:5173/?rpc=http://127.0.0.1:8000/rpc"   # read the local devnet instead
+npm run build -w @ste/explorer                     # apps/explorer/dist (base ./ : works from any path)
+EXPLORER_BASE=/Jack/explorer/ npm run build -w @ste/explorer   # GitHub Pages base path
+npm test -w @ste/explorer
+npm run tokenomics -w @ste/explorer                # prints the TOKENOMICS.md tables
+```
+
+| Query parameter | Meaning |
+|---|---|
+| `?rpc=<http(s) URL>` | read a node over JSON-RPC (polls `ste_chainInfo` every 2 s). Anything else than an absolute http(s) URL without credentials is refused and the demo is shown |
+| `?lang=ka` / `?lang=en` | language (Georgian default; the toggle in the header is remembered) |
+| `?seed=<a-z0-9_->` | demo chain seed (same seed, same chain) |
+
+- Demo mode: a Web Worker runs `createSimulator` with 4 validators, 2 s blocks, **30-block "days"** (1 minute)
+  and the SYSTEM.md emission (3.1688 STE per block, 10-year halving). It warms up ~66 blocks (2 days) at full speed,
+  then follows the wall clock. A small seeded population registers, posts, votes, reports, gets flagged by the dev
+  oracle, votes in moderation cases and tips. Every ~3 minutes validator-3 goes offline for 30 blocks, so you
+  can watch the chain keep finalizing with 3 of 4.
+- The node's CORS must allow the explorer's origin (`rpc.corsOrigins`). The page's CSP allows `connect-src` to
+  any http(s)/ws(s) host because the RPC URL is user-chosen.
+
+## 8. Mobile app in Expo Go
+
+The app lives in `apps/mobile` (owner: mobile agent; check `apps/mobile/README.md` for its exact scripts).
+
+```bash
+npm install                         # at the repo root (workspaces)
+cd apps/mobile
+npx expo start                      # QR code in the terminal
+```
+
+1. Install **Expo Go** on the phone (App Store / Google Play). Phone and computer on the same Wi-Fi.
+2. Scan the QR code (iOS: Camera app; Android: Expo Go). The app starts in **demo mode** (simulator in-app,
+   no servers).
+3. To use the local devnet + server instead, the phone must reach your computer:
+   - node RPC: set `rpc.host` to `0.0.0.0` in `.devnet/rpc/config.json` (or run a node with `--rpc-host`), restart;
+   - server: `HOST=0.0.0.0` and add `http://<LAN-IP>:8081` / the Expo origin to `STE_WEBAUTHN_ORIGINS`, `STE_CORS_ORIGINS`;
+   - in the app's backend switch, enter `http://<LAN-IP>:8000/rpc` and `http://<LAN-IP>:8787`.
+   Do this only on a trusted network: dev mode returns OTP codes.
+4. If the network blocks LAN traffic, `npx expo start --tunnel` serves the JS bundle, but RPC/server still need
+   a reachable URL; stay in demo mode.
+5. Limits of Expo Go: passkeys and hardware-backed key storage need a **development build**
+   (`npx expo run:ios` / `npx expo run:android`, or EAS Build). In Expo Go, secure storage works but biometrics-bound
+   keys and WebAuthn behave differently; treat Expo Go as a UI preview.
+
+## 9. Web builds and GitHub Pages
+
+```bash
+npm run build -w @ste/explorer                                     # explorer -> apps/explorer/dist
+cd apps/mobile && npx expo export --platform web --output-dir dist-web   # app -> apps/mobile/dist-web
+```
+
+`.github/workflows/pages.yml` publishes on every push to `main` (and by hand: Actions → pages → Run workflow):
+
+| URL | Content | Source |
+|---|---|---|
+| `https://<owner>.github.io/Jack/` | landing page (Georgian + English, testnet disclaimer) | `apps/explorer/landing/index.html` |
+| `…/Jack/explorer/` | explorer, demo mode | `apps/explorer` built with `EXPLORER_BASE=/Jack/explorer/` |
+| `…/Jack/app/` | app web export, demo mode | `apps/mobile`, `expo export --platform web`, `experiments.baseUrl=/Jack/app` (patched into `app.json` in CI; `EXPO_BASE_URL` is also set for an `app.config.*`) |
+
+- One-time setup: repository **Settings → Pages → Source: GitHub Actions**.
+- The workflow runs `npm test` first and does not deploy if tests fail.
+- If `apps/mobile` is not an Expo app yet, `/app/` is a placeholder page; once it is, an export failure fails the deploy.
+- `404.html` sends deep links under `/Jack/app/…` back to the app and everything else to the landing page.
+- Preview the Pages layout locally: build the explorer with `EXPLORER_BASE=/Jack/explorer/`, copy the landing page
+  to `www/Jack/index.html` and `apps/explorer/dist` to `www/Jack/explorer/`, then `python3 -m http.server -d www` and
+  open `http://localhost:8000/Jack/`.
+
+## 10. CI
+
+`.github/workflows/ci.yml` runs on pushes to `main` and on pull requests: `npm ci` → `npm run typecheck` →
+`npm run build` → `npm test`. It also fails if a dev key or `.env` file is tracked by git. Runs on Node from `.nvmrc`.
+The core suite takes ~1.5 min (pure-JS signature checks in a 1,000-block soak test).
+
+## 11. Full local stack (devnet + server + explorer + app)
+
+```bash
+npm install && npm run build
+npm run devnet                                                         # terminal 1: chain (keys in .devnet/)
+STE_RPC_URL=http://127.0.0.1:8000/rpc node packages/server/dist/main.js   # terminal 2: server (see §6 for keys)
+npm run dev -w @ste/explorer                                           # terminal 3
+open "http://localhost:5173/?rpc=http://127.0.0.1:8000/rpc"
+cd apps/mobile && npx expo start                                       # terminal 4: app (switch backend to devnet)
+```
+
+Check in the explorer: the height grows every second, **validators online 4 / 4**, "mined" grows by the block
+subsidy every block, and the pot is paid out at the end of each devnet day (300 blocks). Stop one validator
+(Ctrl+C its process or `kill`): the chain continues with 3 / 4; stop two: it halts (safety over liveness) and
+resumes when one comes back.
