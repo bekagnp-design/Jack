@@ -75,7 +75,7 @@ export interface SimulatorOptions {
   byzantine?: number[];
   /**
    * demo accounts registered (dev registrar attestation) in the first block; default 0.
-   * Under Proof of Taste they start with 0 STE and earn by mining rewards (core state machine only).
+   * Under Proof of Taste they start with 0 STE (no premine, no welcome bonus) and earn epoch rewards.
    */
   demoAccounts?: number;
   /** validator indexes that never send any message (silent byzantine / mute) */
@@ -552,13 +552,7 @@ export function createSimulator(opts: SimulatorOptions = {}): Simulator {
   }
 
   function postView(post: Post): PostView {
-    let scorePpm = 0;
-    try {
-      scorePpm = wilsonLowerBoundPpm(post.likes, post.dislikes);
-    } catch {
-      scorePpm = 0; // rewards module not implemented yet
-    }
-    return { ...post, scorePpm, finalRank: null };
+    return { ...post, scorePpm: wilsonLowerBoundPpm(post.likes, post.dislikes), finalRank: null };
   }
 
   // ---- start --------------------------------------------------------------------------------

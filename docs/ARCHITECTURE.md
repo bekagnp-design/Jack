@@ -255,3 +255,13 @@ The simulator wires N engines + state + mempools on a seeded virtual network; sa
   (instant tx gossip). Expectations on A1 used by the simulator: `buildBlock` should drop evidence already in
   `state.evidence`; if `applyBlock` checks the proposer rotation it must use `weightedProposerFor(h, header.round)`
   (re-proposed blocks keep their original round and proposer); `state.pendingValidators.effectiveHeight == h` means block h is signed by the new set.
+- 2026-12-05 core merger: both core branches merged. The simulator's `ChainAdapter` / `devLedgerAdapter` /
+  `coreChainAdapter` / `isCoreChainAvailable` and the `adapter` option / `adapterName` field are **removed**: the
+  simulator always runs the real state machine (`buildGenesis`, `createState`, `checkTx`, `buildBlock`, `applyBlock`,
+  `stateRoot` from `src/state`), so blocks carry real commit certificates and every block mints the subsidy.
+  Simulator genesis = `buildGenesis` with dev keys `${seed}/validator/i`, `${seed}/registrar`, `${seed}/oracle`,
+  `${seed}/governance/0..2` (threshold 2), params `mergeParams(testParams(), opts.params)`; zero balances.
+  `demoAccounts` are registered in block 1 but hold **0 STE** until they earn rewards (validators, which are
+  unregistered and so count as "old", receive their 15 % share immediately available and can fund demo users).
+  Integration test: `test/simulator-integration.test.ts` (4 validators, 6 epochs, register/post/vote/report/
+  oracle flag/moderation vote/transfer; invariant after every block, identical roots, follower replay, determinism).
