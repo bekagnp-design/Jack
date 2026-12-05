@@ -100,12 +100,32 @@ export function toggleBookmark(list: readonly Bookmark[], post: PostJson, nowMs:
   return hasBookmark(list, post.id) ? { list: removeBookmark(list, post.id), saved: false } : { list: addBookmark(list, post, nowMs), saved: true };
 }
 
-/** Replace snapshots with fresh chain data (keeps order and savedAt; posts the chain no longer knows keep their snapshot). */
-export function refreshSnapshots(list: readonly Bookmark[], fresh: ReadonlyMap<string, PostJson>): Bookmark[] {
-  return list.map((b) => {
-    const p = fresh.get(b.id);
-    return p ? { ...b, post: p } : b;
+/** Same post data (the chain hands out new objects on every call, mostly with nothing changed). */
+export function samePost(a: PostJson | null, b: PostJson | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const ka = Object.keys(a) as (keyof PostJson)[];
+  if (ka.length !== Object.keys(b).length) return false;
+  return ka.every((k) => {
+    const x = a[k];
+    const y = b[k];
+    return x === y || (typeof x === 'object' && typeof y === 'object' && JSON.stringify(x) === JSON.stringify(y));
   });
+}
+
+/**
+ * Replace snapshots with fresh chain data (keeps order and savedAt; posts the chain no longer knows keep their
+ * snapshot). Returns the SAME array when nothing changed, so callers can skip the write.
+ */
+export function refreshSnapshots(list: readonly Bookmark[], fresh: ReadonlyMap<string, PostJson>): readonly Bookmark[] {
+  let changed = false;
+  const next = list.map((b) => {
+    const p = fresh.get(b.id);
+    if (!p || samePost(b.post, p)) return b;
+    changed = true;
+    return { ...b, post: p };
+  });
+  return changed ? next : list;
 }
 
 /** The storage this needs: AsyncStorage satisfies it. */
@@ -187,9 +207,11 @@ export class BookmarkStore {
     return r.saved;
   }
 
+  /** no write and no re-render unless a saved post's data really changed */
   refresh(fresh: ReadonlyMap<string, PostJson>): void {
-    if (fresh.size === 0 || !this.items.some((b) => fresh.has(b.id))) return;
-    this.set(refreshSnapshots(this.items, fresh));
+    if (fresh.size === 0) return;
+    const next = refreshSnapshots(this.items, fresh);
+    if (next !== this.items) this.set([...next]);
   }
 
   subscribe(fn: (list: readonly Bookmark[]) => void): () => void {

@@ -1,6 +1,6 @@
 // Full-screen swipe deck: right = like, left = dislike, up = next. LIKE / NOPE stamps follow the finger.
 // Double-tap = like (the screen shows a big heart). The action rail is drawn on each card by `renderRail`.
-import { forwardRef, useImperativeHandle, type ReactNode } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, type ReactNode } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, usePanGesture, useSimultaneousGestures, useTapGesture } from 'react-native-gesture-handler';
 import Animated, {
@@ -28,6 +28,8 @@ export interface DeckHandle {
 
 const SWIPE_X = 110;
 const SWIPE_Y = 130;
+/** a double-tap shows the heart first; the card then leaves to the right after this long */
+export const DOUBLE_TAP_FLY_MS = 380;
 
 export type RenderRail = (post: PostJson, interactive: boolean) => ReactNode;
 
@@ -66,22 +68,51 @@ const TopCard = forwardRef<DeckHandle, TopCardProps>(
     const x = useSharedValue(0);
     const y = useSharedValue(0);
     const allowed = useSharedValue(1);
-    /** set once the card is leaving: a second like (button + double-tap) must not vote twice */
+    /**
+     * set once the card is leaving (or a double-tap like is about to send it): a second rating of the same card
+     * (heart button + double-tap, a swipe right after a double-tap) must not vote twice
+     */
     const gone = useSharedValue(0);
+    /** the current touch dragged the card: it is a swipe, not (part of) a double-tap */
+    const dragged = useSharedValue(0);
     const cardW = useSharedValue(width);
+    const likeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    useEffect(
+      () => () => {
+        if (likeTimer.current) clearTimeout(likeTimer.current);
+      },
+      [],
+    );
 
     const done = (dir: SwipeDir) => onSwiped(dir, post);
-    const doubleTap = (tx: number, ty: number) => onDoubleTap?.(post, tx, ty);
 
-    const flyOut = (dir: SwipeDir) => {
+    /** sends this card away; the caller has already claimed it (gone = 1) */
+    const launch = (dir: SwipeDir) => {
       'worklet';
-      if (gone.value === 1) return;
-      gone.value = 1;
       const w = Math.max(width, 420);
       if (dir === 'like') x.value = withTiming(w * 1.3, { duration: 260 }, () => scheduleOnRN(done, dir));
       else if (dir === 'dislike') x.value = withTiming(-w * 1.3, { duration: 260 }, () => scheduleOnRN(done, dir));
       else y.value = withTiming(-height * 1.1, { duration: 280 }, () => scheduleOnRN(done, dir));
       progress.value = withTiming(1, { duration: 260 });
+    };
+
+    const flyOut = (dir: SwipeDir) => {
+      'worklet';
+      if (gone.value === 1) return;
+      gone.value = 1;
+      launch(dir);
+    };
+
+    // double-tap = like THIS card: it is claimed at once (so nothing else can rate it or send it away meanwhile),
+    // the screen shows the heart, and the card itself leaves a moment later. The like can never land on the next post.
+    const doubleTap = (tx: number, ty: number) => {
+      if (gone.value === 1 || !canVote()) return;
+      gone.value = 1;
+      onDoubleTap?.(post, tx, ty);
+      likeTimer.current = setTimeout(() => {
+        likeTimer.current = null;
+        launch('like');
+      }, DOUBLE_TAP_FLY_MS);
     };
 
     useImperativeHandle(ref, () => ({
@@ -100,16 +131,23 @@ const TopCard = forwardRef<DeckHandle, TopCardProps>(
       minDistance: 6,
       onBegin: () => {
         'worklet';
+        dragged.value = 0;
         scheduleOnRN(refreshAllowed);
+      },
+      onActivate: () => {
+        'worklet';
+        dragged.value = 1;
       },
       onUpdate: (e) => {
         'worklet';
+        if (gone.value === 1) return; // already leaving (e.g. a double-tap like): the finger no longer moves it
         x.value = e.translationX;
         y.value = Math.min(e.translationY, 40);
         progress.value = Math.min(1, Math.max(Math.abs(e.translationX), -Math.min(0, e.translationY)) / 220);
       },
       onDeactivate: (e) => {
         'worklet';
+        if (gone.value === 1) return;
         const vx = e.velocityX;
         const vy = e.velocityY;
         if ((x.value > SWIPE_X || vx > 900) && allowed.value === 1) flyOut('like');
@@ -123,13 +161,14 @@ const TopCard = forwardRef<DeckHandle, TopCardProps>(
       },
     });
 
-    // double-tap anywhere except on the rail (double-tapping the bookmark button must not like the post)
+    // double-tap anywhere except on the rail (double-tapping the bookmark button must not like the post).
+    // A touch that dragged the card is a swipe, never the second tap of a double-tap.
     const tap = useTapGesture({
       numberOfTaps: 2,
       maxDistance: 24,
       onActivate: (e) => {
         'worklet';
-        if (gone.value === 1 || e.x > cardW.value - RAIL_GUTTER) return;
+        if (gone.value === 1 || dragged.value === 1 || e.x > cardW.value - RAIL_GUTTER) return;
         scheduleOnRN(doubleTap, e.x, e.y);
       },
     });

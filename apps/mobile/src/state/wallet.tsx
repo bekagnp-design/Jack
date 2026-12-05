@@ -47,6 +47,8 @@ interface WalletCtx {
   /** direction of my votes that I know of (this session + my tx history): 1 = like, -1 = dislike */
   myVotes: ReadonlyMap<string, 1 | -1>;
   markVoted(postId: string, dir?: 1 | -1): void;
+  /** a vote that did not land (rejected / failed): the post is no longer counted as rated */
+  unmarkVoted(postId: string): void;
   /** posts I reported in this session: dropped from my feed */
   hidden: Set<string>;
   hidePost(postId: string): void;
@@ -141,7 +143,20 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     setUnlocked(false);
     setPub(null);
     setAccount(null);
+    // what this wallet rated / reported must not show up under the next one
+    setVoted(new Set());
+    setMyVotes(new Map());
+    setHidden(new Set());
   }, []);
+
+  // votes and reports belong to one account on one chain: start over when either changes (restore, a new
+  // wallet, DEMO <-> REAL). Declared before the on-chain fetch below so the reset lands first.
+  const address = pub?.address ?? null;
+  useEffect(() => {
+    setVoted((prev) => (prev.size ? new Set() : prev));
+    setMyVotes((prev) => (prev.size ? new Map() : prev));
+    setHidden((prev) => (prev.size ? new Set() : prev));
+  }, [address, backend]);
 
   const markBackedUp = useCallback(async () => {
     await ksMarkBackedUp(storage);
@@ -168,6 +183,21 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     if (dir) setMyVotes((prev) => (prev.get(postId) === dir ? prev : new Map(prev).set(postId, dir)));
   }, []);
 
+  const unmarkVoted = useCallback((postId: string) => {
+    setVoted((prev) => {
+      if (!prev.has(postId)) return prev;
+      const n = new Set(prev);
+      n.delete(postId);
+      return n;
+    });
+    setMyVotes((prev) => {
+      if (!prev.has(postId)) return prev;
+      const n = new Map(prev);
+      n.delete(postId);
+      return n;
+    });
+  }, []);
+
   const hidePost = useCallback((postId: string) => {
     setHidden((prev) => (prev.has(postId) ? prev : new Set(prev).add(postId)));
   }, []);
@@ -188,15 +218,21 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   // votes already on chain (survives restarts on a real node)
   useEffect(() => {
     if (!pub || !ready) return;
+    let alive = true;
     backend.chain
       .call('ste_getAccountTxs', { address: pub.address, limit: 100 })
       .then((txs) => {
+        if (!alive) return; // another wallet / chain by now
         const votes = txs.flatMap((x) => (x.stx.tx.type === 'vote' && x.receipt.ok ? [[x.stx.tx.postId, x.stx.tx.dir] as const] : []));
-        const ids = txs.flatMap((x) => (x.stx.tx.type === 'vote' ? [x.stx.tx.postId] : []));
+        // a vote tx that failed on chain is no vote: the post can still be rated
+        const ids = votes.map(([postId]) => postId);
         if (ids.length) setVoted((prev) => new Set([...prev, ...ids]));
         if (votes.length) setMyVotes((prev) => new Map([...votes, ...prev]));
       })
       .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
   }, [backend, pub, ready]);
 
   const demoRegister = useCallback(async () => {
@@ -232,7 +268,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     () => ({
       loading,
       pub,
-      address: pub?.address ?? null,
+      address,
       account,
       unlocked,
       getKeys,
@@ -247,10 +283,11 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       voted,
       myVotes,
       markVoted,
+      unmarkVoted,
       hidden,
       hidePost,
     }),
-    [loading, pub, account, unlocked, getKeys, lock, create, restore, wipe, markBackedUp, send, voted, myVotes, markVoted, hidden, hidePost, demoRegister],
+    [loading, pub, account, unlocked, getKeys, lock, create, restore, wipe, markBackedUp, send, voted, myVotes, markVoted, unmarkVoted, hidden, hidePost, demoRegister, address],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

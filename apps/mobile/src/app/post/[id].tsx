@@ -35,6 +35,8 @@ export default function PostViewer() {
   const insets = useSafeAreaInsets();
   const [post, setPost] = useState<PostJson | null>(null);
   const [missing, setMissing] = useState(false);
+  /** shown from a saved snapshot: the chain (DEMO restarted, or another network) does not have this post */
+  const [offChain, setOffChain] = useState(false);
   /** my vote cast in this viewer (optimistic, until the chain data catches up) */
   const [pending, setPending] = useState<1 | -1 | null>(null);
   const [hearts, setHearts] = useState<{ id: number; x: number; y: number }[]>([]);
@@ -55,9 +57,12 @@ export default function PostViewer() {
         if (p) {
           setPost(p);
           setMissing(false);
+          setOffChain(false);
           if (snap) bookmarks.refresh(new Map([[p.id, p]]));
-        } else if (snap) setPost((cur) => cur ?? snap);
-        else setMissing(true);
+        } else if (snap) {
+          setPost((cur) => cur ?? snap);
+          setOffChain(true);
+        } else setMissing(true);
       })
       .catch(() => alive && setMissing((m) => m || post === null));
     return () => {
@@ -74,6 +79,11 @@ export default function PostViewer() {
   const vote = useCallback(
     (dir: 1 | -1, at?: { x: number; y: number }) => {
       if (!post) return;
+      if (offChain) {
+        // a vote would be a signed tx for a post id this chain does not know
+        toast(t('post.offChain'), 'info');
+        return;
+      }
       if (mine) {
         toast(errorText(lang, 'SELF_VOTE'), 'info');
         return;
@@ -114,7 +124,7 @@ export default function PostViewer() {
           sending.current = false;
         });
     },
-    [post, mine, myVote, votedUnknownDir, wallet, t, lang],
+    [post, offChain, mine, myVote, votedUnknownDir, wallet, t, lang],
   );
 
   // the rail strip does not take part in double-tap (double-tapping "save" must not like the post)
@@ -170,6 +180,7 @@ export default function PostViewer() {
                       dislikes={dislikes}
                       onLike={() => vote(1)}
                       onDislike={() => vote(-1)}
+                      offChain={offChain}
                     />
                   }
                 />
@@ -204,9 +215,8 @@ export default function PostViewer() {
             accessibilityRole="button"
             accessibilityLabel={t('a11y.back')}
             testID="header-back"
-            hitSlop={12}
             onPress={back}
-            style={{ width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(8,9,12,0.5)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' }}
+            style={{ width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(8,9,12,0.5)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' }}
           >
             <Icon name="back" size={22} />
           </Pressable>

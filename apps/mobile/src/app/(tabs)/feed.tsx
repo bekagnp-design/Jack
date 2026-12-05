@@ -1,7 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, View } from 'react-native';
+import { Platform, Pressable, useWindowDimensions, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import Animated, { FadeIn, useAnimatedStyle, useSharedValue, withSequence, withTiming, Easing } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -11,7 +11,7 @@ import { Logo } from '@/components/Brand';
 import { HeartBurst } from '@/components/HeartBurst';
 import { InstallHint } from '@/components/InstallHint';
 import { Icon } from '@/components/Icon';
-import { PostRail, RAIL_GUTTER } from '@/components/PostRail';
+import { PostRail, RAIL_RIGHT, RAIL_WIDTH, railGap, railHeight } from '@/components/PostRail';
 import { SwipeDeck, type DeckHandle, type RenderRail, type SwipeDir } from '@/components/SwipeDeck';
 import { toast } from '@/components/Toast';
 import { Button, Txt } from '@/components/ui';
@@ -29,27 +29,40 @@ import { colors, MAX_WIDTH, radius, space } from '@/theme';
 
 /** height of the floating header row (below the safe-area top inset) */
 const HEADER_H = 54;
+// the "+1" pops just above the rail's heart (the rail sits space.lg above the tab bar) and lifts a little, inside the
+// rail column: it never covers the post text; on a very short screen it stays below the header / install hint
+const BURST_H = 40;
+const BURST_W = RAIL_WIDTH + 30;
+const BURST_RISE = 18;
 
-function Burst({ id, dir, onDone }: { id: number; dir: 'like' | 'dislike'; onDone: (id: number) => void }) {
+function Burst({ id, dir, onDone, areaH, coverTop }: { id: number; dir: 'like' | 'dislike'; onDone: (id: number) => void; areaH: number; coverTop: number }) {
   const { t } = useSettings();
+  const aboveHeart = space.lg + railHeight(true, railGap(useWindowDimensions().height)) + 2;
+  const bottom = areaH > 0 ? Math.min(aboveHeart, areaH - coverTop - 4 - BURST_H - BURST_RISE) : aboveHeart;
   const y = useSharedValue(0);
   const o = useSharedValue(0);
   const s = useSharedValue(0.6);
   useEffect(() => {
     o.value = withSequence(withTiming(1, { duration: 140 }), withTiming(1, { duration: 520 }), withTiming(0, { duration: 340 }));
     s.value = withTiming(1, { duration: 260, easing: Easing.out(Easing.back(2)) });
-    y.value = withTiming(-110, { duration: 1000, easing: Easing.out(Easing.cubic) }, () => scheduleOnRN(onDone, id));
+    y.value = withTiming(-BURST_RISE, { duration: 1000, easing: Easing.out(Easing.cubic) }, () => scheduleOnRN(onDone, id));
   }, [id, o, s, y, onDone]);
   const st = useAnimatedStyle(() => ({ opacity: o.value, transform: [{ translateY: y.value }, { scale: s.value }] }));
   const c = dir === 'like' ? colors.like : colors.dislike;
   return (
-    <Animated.View pointerEvents="none" style={[{ position: 'absolute', left: 0, right: RAIL_GUTTER, bottom: 190, alignItems: 'center' }, st]}>
-      <Txt v="numXl" color={colors.gold} style={{ textShadowColor: 'rgba(0,0,0,0.6)', textShadowRadius: 14 }}>
-        +1
-      </Txt>
-      <Txt v="label" color={c} style={{ marginTop: -2 }}>
-        {t('pointOne')}
-      </Txt>
+    <Animated.View
+      pointerEvents="none"
+      testID="plus-one"
+      style={[{ position: 'absolute', right: RAIL_RIGHT + RAIL_WIDTH / 2 - BURST_W / 2, width: BURST_W, height: BURST_H, bottom, alignItems: 'center', justifyContent: 'center' }, st]}
+    >
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: 'rgba(8,9,12,0.88)', borderRadius: radius.pill, borderWidth: 1.5, borderColor: c, paddingLeft: 8, paddingRight: 9, paddingVertical: 2 }}>
+        <Txt v="num" color={colors.gold} style={{ fontSize: 19, lineHeight: 24 }}>
+          +1
+        </Txt>
+        <Txt v="label" color={colors.text} style={{ fontSize: 11, lineHeight: 15 }} numberOfLines={1}>
+          {t('pointOne')}
+        </Txt>
+      </View>
     </Animated.View>
   );
 }
@@ -64,6 +77,9 @@ export default function Feed() {
   const [loaded, setLoaded] = useState(false);
   const [bursts, setBursts] = useState<{ id: number; dir: 'like' | 'dislike' }[]>([]);
   const [hearts, setHearts] = useState<{ id: number; x: number; y: number }[]>([]);
+  /** room taken by the "Add to Home Screen" hint under the header (0 when not shown) */
+  const [hintH, setHintH] = useState(0);
+  const [areaH, setAreaH] = useState(0);
   const seen = useRef(new Set<string>());
   const deck = useRef<DeckHandle>(null);
   const burstSeq = useRef(0);
@@ -104,17 +120,13 @@ export default function Feed() {
   const removeBurst = useCallback((id: number) => setBursts((b) => b.filter((x) => x.id !== id)), []);
   const removeHeart = useCallback((id: number) => setHearts((h) => h.filter((x) => x.id !== id)), []);
 
-  // double-tap = like: a big heart where the finger was, then the card leaves to the right like a swipe
-  const onDoubleTap = useCallback(
-    (_post: PostJson, x: number, y: number) => {
-      if (!canVote()) return;
-      const id = ++burstSeq.current;
-      setHearts((h) => [...h.slice(-2), { id, x, y }]);
-      if (Platform.OS !== 'web') void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      setTimeout(() => deck.current?.fly('like'), 380);
-    },
-    [canVote],
-  );
+  // double-tap = like: a big heart where the finger was. The deck has already claimed that card (no other
+  // rating can reach it) and sends it to the right itself a moment later, so the like is always for this post.
+  const onDoubleTap = useCallback((_post: PostJson, x: number, y: number) => {
+    const id = ++burstSeq.current;
+    setHearts((h) => [...h.slice(-2), { id, x, y }]);
+    if (Platform.OS !== 'web') void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  }, []);
 
   const renderRail = useCallback<RenderRail>(
     (post, interactive) => (
@@ -143,6 +155,9 @@ export default function Feed() {
         .send({ type: 'vote', postId: post.id, dir: dir === 'like' ? 1 : -1 })
         .then((r) => {
           if (!r.accepted) {
+            // not rated after all (daily limit, rate limit, ...): it may be rated later, e.g. from the viewer.
+            // ALREADY_VOTED means the chain does have my vote.
+            if (r.code !== 'ALREADY_VOTED') wallet.unmarkVoted(post.id);
             toast(t('feed.voteFailed', { code: errorText(lang, r.code) }), 'error');
             return;
           }
@@ -151,14 +166,19 @@ export default function Feed() {
           const id = ++burstSeq.current;
           setBursts((b) => [...b.slice(-3), { id, dir }]);
         })
-        .catch((e) => toast(t('feed.voteFailed', { code: errorText(lang, errCode(e)) }), 'error'));
+        .catch((e) => {
+          wallet.unmarkVoted(post.id);
+          toast(t('feed.voteFailed', { code: errorText(lang, errCode(e)) }), 'error');
+        });
     },
     [wallet, t, lang],
   );
 
   const headerH = insets.top + HEADER_H;
+  /** what floats over the top of the post: the header, and the install hint while it is shown */
+  const coverTop = headerH + hintH;
   const empty = (
-    <Animated.View entering={FadeIn} style={{ flex: 1, marginTop: headerH + 4, marginHorizontal: 10, marginBottom: 10, borderRadius: radius.xl, backgroundColor: colors.bgElevated, alignItems: 'center', justifyContent: 'center', padding: space.xl, gap: space.md, borderWidth: 1, borderColor: colors.lineSoft }}>
+    <Animated.View entering={FadeIn} style={{ flex: 1, marginTop: coverTop + 4, marginHorizontal: 10, marginBottom: 10, borderRadius: radius.xl, backgroundColor: colors.bgElevated, alignItems: 'center', justifyContent: 'center', padding: space.xl, gap: space.md, borderWidth: 1, borderColor: colors.lineSoft }}>
       <View style={{ width: 76, height: 76, borderRadius: 38, backgroundColor: colors.goldSoft, alignItems: 'center', justifyContent: 'center' }}>
         <Icon name="check" size={36} color={colors.gold} stroke={2.4} />
       </View>
@@ -178,14 +198,14 @@ export default function Feed() {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <View style={{ width: '100%', maxWidth: MAX_WIDTH, alignSelf: 'center', flex: 1, overflow: 'hidden' }}>
+      <View style={{ width: '100%', maxWidth: MAX_WIDTH, alignSelf: 'center', flex: 1, overflow: 'hidden' }} onLayout={(e) => setAreaH(e.nativeEvent.layout.height)}>
         {/* the post fills the whole screen; the header floats over it */}
-        <SwipeDeck ref={deck} posts={queue} onSwiped={onSwiped} canVote={canVote} empty={empty} onDoubleTap={onDoubleTap} insetTop={headerH} renderRail={renderRail} />
+        <SwipeDeck ref={deck} posts={queue} onSwiped={onSwiped} canVote={canVote} empty={empty} onDoubleTap={onDoubleTap} insetTop={coverTop} renderRail={renderRail} />
         {hearts.map((h) => (
           <HeartBurst key={h.id} id={h.id} x={h.x} y={h.y} onDone={removeHeart} />
         ))}
         {bursts.map((b) => (
-          <Burst key={b.id} id={b.id} dir={b.dir} onDone={removeBurst} />
+          <Burst key={b.id} id={b.id} dir={b.dir} onDone={removeBurst} areaH={areaH} coverTop={coverTop} />
         ))}
         <View pointerEvents="box-none" style={{ position: 'absolute', top: 0, left: 0, right: 0, paddingTop: insets.top }}>
           <LinearGradient colors={['rgba(6,7,10,0.55)', 'rgba(6,7,10,0)']} pointerEvents="none" style={{ position: 'absolute', top: 0, left: 0, right: 0, height: headerH + 24 }} />
@@ -208,7 +228,7 @@ export default function Feed() {
             </View>
             <BalancePill />
           </View>
-          <InstallHint />
+          <InstallHint onHeight={setHintH} />
         </View>
       </View>
     </View>

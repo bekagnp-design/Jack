@@ -9,6 +9,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
   type StyleProp,
   type TextInputProps,
@@ -317,6 +318,8 @@ export function Segmented<K extends string>({
   /** 'tab' when the segments switch between panels */
   role?: 'button' | 'tab';
 }) {
+  // three or more labels on a small phone (320-px wide): smaller type, and a label may take two lines
+  const narrow = useWindowDimensions().width / options.length < 120;
   return (
     <View style={styles.segment} accessibilityRole={role === 'tab' ? 'tablist' : undefined}>
       {options.map((o) => {
@@ -331,7 +334,13 @@ export function Segmented<K extends string>({
             accessibilityLabel={o.label}
             accessibilityState={{ selected: on }}
           >
-            <Txt v="bodyStrong" color={on ? '#16130A' : colors.textDim} style={{ fontSize: 14 }} numberOfLines={1}>
+            <Txt
+              v="bodyStrong"
+              color={on ? '#16130A' : colors.textDim}
+              center
+              style={narrow ? { fontSize: 12, lineHeight: 15 } : { fontSize: 14 }}
+              numberOfLines={narrow ? 2 : 1}
+            >
               {o.label}
             </Txt>
           </Pressable>
@@ -409,7 +418,7 @@ export const styles = StyleSheet.create({
   },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10 },
   segment: { flexDirection: 'row', backgroundColor: colors.bgElevated, borderRadius: radius.md, padding: 4, borderWidth: 1, borderColor: colors.lineSoft },
-  segmentItem: { flex: 1, height: 38, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center' },
+  segmentItem: { flex: 1, height: 38, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 2 },
   segmentOn: { backgroundColor: colors.gold },
   note: { flexDirection: 'row', gap: 10, padding: space.md, borderRadius: radius.md, alignItems: 'flex-start' },
 });

@@ -112,3 +112,16 @@ export function normalizePhone(input: string, defaultCountry = '+995'): string |
   }
   return /^\+[1-9]\d{7,14}$/.test(p) ? p : null;
 }
+
+/**
+ * Font size at which the longest word of `text` still fits on one line of `width` px (between `min` and `max`), so
+ * a narrow box (a grid thumbnail) does not break a Georgian word in the middle. `em` is the average glyph width
+ * relative to the font size (Noto Sans Georgian bold: about 0.7). Words longer than fit at `min` may still break.
+ */
+export function fitWordFont(text: string, width: number, max: number, min: number, em = 0.7): number {
+  if (!(width > 0)) return max;
+  const longest = text.split(/\s+/).reduce((m, w) => Math.max(m, [...w].length), 0);
+  if (longest === 0) return max;
+  const fit = Math.floor((width / (longest * em)) * 2) / 2; // half-pixel steps
+  return Math.max(min, Math.min(max, fit));
+}

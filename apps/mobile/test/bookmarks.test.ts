@@ -9,12 +9,13 @@ import {
   parseBookmarks,
   refreshSnapshots,
   removeBookmark,
+  samePost,
   serializeBookmarks,
   toggleBookmark,
   type KeyValue,
 } from '@/lib/bookmarks';
 import type { PostJson } from '@/lib/chain/types';
-import { fmtCount } from '@/lib/format';
+import { fitWordFont, fmtCount } from '@/lib/format';
 import { likedPostIds } from '@/lib/likedPosts';
 import { appLink, isIosBrowserTab, shareExcerpt, shareMessage, sharePayload } from '@/lib/share';
 
@@ -106,6 +107,24 @@ describe('bookmarks: pure list operations', () => {
       [hex(2), 2, 2, 'visible'],
       [hex(1), 1, 50, 'hidden'],
     ]);
+  });
+
+  it('returns the same list when the chain data did not change (new objects, same values)', () => {
+    const l = addBookmark(addBookmark([], post(1), 1), post(2), 2);
+    expect(refreshSnapshots(l, new Map([[hex(1), post(1)], [hex(2), post(2)]]))).toBe(l);
+    expect(refreshSnapshots(l, new Map([[hex(9), post(9)]]))).toBe(l);
+    expect(refreshSnapshots(l, new Map([[hex(2), post(2, { reportCount: 1 })]]))).not.toBe(l);
+    expect(refreshSnapshots(l, new Map([[hex(2), post(2, { finalRank: 3 })]]))).not.toBe(l);
+  });
+
+  it('compares posts by value', () => {
+    expect(samePost(post(1), post(1))).toBe(true);
+    expect(samePost(post(1), post(1, { dislikes: 1 }))).toBe(false);
+    expect(samePost(post(1), post(1, { status: 'removed' }))).toBe(false);
+    expect(samePost(null, post(1))).toBe(false);
+    expect(samePost(null, null)).toBe(true);
+    const { caseId: _drop, ...fewer } = post(1);
+    expect(samePost(post(1), fewer as PostJson)).toBe(false);
   });
 });
 
@@ -264,6 +283,27 @@ describe('BookmarkStore', () => {
     expect(seen).toEqual([0, 1, 1]);
     expect(s.list().find((b) => b.id === hex(1))?.post?.likes).toBe(77);
   });
+
+  it('does not write or notify when a refresh brings nothing new (polling a saved post)', async () => {
+    const kv = new MemKV();
+    const s = new BookmarkStore(kv);
+    await s.load();
+    s.add(post(1));
+    await s.flush();
+    const writes = kv.writes;
+    let calls = 0;
+    s.subscribe(() => calls++);
+    const before = s.list();
+    for (let i = 0; i < 5; i++) s.refresh(new Map([[hex(1), post(1)]]));
+    await s.flush();
+    expect(kv.writes).toBe(writes);
+    expect(calls).toBe(0);
+    expect(s.list()).toBe(before);
+    s.refresh(new Map([[hex(1), post(1, { likes: 2 })]]));
+    await s.flush();
+    expect(kv.writes).toBe(writes + 1);
+    expect(calls).toBe(1);
+  });
 });
 
 describe('share helpers', () => {
@@ -327,5 +367,20 @@ describe('home-screen install hint', () => {
     expect(isIosBrowserTab(ipad, undefined, 5)).toBe(true);
     expect(isIosBrowserTab(ipad, undefined, 0)).toBe(false); // a real Mac
     expect(isIosBrowserTab(android, false, 5)).toBe(false);
+  });
+});
+
+describe('thumbnail text size', () => {
+  it('shrinks only as far as the longest word needs, within bounds', () => {
+    // short words: the max size
+    expect(fitWordFont('ორშაბათი. ყავა №3.', 97, 10.5, 8.5)).toBe(10.5);
+    // a 12-letter Georgian word in an 80-px tile (320-px phone) gets smaller than 10.5
+    const f = fitWordFont('მთვარე დღეს ჩვეულებრივზე დიდია.', 80, 10.5, 8.5);
+    expect(f).toBeLessThan(10.5);
+    expect(f * 0.7 * [...'ჩვეულებრივზე'].length).toBeLessThanOrEqual(80);
+    // never below the minimum; unknown width or empty text: the max
+    expect(fitWordFont('ა'.repeat(40), 80, 10.5, 8.5)).toBe(8.5);
+    expect(fitWordFont('ნარიყალადან.', 0, 10.5, 8.5)).toBe(10.5);
+    expect(fitWordFont('   ', 80, 10.5, 8.5)).toBe(10.5);
   });
 });

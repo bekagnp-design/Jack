@@ -3,7 +3,7 @@
 // over light and dark posts.
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
-import { Platform, Pressable, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import type { PostJson } from '@/lib/chain/types';
 import { fmtCount } from '@/lib/format';
 import { useMedia } from '@/hooks/useMedia';
@@ -21,6 +21,23 @@ export const RAIL_RIGHT = 8;
 export const RAIL_GUTTER = RAIL_WIDTH + RAIL_RIGHT + 6;
 
 const BTN = 46;
+const BTN_SMALL = 38;
+/** every button is at least this tall/wide to touch (hitSlop does nothing on web) */
+const MIN_TAP = 44;
+/** space between buttons; tighter on short screens (iPhone SE in Safari) so the rail stays clear of the header */
+export function railGap(windowHeight: number): number {
+  return windowHeight < 620 ? 6 : 12;
+}
+/** a count under a button: marginTop + lineHeight */
+const COUNT_H = 3 + 16;
+
+/** Height of the rail (in the feed: with "next"); its top button is the heart. */
+export function railHeight(withSkip: boolean, gap: number): number {
+  const big = BTN + COUNT_H; // like, dislike
+  const items = [big, big, BTN, BTN, Math.max(BTN_SMALL, MIN_TAP), ...(withSkip ? [Math.max(BTN_SMALL, MIN_TAP)] : [])];
+  const height = items.reduce((a, b) => a + b, 0) + gap * (items.length - 1);
+  return height;
+}
 
 function RailBtn({
   icon,
@@ -47,7 +64,7 @@ function RailBtn({
   selected?: boolean;
   small?: boolean;
 }) {
-  const size = small ? 38 : BTN;
+  const size = small ? BTN_SMALL : BTN;
   return (
     <Pressable
       testID={interactive ? testID : undefined}
@@ -57,7 +74,7 @@ function RailBtn({
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={selected === undefined ? { disabled: !!disabled } : { disabled: !!disabled, selected }}
-      style={({ pressed }) => [styles.item, { transform: [{ scale: pressed ? 0.88 : 1 }], opacity: disabled ? 0.5 : 1 }]}
+      style={({ pressed }) => [styles.item, small && styles.itemSmall, { transform: [{ scale: pressed ? 0.88 : 1 }], opacity: disabled ? 0.5 : 1 }]}
     >
       <View style={[styles.disc, { width: size, height: size, borderRadius: size / 2 }, filled && { borderColor: color + '88' }]}>
         <Icon name={icon} size={small ? 19 : 24} color={color} stroke={2.3} filled={filled} />
@@ -83,10 +100,13 @@ export interface PostRailProps {
   onSkip?: () => void;
   /** false for the decorative card behind the top one: no testIDs, no presses */
   interactive?: boolean;
+  /** only a saved snapshot of the post exists (not on this chain): it cannot be reported */
+  offChain?: boolean;
 }
 
-export function PostRail({ post, myVote, likes, dislikes, onLike, onDislike, onSkip, interactive = true }: PostRailProps) {
+export function PostRail({ post, myVote, likes, dislikes, onLike, onDislike, onSkip, interactive = true, offChain = false }: PostRailProps) {
   const { t, lang } = useSettings();
+  const gap = railGap(useWindowDimensions().height);
   const bookmarks = useBookmarks();
   const share = useSharePost();
   const media = useMedia(post.contentHash, post.mediaType);
@@ -101,10 +121,10 @@ export function PostRail({ post, myVote, likes, dislikes, onLike, onDislike, onS
     const text = media?.kind === 'card' ? (lang === 'en' ? media.doc.en || media.doc.ka : media.doc.ka || media.doc.en) : media?.kind === 'text' ? media.text : '';
     share(text);
   };
-  const onReport = () => router.push({ pathname: '/report', params: { postId: post.id } });
+  const onReport = () => (offChain ? toast(t('post.offChain'), 'info') : router.push({ pathname: '/report', params: { postId: post.id } }));
 
   return (
-    <View style={styles.rail} pointerEvents={interactive ? 'box-none' : 'none'}>
+    <View style={[styles.rail, { gap }]} pointerEvents={interactive ? 'box-none' : 'none'}>
       <RailBtn
         icon="heart"
         color={myVote === 1 ? colors.like : colors.text}
@@ -146,8 +166,9 @@ export function PostRail({ post, myVote, likes, dislikes, onLike, onDislike, onS
 }
 
 const styles = StyleSheet.create({
-  rail: { width: RAIL_WIDTH, alignItems: 'center', gap: 12 },
-  item: { alignItems: 'center', minWidth: RAIL_WIDTH },
+  rail: { width: RAIL_WIDTH, alignItems: 'center' },
+  item: { alignItems: 'center', minWidth: RAIL_WIDTH, minHeight: MIN_TAP },
+  itemSmall: { height: MIN_TAP, justifyContent: 'center' },
   disc: {
     alignItems: 'center',
     justifyContent: 'center',

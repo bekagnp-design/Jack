@@ -1,13 +1,18 @@
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useVideoPlayer, VideoView } from 'expo-video';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { useState } from 'react';
+import { ActivityIndicator, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { paletteFor, type CardDoc } from '@/lib/content/card';
+import { fitWordFont } from '@/lib/format';
 import { useMedia } from '@/hooks/useMedia';
 import { useSettings } from '@/state/settings';
-import { colors, space } from '@/theme';
+import { colors, MAX_WIDTH, space } from '@/theme';
 import { Icon } from './Icon';
 import { Txt } from './ui';
+
+/** grid thumbnails (compact): room kept free at the bottom for the counts bar of PostThumb */
+export const THUMB_FOOTER_H = 28;
 
 /** Room kept free around full-screen text (header on top, author block below, action rail on the right). */
 export interface MediaInset {
@@ -21,6 +26,11 @@ export function CardArt({ doc, contentHash, compact, inset }: { doc: CardDoc; co
   const [a, b, c] = paletteFor(contentHash, doc.palette);
   const text = (lang === 'en' ? doc.en || doc.ka : doc.ka || doc.en).trim();
   const long = text.length > 90;
+  // short text is big; on a 320-px phone a little smaller, so a long Georgian word still fits on one line
+  const big = Math.min(31, Math.round(Math.min(useWindowDimensions().width, MAX_WIDTH) * 0.08));
+  // thumbnail: as large as possible (10.5 px) while the longest word still fits the tile's width whole
+  const [boxW, setBoxW] = useState(0);
+  const small = fitWordFont(text, boxW - 12, 10.5, 8.5);
   return (
     <LinearGradient colors={[a, b, c]} locations={[0, 0.55, 1]} start={{ x: 0, y: 0 }} end={{ x: 0.8, y: 1 }} style={StyleSheet.absoluteFill}>
       <View style={[styles.orb, { top: -60, right: -50, backgroundColor: 'rgba(255,255,255,0.10)' }]} />
@@ -28,18 +38,20 @@ export function CardArt({ doc, contentHash, compact, inset }: { doc: CardDoc; co
       <View
         style={
           compact
-            ? { flex: 1, justifyContent: 'center', paddingHorizontal: space.sm }
+            ? { flex: 1, justifyContent: 'center', paddingHorizontal: 6, paddingTop: 6, paddingBottom: THUMB_FOOTER_H }
             : { flex: 1, justifyContent: 'center', paddingLeft: space.xl, paddingRight: inset?.right ?? space.xl, paddingTop: inset?.top ?? 0, paddingBottom: inset?.bottom ?? 90 }
         }
+        onLayout={compact ? (e) => setBoxW(e.nativeEvent.layout.width) : undefined}
       >
         {doc.emoji ? <Txt style={{ fontSize: compact ? 24 : 64, lineHeight: compact ? 30 : 78, marginBottom: compact ? 2 : space.md }}>{doc.emoji}</Txt> : null}
         <Txt
           v={compact ? 'bodyStrong' : long ? 'h2' : 'h1'}
-          numberOfLines={compact ? 4 : 8}
+          numberOfLines={compact ? (doc.emoji ? 4 : 5) : 8}
           style={[
             { textShadowColor: 'rgba(0,0,0,0.35)', textShadowRadius: 12, textShadowOffset: { width: 0, height: 2 } },
-            !compact && !long && { fontSize: 31, lineHeight: 40 },
-            compact && { fontSize: 11.5, lineHeight: 15 },
+            !compact && !long && { fontSize: big, lineHeight: Math.round(big * 1.3) },
+            // small enough that a long Georgian word still fits a third of a 320-px screen whole
+            compact && { fontSize: small, lineHeight: Math.round(small * 1.35) },
           ]}
         >
           {text}
@@ -81,11 +93,12 @@ export function PostMedia({ contentHash, mediaType, active = true, compact, inse
         <View
           style={[
             StyleSheet.absoluteFill,
-            { backgroundColor: '#1F2230', padding: compact ? space.sm : space.xl, justifyContent: 'center' },
+            { backgroundColor: '#1F2230', padding: compact ? 6 : space.xl, justifyContent: 'center' },
+            compact ? { paddingBottom: THUMB_FOOTER_H } : null,
             !compact && inset ? { paddingTop: inset.top, paddingRight: inset.right, paddingBottom: inset.bottom } : null,
           ]}
         >
-          <Txt v={compact ? 'small' : 'h2'} numberOfLines={compact ? 4 : 10}>
+          <Txt v={compact ? 'small' : 'h2'} numberOfLines={compact ? 5 : 10} style={compact ? { fontSize: 10.5, lineHeight: 14 } : undefined}>
             {m.text}
           </Txt>
         </View>

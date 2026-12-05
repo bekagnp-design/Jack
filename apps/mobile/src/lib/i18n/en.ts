@@ -425,6 +425,7 @@ export const en: Record<MessageKey, string> = {
   'post.youDisliked': 'You disliked this',
   'post.alreadyVoted': 'You already rated this post',
   'post.notFound': 'Post not found',
+  'post.offChain': 'This post is not on this network any more — this is your saved copy',
   'post.notFoundSub': 'The demo chain restarts on every launch, so an older post may no longer exist.',
   'post.open': 'Open post',
   'post.doubleTap': 'Double-tap to like',
@@ -433,6 +434,7 @@ export const en: Record<MessageKey, string> = {
   'profile.tab.saved': 'Saved',
   'profile.noLiked': 'Nothing liked yet. Swipe right or double-tap a post.',
   'profile.noSaved': 'No saved posts yet. Tap the bookmark on a post.',
+  'profile.showMore': 'Show more ({n})',
   'profile.savedPrivate': 'Saved posts stay on this device only — nobody else can see them.',
-  'pwa.hint': 'Full screen: in Safari tap Share → “Add to Home Screen”',
+  'pwa.hint': 'Full screen: Share → “Add to Home Screen”',
 };

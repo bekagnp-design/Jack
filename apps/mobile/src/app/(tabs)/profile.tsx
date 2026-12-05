@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { Icon, type IconName } from '@/components/Icon';
 import { PostThumb } from '@/components/PostThumb';
-import { Avatar, Card, Note, Pill, Screen, Segmented, SectionTitle, Txt } from '@/components/ui';
+import { Avatar, Button, Card, Note, Pill, Screen, Segmented, SectionTitle, Txt } from '@/components/ui';
 import type { PostJson, TxLookupJson } from '@/lib/chain/types';
 import { fmtInt, shortAddr } from '@/lib/format';
 import type { MessageKey } from '@/lib/i18n';
@@ -57,6 +57,8 @@ function LinkRow({ icon, title, sub, onPress, testID }: { icon: IconName; title:
 const STATUS_COLOR = { visible: colors.ok, hidden: colors.like, removed: colors.danger } as const;
 
 type GridTab = 'posts' | 'liked' | 'saved';
+/** thumbnails shown (and refreshed from chain) at a time: each one loads its own media */
+const GRID_PAGE = 60;
 
 function Grid({ children }: { children: React.ReactNode }) {
   return <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{children}</View>;
@@ -68,6 +70,7 @@ export default function Profile() {
   const { address, account, pub, myVotes } = useWallet();
   const bookmarks = useBookmarks();
   const [tab, setTab] = useState<GridTab>('posts');
+  const [savedLimit, setSavedLimit] = useState(GRID_PAGE);
   /** fresh chain data of liked / saved posts */
   const [byId, setById] = useState<ReadonlyMap<string, PostJson>>(() => new Map());
   const [txs, setTxs] = useState<TxLookupJson[] | null>(null);
@@ -114,12 +117,12 @@ export default function Profile() {
   // liked: my vote txs (dir 1) + this session's likes; saved: the device's bookmarks
   const likedIds = useMemo(() => (txs ? likedPostIds(txs, myVotes) : likedPostIds([], myVotes)), [txs, myVotes]);
   const savedIds = useMemo(() => bookmarks.list.map((b) => b.id), [bookmarks.list]);
-  const wanted = tab === 'liked' ? likedIds : tab === 'saved' ? savedIds : null;
+  const wanted = tab === 'liked' ? likedIds.slice(0, GRID_PAGE) : tab === 'saved' ? savedIds.slice(0, savedLimit) : null;
   const wantedKey = wanted ? wanted.join(',') : '';
   useEffect(() => {
     if (!wanted || wanted.length === 0) return;
     let alive = true;
-    Promise.all(wanted.slice(0, 60).map((postId) => backend.chain.call('ste_getPost', { postId }).catch(() => null))).then((res) => {
+    Promise.all(wanted.map((postId) => backend.chain.call('ste_getPost', { postId }).catch(() => null))).then((res) => {
       if (!alive) return;
       const fresh = new Map(res.filter((p): p is PostJson => !!p).map((p) => [p.id, p]));
       setById((prev) => new Map([...prev, ...fresh]));
@@ -130,8 +133,9 @@ export default function Profile() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backend, tab, wantedKey, tick]);
-  const likedPosts = likedIds.flatMap((pid) => (byId.has(pid) ? [byId.get(pid)!] : []));
-  const savedPosts = bookmarks.list.flatMap((b) => {
+  const likedPosts = likedIds.slice(0, GRID_PAGE).flatMap((pid) => (byId.has(pid) ? [byId.get(pid)!] : []));
+  const savedMore = Math.max(0, bookmarks.list.length - savedLimit);
+  const savedPosts = bookmarks.list.slice(0, savedLimit).flatMap((b) => {
     const p = byId.get(b.id) ?? b.post;
     return p ? [p] : [];
   });
@@ -233,6 +237,15 @@ export default function Profile() {
                   ))}
                 </Grid>
               )}
+              {savedMore > 0 ? (
+                <Button
+                  title={t('profile.showMore', { n: savedMore })}
+                  kind="secondary"
+                  small
+                  onPress={() => setSavedLimit((n) => n + GRID_PAGE)}
+                  testID="saved-more"
+                />
+              ) : null}
             </>
           )}
         </View>
