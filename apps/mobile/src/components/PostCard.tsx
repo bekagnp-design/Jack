@@ -54,6 +54,16 @@ export function PostCard({
   const votes = post.likes + post.dislikes;
   const media = useMedia(post.contentHash, post.mediaType);
   const verified = !!media && 'verified' in media && media.verified;
+  // the scrim behind the author block; a text post draws it beneath its own text (on top it would grey the text out)
+  const textual = media?.kind === 'card' || media?.kind === 'text';
+  const bottomShade = (
+    <LinearGradient
+      colors={['rgba(6,7,10,0)', 'rgba(6,7,10,0.5)', 'rgba(6,7,10,0.9)']}
+      locations={[0, 0.45, 1]}
+      style={[styles.bottomShade, { height: insetBottom + 280 }]}
+      pointerEvents="none"
+    />
+  );
   return (
     <View style={styles.card}>
       <PostMedia
@@ -61,14 +71,10 @@ export function PostCard({
         mediaType={post.mediaType}
         active={active}
         inset={{ top: insetTop + space.md, right: RAIL_GUTTER, bottom: insetBottom + INFO_SPACE }}
+        underlay={textual ? bottomShade : undefined}
       />
       <LinearGradient colors={['rgba(0,0,0,0.45)', 'rgba(0,0,0,0)']} style={[styles.topShade, { height: insetTop + 70 }]} pointerEvents="none" />
-      <LinearGradient
-        colors={['rgba(6,7,10,0)', 'rgba(6,7,10,0.5)', 'rgba(6,7,10,0.9)']}
-        locations={[0, 0.45, 1]}
-        style={[styles.bottomShade, { height: insetBottom + 280 }]}
-        pointerEvents="none"
-      />
+      {textual ? null : bottomShade}
       <View style={[styles.info, { bottom: insetBottom + space.lg }]} pointerEvents="box-none">
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
           <Avatar hue={person.hue} label={person.name} size={40} />
