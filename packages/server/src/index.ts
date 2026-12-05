@@ -1,3 +1,22 @@
-// @ste/server: media / registrar / moderation service. OWNER: server agent (see docs/ARCHITECTURE.md).
-// Placeholder so the workspace builds. Replace freely.
-export const SERVER_PACKAGE = '@ste/server';
+// @ste/server: off-chain service (registrar, media, moderation oracle). See docs/API.md section 2.
+export * from './config.js';
+export * from './errors.js';
+export * from './ratelimit.js';
+export * from './keys.js';
+export * from './db.js';
+export * from './chain/client.js';
+export * from './chain/source.js';
+export * from './chain/sim-rpc.js';
+export * from './media/store.js';
+export * from './media/process.js';
+export * from './media/service.js';
+export * from './moderation/provider.js';
+export * from './moderation/claude.js';
+export * from './moderation/rules.js';
+export * from './moderation/oracle.js';
+export * from './registrar/sms.js';
+export * from './registrar/service.js';
+export * from './http/auth.js';
+export * from './http/validate.js';
+export * from './http/app.js';
+export * from './server.js';

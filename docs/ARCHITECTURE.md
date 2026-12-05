@@ -265,3 +265,18 @@ The simulator wires N engines + state + mempools on a seeded virtual network; sa
   unregistered and so count as "old", receive their 15 % share immediately available and can fund demo users).
   Integration test: `test/simulator-integration.test.ts` (4 validators, 6 epochs, register/post/vote/report/
   oracle flag/moderation vote/transfer; invariant after every block, identical roots, follower replay, determinism).
+- 2026-12-05 server (A4): `packages/server` implemented (Fastify 5, zod, helmet, @fastify/cors, @simplewebauthn/server 14,
+  sharp, optional @anthropic-ai/sdk). Additive to API.md section 2: `/v1/config` also returns `uploadLimits` {image, video, text}
+  and `rulesHash`; the wire `moderation` object is exactly {flagged, score, labels} (the server also stores which provider decided);
+  `GET /v1/media/<hash>/meta` adds `posts` (on-chain post ids that reference the file). Status codes used beyond the table:
+  401 `UNAUTHORIZED` for an unknown/expired `verificationToken`; 403 `FORBIDDEN` for re-uploading a file removed by a vote, a
+  wallet that is already registered, or more than 3 wallet keys requested for one phone. `POST /v1/moderation/reports`
+  requires a wallet registered on chain and an existing post (404 otherwise). Signed requests: `Content-Type` is NOT part of
+  the signature (the body hash is), `path` includes the query string, method is upper-case. Text uploads are stored with
+  CRLF -> LF (hash is of the stored bytes); control and bidi-override characters are rejected. `HASH_MISMATCH` is not used
+  (the server re-encodes, so the client never knows the hash in advance; the oracle instead checks every on-chain `post`
+  against the stored file's hash/size/type). The oracle needs RPC `ste_chainInfo`, `ste_getAccount`, `ste_getBlock`,
+  `ste_getTx`, `ste_getPost`, `ste_listCases`, `ste_submitTx`. Dev mode `ste-server --sim` runs the core simulator in-process
+  with the dev registrar/oracle keys and exposes that RPC subset at `POST /rpc` (DEV ONLY). Moderation rules:
+  `docs/MODERATION_RULES.md`, SHA-256 `4e3c7046eaf3481b233fc26d16614b5207abd7929d4531109af3f60b7c50d829` (genesis builders
+  should put it in `params.moderation.rulesHash`; the server logs a warning when the chain's value differs).
