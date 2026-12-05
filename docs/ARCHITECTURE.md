@@ -265,3 +265,10 @@ The simulator wires N engines + state + mempools on a seeded virtual network; sa
   unregistered and so count as "old", receive their 15 % share immediately available and can fund demo users).
   Integration test: `test/simulator-integration.test.ts` (4 validators, 6 epochs, register/post/vote/report/
   oracle flag/moderation vote/transfer; invariant after every block, identical roots, follower replay, determinism).
+- 2026-12-05 explorer/docs/CI (A8): no core contract changes. `apps/explorer` answers the `ste_*` read methods of
+  API.md itself (`src/api/dispatch.ts`, same wire form via `toJson`) on top of `createSimulator` in demo mode, so it
+  does not depend on `packages/node`; after the node merge it should switch to the node's RPC handler (the dispatcher
+  has no `mix` feed sort). Demo mode uses the SYSTEM.md emission (R0 = 3.168808781 STE, halving every 157,788,000
+  blocks, 2 s blocks) via `mergeParams`; **core `defaultParams()` still uses the 4-year interval**, which
+  TOKENOMICS.md flags. `docs/RUNBOOK.md` is a superset of the node branch's RUNBOOK (sections 1-5 identical): on merge
+  take this version. New: `docs/SECURITY.md`, `docs/ROADMAP.md`, `.github/workflows/{ci,pages}.yml`.
