@@ -129,9 +129,14 @@ export interface RpcMethods {
   /** checkTx + mempool insert. Rejections are a normal result (accepted:false), not an RPC error. */
   ste_submitTx: { params: { tx: SignedTx }; result: SubmitResult };
   ste_getPost: { params: { postId: Hash }; result: PostView | null };
-  /** default epoch = current; sort 'new' (height desc) or 'top' (live score desc); hidden/removed excluded; limit 1..50 (default 20) */
+  /**
+   * default epoch = current; sort 'new' (height desc) or 'top' (live score desc); hidden/removed excluded; limit 1..50 (default 20).
+   * Added 2026-12-05 (node agent): sort 'mix' = the app's feed (newest + least-voted "fresh" posts in seeded random
+   * order + top, so every new post gets exposure); optional `seed` ([A-Za-z0-9_-]{1,64}) fixes the order, the
+   * cursor carries it for paging.
+   */
   ste_getFeed: {
-    params: { epoch?: Epoch; sort?: 'new' | 'top'; category?: PostCategory; author?: Address; limit?: number; cursor?: string };
+    params: { epoch?: Epoch; sort?: 'new' | 'top' | 'mix'; category?: PostCategory; author?: Address; limit?: number; cursor?: string; seed?: string };
     result: FeedPage;
   };
   ste_getEpochResult: { params: { epoch: Epoch }; result: EpochResult | null };
