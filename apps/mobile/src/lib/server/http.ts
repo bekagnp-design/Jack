@@ -1,0 +1,97 @@
+// REAL mode client of the off-chain server (docs/API.md section 2) with wallet-signed requests.
+import { addressFromPubKey, httpAuthSigningBytes, sha256, sign, toHex, utf8Encode, type KeyPair, type ReportReason } from '@ste/core';
+import {
+  ServerError,
+  type AttestationResult,
+  type ModerationRules,
+  type OtpStart,
+  type OtpVerify,
+  type ServerApi,
+  type ServerConfig,
+  type UploadResult,
+} from './types';
+
+/** Headers for a wallet-authenticated request: Ed25519 over httpAuthSigningBytes. */
+export function signedHeaders(keys: KeyPair, method: string, path: string, body: Uint8Array, timestampMs: number): Record<string, string> {
+  const address = addressFromPubKey(keys.pubKey);
+  const bodySha256 = toHex(sha256(body));
+  const sig = sign(httpAuthSigningBytes({ method: method.toUpperCase(), path, bodySha256, timestampMs, address }), keys.privKey);
+  return {
+    'X-STE-Address': address,
+    'X-STE-PubKey': toHex(keys.pubKey),
+    'X-STE-Timestamp': String(timestampMs),
+    'X-STE-Signature': toHex(sig),
+  };
+}
+
+export function createHttpServer(baseUrl: string, opts: { fetchImpl?: typeof fetch; now?: () => number } = {}): ServerApi {
+  const base = baseUrl.replace(/\/+$/, '');
+  const f = opts.fetchImpl ?? fetch;
+  const now = opts.now ?? (() => Date.now());
+
+  async function request<T>(method: string, path: string, body?: Uint8Array | string, headers: Record<string, string> = {}): Promise<T> {
+    let res: Response;
+    try {
+      const init: RequestInit = { method, headers };
+      if (body !== undefined) init.body = body as BodyInit;
+      res = await f(base + path, init);
+    } catch (e) {
+      throw new ServerError('NETWORK', 0, e instanceof Error ? e.message : String(e));
+    }
+    const text = await res.text();
+    let json: unknown = null;
+    if (text) {
+      try {
+        json = JSON.parse(text);
+      } catch {
+        throw new ServerError('BAD_RESPONSE', res.status, 'invalid JSON');
+      }
+    }
+    if (!res.ok) {
+      const err = (json as { error?: { code?: string; message?: string; details?: unknown } } | null)?.error;
+      throw new ServerError(err?.code ?? 'HTTP_' + res.status, res.status, (err?.message ?? 'request failed').slice(0, 300), err?.details);
+    }
+    return json as T;
+  }
+
+  const jsonBody = (o: unknown) => JSON.stringify(o);
+  const jsonHeaders = { 'content-type': 'application/json' };
+
+  return {
+    kind: 'http',
+    config: () => request<ServerConfig>('GET', '/v1/config'),
+    otpStart: (phone) => request<OtpStart>('POST', '/v1/registrar/otp/start', jsonBody({ phone }), jsonHeaders),
+    otpVerify: (requestId, code) => request<OtpVerify>('POST', '/v1/registrar/otp/verify', jsonBody({ requestId, code }), jsonHeaders),
+    passkeyRegisterOptions: (verificationToken) =>
+      request<Record<string, unknown>>('POST', '/v1/registrar/passkey/register/options', jsonBody({ verificationToken }), jsonHeaders),
+    passkeyRegisterVerify: (verificationToken, credential, walletPubKey) =>
+      request<AttestationResult>(
+        'POST',
+        '/v1/registrar/passkey/register/verify',
+        jsonBody({ verificationToken, credential, walletPubKey }),
+        jsonHeaders,
+      ),
+    async uploadMedia(keys, bytes, mime) {
+      const path = '/v1/media';
+      return request<UploadResult>('POST', path, bytes, { 'content-type': mime, ...signedHeaders(keys, 'POST', path, bytes, now()) });
+    },
+    async fetchMedia(contentHash) {
+      if (!/^[0-9a-f]{64}$/.test(contentHash)) return null;
+      let res: Response;
+      try {
+        res = await f(`${base}/v1/media/${contentHash}`);
+      } catch {
+        return null;
+      }
+      if (!res.ok) return null;
+      return { bytes: new Uint8Array(await res.arrayBuffer()), mime: res.headers.get('content-type') ?? 'application/octet-stream' };
+    },
+    mediaUrl: (contentHash) => (/^[0-9a-f]{64}$/.test(contentHash) ? `${base}/v1/media/${contentHash}` : null),
+    async report(keys, postId, reason: ReportReason, details) {
+      const path = '/v1/moderation/reports';
+      const body = utf8Encode(JSON.stringify(details ? { postId, reason, details: details.slice(0, 500) } : { postId, reason }));
+      await request('POST', path, body, { ...jsonHeaders, ...signedHeaders(keys, 'POST', path, body, now()) });
+    },
+    moderationRules: () => request<ModerationRules>('GET', '/v1/moderation/rules'),
+  };
+}

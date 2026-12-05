@@ -304,3 +304,9 @@ The simulator wires N engines + state + mempools on a seeded virtual network; sa
   blocks, 2 s blocks) via `mergeParams`; **core `defaultParams()` still uses the 4-year interval**, which
   TOKENOMICS.md flags. `docs/RUNBOOK.md` is a superset of the node branch's RUNBOOK (sections 1-5 identical): on merge
   take this version. New: `docs/SECURITY.md`, `docs/ROADMAP.md`, `.github/workflows/{ci,pages}.yml`.
+- 2026-12-05 mobile: `apps/mobile` uses one `ChainClient` (`call(method, params)` with wire/JSON results) for both
+  backends. It prefers core's `createRpcClient(inProcessTransport(createRpcHandler(sim)))` / `httpTransport(url)` and
+  falls back, on `NotImplementedError`, to its own validated local handler (`src/lib/chain/localRpc.ts`, all `ste_*`
+  methods except subscribe, feed cursor `o:<n>`) and fetch client. No contract change; DEMO mode = simulator + a mock
+  of the REST server (`ServerApi`) in the app. Media stored as files whose SHA-256 is the `contentHash`; text posts
+  are JSON "cards" (`{v:1,kind:'ste-card',ka,en,emoji,palette,salt}`, `mediaType: 'text'`, mime `text/plain`).
