@@ -191,3 +191,33 @@ The simulator wires N engines + state + mempools on a seeded virtual network; sa
 ## 9. Contract changes (append-only log)
 
 - 2026-12-05 scaffold: initial contracts.
+- 2026-12-05 consensus (A2): **engine-side proposal checks.** `ConsensusApp.validateProposalBlock(block)` is now
+  DETERMINISTIC only (applyBlock on a copy + header roots); its result may be cached per block hash. The engine itself
+  checks: `header.proposer == weightedProposerFor(h, header.round)`, `header.round` (== proposal round for fresh
+  proposals, <= polRound for re-proposals), `timeMs > last block`, `prevHash == lastCommit.blockHash`,
+  `verifyCommit(block.lastCommit, validatorsAt(h-1))` (null at h=1), every evidence via `verifyEvidence` (height < h,
+  <= 100k blocks old, no duplicates, <= 16 per block) and, **only for fresh proposals (polRound -1)**,
+  `|timeMs - now()| <= maxClockDriftMs` (re-proposals of a locked/valid block skip the drift check, else liveness can be
+  lost after long rounds).
+- 2026-12-05 consensus (A2): additive engine API: `EngineConfig.{lastBlockTimeMs?, maxClockDriftMs?, verifySig?}`,
+  `ConsensusTimeouts.rebroadcastMs` (default 2000: own proposal/votes of the current and previous round are re-sent
+  while undecided; minimal gossip), `syncedTo(height, commit, blockTimeMs?)`, `EngineStatus.pendingEvidence`; new exports
+  `weightedProposerFor`, `proposerSchedule` (smooth weighted round robin; equals `proposerFor` for equal powers),
+  `oneThirdPlusPower`, `verifyEvidence`, `makeDuplicateVoteEvidence` (canonical vote order), `CONSENSUS_LIMITS`,
+  `SigVerifier`. Vote tallies count an equivocator's (at most 2) conflicting votes for each block they name (safe: two
+  same-round quorums need > 1/3 equivocators; needed for liveness). Late precommits for the decided block extend the
+  commit certificate put into the next block. Future-height messages buffered up to h+64 (4096 msgs), rounds up to
+  round+64.
+- 2026-12-05 consensus (A2): `src/mempool/` (`Mempool`, re-exported through `src/simulator/index.ts`). It calls
+  `checkTx(state, stx, { pendingNonce })` with `pendingNonce = last pending nonce of the sender + 1` (absent when the
+  sender has nothing pending), i.e. **A1: expected nonce = `opts.pendingNonce ?? account.nonce`**. Codes
+  `DUPLICATE_TX` / `MEMPOOL_FULL` (10k txs, 64 per sender).
+- 2026-12-05 consensus (A2): simulator additions: options `silent`, `adapter` ('auto' | 'core' | 'dev-ledger' |
+  ChainAdapter), `timeouts`, `syncIntervalMs`, `log`; methods `advance` (= tick), `getCommit`, `setPartition`,
+  `setNetwork`, `nodes`, `nodeState`, `nodeBlockHash`, `safetyViolations`, `detectedEvidence`, `networkStats`,
+  `stateRoot`, `adapterName`. `ChainAdapter`/`coreChainAdapter`/`devLedgerAdapter`: 'auto' uses A1's state machine
+  once `buildGenesis`/`createState`/`stateRoot` stop throwing NotImplementedError, else a small dev ledger (headers,
+  signatures, nonces, fees, registration, transfers, evidence; no social rules/rewards/mining). One shared mempool
+  (instant tx gossip). Expectations on A1 used by the simulator: `buildBlock` should drop evidence already in
+  `state.evidence`; if `applyBlock` checks the proposer rotation it must use `weightedProposerFor(h, header.round)`
+  (re-proposed blocks keep their original round and proposer); `state.pendingValidators.effectiveHeight == h` means block h is signed by the new set.
