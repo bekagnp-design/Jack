@@ -26,7 +26,10 @@ function fakeMp4(): Buffer {
   const gps = box('\xa9xyz', Buffer.from('+41.7151+044.8271/', 'latin1'));
   const udta = box('udta', gps);
   const trak = box('trak', Buffer.concat([box('tkhd', Buffer.alloc(16)), box('udta', box('name', Buffer.from('My iPhone')))]));
-  const moov = box('moov', Buffer.concat([box('mvhd', Buffer.alloc(100)), trak, udta]));
+  const header = Buffer.alloc(100);
+  header.writeUInt32BE(1000, 12); // timescale
+  header.writeUInt32BE(5000, 16); // 5 s
+  const moov = box('moov', Buffer.concat([box('mvhd', header), trak, udta]));
   const mdat = box('mdat', Buffer.alloc(64, 0xab));
   return Buffer.concat([ftyp, moov, mdat]);
 }

@@ -11,6 +11,7 @@ import {
   type ReportReason,
 } from '@ste/core';
 import type { ChainClient } from '../chain/client.js';
+import { ApiError } from '../errors.js';
 import type { Db, OracleFlagRecord } from '../db.js';
 import type { ServerKeys } from '../keys.js';
 import type { MediaService } from '../media/service.js';
@@ -42,6 +43,8 @@ export const RETRY_LATER_MS = 60_000;
 
 export class ModerationOracle {
   private running = false;
+  /** block scans run one at a time (the periodic tick and an uploader's catch-up) */
+  private scanLock: Promise<void> = Promise.resolve();
   private timer: ReturnType<typeof setInterval> | null = null;
   readonly address: string;
 
@@ -76,7 +79,7 @@ export class ModerationOracle {
     this.running = true;
     try {
       const info = await this.chain.chainInfo();
-      await this.scanBlocks(info.height, res);
+      await this.locked(() => this.scanBlocks(info.height, res));
       await this.processFlags(info.height, info.params.maxTxLifetimeBlocks, info.chainId, res);
       await this.processRemoved(res);
       res.scannedTo = this.db.oracle.lastScannedHeight;
@@ -84,6 +87,42 @@ export class ModerationOracle {
     } finally {
       this.running = false;
     }
+  }
+
+  private locked<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.scanLock.then(fn);
+    this.scanLock = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  /**
+   * Link every post committed up to the chain tip now and tell whether one uses `contentHash`. Throws
+   * CHAIN_UNAVAILABLE when the chain cannot be read up to its tip (callers fail closed).
+   */
+  async isPosted(contentHash: string): Promise<boolean> {
+    let tip: number;
+    try {
+      tip = (await this.chain.chainInfo()).height;
+    } catch {
+      throw new ApiError('CHAIN_UNAVAILABLE', 'chain node unreachable');
+    }
+    await this.locked(async () => {
+      const res: OracleTickResult = { scannedTo: 0, posts: 0, submitted: 0, confirmed: 0, removedMedia: 0 };
+      for (let i = 0; i < 100 && this.db.oracle.lastScannedHeight < tip; i++) {
+        const before = this.db.oracle.lastScannedHeight;
+        try {
+          await this.scanBlocks(tip, res);
+        } catch {
+          throw new ApiError('CHAIN_UNAVAILABLE', 'chain node unreachable');
+        }
+        if (this.db.oracle.lastScannedHeight === before) break;
+      }
+    });
+    if (this.db.oracle.lastScannedHeight < tip) throw new ApiError('CHAIN_UNAVAILABLE', 'chain blocks not available yet');
+    return (this.media.getMeta(contentHash)?.posts.length ?? 0) > 0;
   }
 
   private async scanBlocks(tip: number, res: OracleTickResult): Promise<void> {

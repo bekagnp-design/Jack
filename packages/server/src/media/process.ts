@@ -4,6 +4,7 @@
 import sharp from 'sharp';
 import { ApiError, badRequest } from '../errors.js';
 import type { AcceptedMime, UploadLimits } from '../config.js';
+import { VIDEO_DURATION_SLACK_MS, VIDEO_MAX_MS } from './caption.js';
 
 export type MediaKind = 'image' | 'video' | 'text';
 
@@ -41,6 +42,8 @@ export interface ProcessedMedia {
   text?: string;
   width?: number;
   height?: number;
+  /** video: duration read from the file itself (moov/mvhd) */
+  durationMs?: number;
 }
 
 export async function processUpload(raw: Uint8Array, declared: AcceptedMime, limits: UploadLimits): Promise<ProcessedMedia> {
@@ -59,7 +62,16 @@ export async function processUpload(raw: Uint8Array, declared: AcceptedMime, lim
   if (sniffed !== declared) {
     throw new ApiError('UNSUPPORTED_MEDIA_TYPE', 'file content does not match Content-Type', { sniffed: sniffed ?? 'unknown' });
   }
-  if (kind === 'video') return { bytes: sanitizeMp4(raw), mime: declared, mediaType: 'video' };
+  if (kind === 'video') {
+    const bytes = sanitizeMp4(raw);
+    // the 60 s limit is the server's own check of the file, not the duration a client reports
+    const durationMs = mp4DurationMs(bytes);
+    if (durationMs === null) throw badRequest('mp4: duration unknown (moov/mvhd)', 'body');
+    if (durationMs > VIDEO_MAX_MS + VIDEO_DURATION_SLACK_MS) {
+      throw new ApiError('VIDEO_TOO_LONG', `video longer than ${VIDEO_MAX_MS / 1000} s`, { durationMs });
+    }
+    return { bytes, mime: declared, mediaType: 'video', durationMs: Math.max(1, durationMs) };
+  }
   return reencodeImage(raw, declared, limits);
 }
 
@@ -179,4 +191,46 @@ export function sanitizeMp4(raw: Uint8Array): Uint8Array {
     else if (!TOP_LEVEL_KEEP.has(box.type)) scrub(box);
   }
   return out;
+}
+
+/**
+ * Duration of an MP4 from its movie header (moov/mvhd, version 0 or 1; a fragmented file's moov/mvex/mehd when the
+ * header says 0). null when the file does not state it (no moov/mvhd, timescale 0, "unknown" all-ones duration).
+ */
+export function mp4DurationMs(b: Uint8Array): number | null {
+  const counter = { n: 0 };
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const moov = readBoxes(b, 0, b.length, counter).find((x) => x.type === 'moov');
+  if (!moov) return null;
+  const kids = readBoxes(b, moov.start + moov.headerLen, moov.end, counter);
+  const mvhd = kids.find((x) => x.type === 'mvhd');
+  if (!mvhd) return null;
+  const p = mvhd.start + mvhd.headerLen;
+  const version = b[p];
+  let timescale: number;
+  let duration: number;
+  if (version === 1) {
+    if (mvhd.end - p < 32) return null;
+    timescale = view.getUint32(p + 20);
+    const d = view.getBigUint64(p + 24);
+    if (d === 0xffffffffffffffffn || d > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+    duration = Number(d);
+  } else if (version === 0) {
+    if (mvhd.end - p < 20) return null;
+    timescale = view.getUint32(p + 12);
+    duration = view.getUint32(p + 16);
+    if (duration === 0xffffffff) return null;
+  } else return null;
+  if (timescale === 0) return null;
+  if (duration === 0) {
+    // fragmented MP4: the overall duration is in mvex/mehd (same timescale)
+    const mvex = kids.find((x) => x.type === 'mvex');
+    const mehd = mvex ? readBoxes(b, mvex.start + mvex.headerLen, mvex.end, counter).find((x) => x.type === 'mehd') : undefined;
+    if (!mehd) return null;
+    const q = mehd.start + mehd.headerLen;
+    if (b[q] === 1 && mehd.end - q >= 12) duration = Number(view.getBigUint64(q + 4));
+    else if (b[q] === 0 && mehd.end - q >= 8) duration = view.getUint32(q + 4);
+    if (!Number.isSafeInteger(duration) || duration === 0) return null;
+  }
+  return Math.round((duration * 1000) / timescale);
 }

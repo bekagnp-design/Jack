@@ -81,11 +81,14 @@ export function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   throw badRequest(`${field}: ${issue?.message ?? 'invalid'}`, field);
 }
 
-/** PUT /v1/media/:hash/meta: what an uploader stores with its video (caption rules are checked by the service) */
-export const VideoMetaBody = z
-  .strictObject({
-    caption: z.string().max(600).optional(),
-    durationMs: z.number().int().min(1).max(60_600).optional(),
-    poster: b64(56_000).optional(),
-  })
-  .refine((o) => o.caption !== undefined || o.durationMs !== undefined || o.poster !== undefined, 'nothing to set');
+/**
+ * PUT /v1/media/:hash/meta: what an uploader stores with its video (caption rules are checked by the service). `sig`
+ * (the uploader's signature over contentHash, caption and poster SHA-256) is required with a caption or a poster.
+ * An empty body changes nothing.
+ */
+export const VideoMetaBody = z.strictObject({
+  caption: z.string().max(600).optional(),
+  durationMs: z.number().int().min(1).max(60_600).optional(),
+  poster: b64(56_000).optional(),
+  sig: z.string().regex(/^[0-9a-f]{128}$/, 'must be 128 lowercase hex chars').optional(),
+});

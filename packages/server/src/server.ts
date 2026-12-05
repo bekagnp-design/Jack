@@ -121,6 +121,8 @@ export async function createServer(config: ServerConfig, deps: ServerDeps = {}):
   });
   logRef.current = { info: (o, m) => app.log.info(o, m), warn: (o, m) => app.log.warn(o, m) };
   const oracle = new ModerationOracle(chain, db, media, keys, now, logRef.current);
+  // an uploader's PUT meta asks the chain itself (via the oracle's catch-up scan) whether its file is already posted
+  media.setPostedCheck((h) => oracle.isPosted(h));
 
   let gcTimer: ReturnType<typeof setInterval> | null = null;
   return {

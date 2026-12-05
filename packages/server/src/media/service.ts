@@ -1,6 +1,7 @@
 // Media lifecycle: sanitize -> hash -> AI check -> store -> metadata; link to on-chain posts;
 // delete after a "removed" moderation outcome; garbage-collect uploads never used by a post.
-import { ApiError } from '../errors.js';
+import { verifyVideoMetaSig } from '@ste/core';
+import { ApiError, badRequest } from '../errors.js';
 import type { AcceptedMime, ServerConfig } from '../config.js';
 import type { Db, MediaMeta } from '../db.js';
 import type { ModerationProvider } from '../moderation/provider.js';
@@ -13,7 +14,12 @@ export interface VideoMetaInput {
   durationMs?: number;
   /** raw JPEG bytes (decoded from base64) */
   poster?: Uint8Array;
+  /** the uploader's signature over (contentHash, caption, posterSha256): required with a caption or a poster */
+  sig?: string;
 }
+
+/** true when a committed post already uses the file (checked against the chain itself, not a lagging index) */
+export type PostedCheck = (contentHash: string) => Promise<boolean>;
 
 export type LinkResult = 'linked' | 'missing' | 'size_mismatch' | 'type_mismatch';
 
@@ -25,6 +31,13 @@ export class MediaService {
     private readonly config: Pick<ServerConfig, 'limits' | 'unreferencedTtlMs'>,
     private readonly now: () => number,
   ) {}
+
+  private postedCheck: PostedCheck | null = null;
+
+  /** wired by the server to the oracle's catch-up scan of the chain */
+  setPostedCheck(check: PostedCheck): void {
+    this.postedCheck = check;
+  }
 
   async upload(raw: Uint8Array, mime: AcceptedMime, uploader: string): Promise<MediaMeta> {
     const processed = await processUpload(raw, mime, this.config.limits);
@@ -54,6 +67,7 @@ export class MediaService {
       moderation: verdict,
       posts: existing?.posts ?? [],
       removed: false,
+      ...(processed.durationMs !== undefined ? { durationMs: processed.durationMs } : {}),
     };
     this.db.media.set(contentHash, meta);
     this.db.changed();
@@ -61,34 +75,55 @@ export class MediaService {
   }
 
   /**
-   * Caption / poster / duration of a video, set by its uploader. Write-once: before any post references the file
-   * (the caption a voter saw can never be swapped afterwards), and a value already set cannot change (sending the
-   * same values again is fine). The caption goes through the same moderation as text uploads: a flagged caption
-   * flags the file, so the oracle flags its post.
+   * Caption / poster of a video, set by its uploader, signed (the caption and the poster are one description, set
+   * together), and only until a post uses the file: what voters saw can never be swapped or added afterwards.
+   * Whether a post uses the file is asked of the chain at this moment (the oracle catches up to the tip first), so
+   * there is no window between a post landing and the oracle linking it. The caption goes through the same moderation
+   * as text uploads and the poster through the image moderation: a flagged description flags the file, so the oracle
+   * flags its post. The duration is read from the file at upload; a client's value only fills it for older records.
+   * An empty request changes nothing.
    */
-  async setVideoMeta(contentHash: string, uploader: string, input: VideoMetaInput): Promise<MediaMeta> {
+  async setVideoMeta(contentHash: string, uploader: string, input: VideoMetaInput, uploaderPubKey?: string): Promise<MediaMeta> {
     const meta = this.db.media.get(contentHash);
     if (meta === undefined || meta.removed) throw new ApiError('NOT_FOUND', 'media not found');
     if (meta.uploadedBy !== uploader) throw new ApiError('FORBIDDEN', 'only the uploader can describe this file');
     if (meta.mediaType !== 'video') throw new ApiError('BAD_REQUEST', 'only videos carry a caption, poster and duration');
-    if (meta.posts.length > 0) throw new ApiError('CONFLICT', 'the file is already used by a post; its description is final');
-    const caption = input.caption === undefined ? undefined : cleanCaption(input.caption);
+    const describes = input.caption !== undefined || input.poster !== undefined;
+    if (!describes && input.durationMs === undefined) return meta;
+    if (meta.posts.length > 0 || (this.postedCheck !== null && (await this.postedCheck(contentHash)))) {
+      throw new ApiError('CONFLICT', 'the file is already used by a post; its description is final');
+    }
     const durationMs = input.durationMs === undefined ? undefined : checkDurationMs(input.durationMs);
-    if (caption !== undefined && caption !== '' && meta.caption !== undefined && meta.caption !== caption) {
-      throw new ApiError('CONFLICT', 'caption already set');
+    if (meta.durationMs === undefined && durationMs !== undefined) meta.durationMs = durationMs;
+    if (describes) {
+      const caption = input.caption === undefined ? '' : cleanCaption(input.caption);
+      const poster = input.poster === undefined ? undefined : await processPoster(input.poster);
+      const posterSha256 = poster === undefined ? '' : sha256Hex(poster);
+      if (input.sig === undefined || uploaderPubKey === undefined) throw badRequest('a caption or poster must be signed by the uploader', 'sig');
+      if (!verifyVideoMetaSig({ contentHash, caption, posterSha256 }, input.sig, uploaderPubKey)) {
+        throw badRequest('sig does not match the caption and poster', 'sig');
+      }
+      const same = meta.metaSig !== undefined && (meta.caption ?? '') === caption && (meta.posterHash ?? '') === posterSha256;
+      if (!same) {
+        // until a post uses the file the uploader may describe it again (a retried publish with an edited caption);
+        // a moderation verdict is never lowered by it
+        if (caption !== '') {
+          const bytes = new TextEncoder().encode(caption);
+          const verdict = await this.moderation.check({ mediaType: 'text', mime: 'text/plain', bytes, contentHash: sha256Hex(bytes), text: caption });
+          if (verdict.score > meta.moderation.score) meta.moderation = verdict;
+          meta.caption = caption;
+        } else delete meta.caption;
+        const oldPoster = meta.posterHash;
+        if (poster !== undefined) {
+          // the poster is what the feed and every grid show first: it is moderated like an image upload
+          const verdict = await this.moderation.check({ mediaType: 'image', mime: 'image/jpeg', bytes: poster, contentHash: posterSha256 });
+          if (verdict.score > meta.moderation.score) meta.moderation = verdict;
+          meta.posterHash = await this.store.put(poster);
+        } else delete meta.posterHash;
+        if (oldPoster !== undefined && oldPoster !== meta.posterHash) await this.deletePoster(oldPoster, contentHash);
+        meta.metaSig = { pubKey: uploaderPubKey, sig: input.sig };
+      }
     }
-    if (durationMs !== undefined && meta.durationMs !== undefined && meta.durationMs !== durationMs) {
-      throw new ApiError('CONFLICT', 'duration already set');
-    }
-    const poster = input.poster === undefined || meta.posterHash !== undefined ? undefined : await processPoster(input.poster);
-    if (caption !== undefined && caption !== '' && meta.caption === undefined) {
-      const bytes = new TextEncoder().encode(caption);
-      const verdict = await this.moderation.check({ mediaType: 'text', mime: 'text/plain', bytes, contentHash: sha256Hex(bytes), text: caption });
-      if (verdict.score > meta.moderation.score) meta.moderation = verdict;
-      meta.caption = caption;
-    }
-    if (durationMs !== undefined) meta.durationMs = durationMs;
-    if (poster !== undefined) meta.posterHash = await this.store.put(poster);
     this.db.changed();
     return meta;
   }

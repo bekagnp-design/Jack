@@ -66,6 +66,41 @@ function sendError(reply: FastifyReply, e: ApiError): FastifyReply {
   return reply.status(e.status).send(e.toBody());
 }
 
+/**
+ * Single byte-range answers (RFC 9110): iOS Safari plays a <video> only from a server that honours Range (it probes
+ * with "bytes=0-1"). One range per request; anything else gets the whole body.
+ */
+export function parseRange(header: string | undefined, size: number): { start: number; end: number } | 'unsatisfiable' | null {
+  if (header === undefined) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  let start: number;
+  let end: number;
+  if (m[1] === '') {
+    const suffix = Number(m[2]);
+    if (suffix === 0) return 'unsatisfiable';
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1);
+    if (m[2] !== '' && Number(m[2]) < start) return null;
+  }
+  if (!Number.isSafeInteger(start) || start >= size) return 'unsatisfiable';
+  return { start, end };
+}
+
+function sendRange(req: FastifyRequest, reply: FastifyReply, bytes: Uint8Array): FastifyReply {
+  reply.header('accept-ranges', 'bytes');
+  const r = parseRange(typeof req.headers.range === 'string' ? req.headers.range : undefined, bytes.length);
+  if (r === 'unsatisfiable') return reply.status(416).header('content-range', `bytes */${bytes.length}`).send();
+  if (r === null) return reply.send(Buffer.from(bytes));
+  return reply
+    .status(206)
+    .header('content-range', `bytes ${r.start}-${r.end}/${bytes.length}`)
+    .send(Buffer.from(bytes.subarray(r.start, r.end + 1)));
+}
+
 function mediaMetaView(m: MediaMeta) {
   return {
     contentHash: m.contentHash,
@@ -80,6 +115,9 @@ function mediaMetaView(m: MediaMeta) {
     caption: m.caption ?? null,
     durationMs: m.durationMs ?? null,
     poster: m.posterHash !== undefined,
+    // the uploader's signature over (contentHash, caption, posterHash): clients verify it against the post's author
+    posterHash: m.posterHash ?? null,
+    metaSig: m.metaSig ?? null,
   };
 }
 
@@ -317,7 +355,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
       .header('content-disposition', 'inline')
       .header('content-type', found.meta.mime === 'text/plain' ? 'text/plain; charset=utf-8' : found.meta.mime);
     if (req.headers['if-none-match'] === etag) return reply.status(304).send();
-    return reply.send(Buffer.from(found.bytes));
+    return sendRange(req, reply, found.bytes);
   });
 
   app.get<{ Params: { hash: string } }>('/v1/media/:hash/meta', async (req) => {
@@ -335,11 +373,17 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
     if (!HASH_PARAM.test(h)) throw badRequest('hash must be 64 lowercase hex chars', 'hash');
     const body = parse(VideoMetaBody, req.body);
     ctx.limiter.enforce(`media-meta:${address}`, config.rateLimits.uploadsPerAccountPerHour, HOUR);
-    const meta = await ctx.media.setVideoMeta(h, address, {
-      ...(body.caption !== undefined ? { caption: body.caption } : {}),
-      ...(body.durationMs !== undefined ? { durationMs: body.durationMs } : {}),
-      ...(body.poster !== undefined ? { poster: new Uint8Array(Buffer.from(body.poster, 'base64')) } : {}),
-    });
+    const meta = await ctx.media.setVideoMeta(
+      h,
+      address,
+      {
+        ...(body.caption !== undefined ? { caption: body.caption } : {}),
+        ...(body.durationMs !== undefined ? { durationMs: body.durationMs } : {}),
+        ...(body.poster !== undefined ? { poster: new Uint8Array(Buffer.from(body.poster, 'base64')) } : {}),
+        ...(body.sig !== undefined ? { sig: body.sig } : {}),
+      },
+      parseSignedHeaders(req.headers).pubKey,
+    );
     return mediaMetaView(meta);
   });
 
@@ -356,6 +400,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
       .header('content-type', 'image/jpeg')
       .send(Buffer.from(bytes));
   });
+
 
   // ---- moderation ------------------------------------------------------------------------
   app.get('/v1/moderation/rules', async () => ({

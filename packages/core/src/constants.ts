@@ -47,6 +47,7 @@ export const DOMAIN = {
   attestation: 'STE/attest/v1',
   governance: 'STE/gov/v1',
   httpAuth: 'STE/http/v1',
+  videoMeta: 'STE/video-meta/v1',
   caseId: 'STE/case/v1',
   validators: 'STE/validators/v1',
   commit: 'STE/commit/v1',

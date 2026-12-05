@@ -86,6 +86,32 @@ export function httpAuthSigningBytes(p: HttpAuthPayload): Uint8Array {
   return domainBytes(DOMAIN.httpAuth, encode({ method, path, bodySha256, timestampMs, address }));
 }
 
+/**
+ * The description an uploader signs for its video file (off-chain, stored by the media server): the caption as the
+ * server stores it ('' = none) and the SHA-256 of the poster JPEG bytes ('' = none). The post on chain commits to the
+ * video bytes only; clients show a caption / poster only when this signature verifies against the post's author, so
+ * neither the server operator nor anyone with access to its database can put words or a picture under someone's post.
+ */
+export interface VideoMetaPayload {
+  contentHash: Hash;
+  caption: string;
+  posterSha256: Hash | '';
+}
+
+export function videoMetaSigningBytes(p: VideoMetaPayload): Uint8Array {
+  const { contentHash, caption, posterSha256 } = p;
+  return domainBytes(DOMAIN.videoMeta, encode({ contentHash, caption, posterSha256 }));
+}
+
+/** Verify an uploader's description signature. Never throws. */
+export function verifyVideoMetaSig(p: VideoMetaPayload, sigHex: string, pubKeyHex: string): boolean {
+  try {
+    return verifyHex(sigHex, videoMetaSigningBytes(p), pubKeyHex);
+  } catch {
+    return false;
+  }
+}
+
 // ---- consensus ---------------------------------------------------------------
 
 export interface VotePayload {

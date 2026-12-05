@@ -136,7 +136,7 @@ Errors: HTTP status + `{"error":{"code":"OTP_INVALID","message":"human readable 
 
 | HTTP | `error.code` |
 |---|---|
-| 400 | `BAD_REQUEST` (validation, `details.field`), `OTP_INVALID`, `OTP_EXPIRED`, `PASSKEY_FAILED`, `HASH_MISMATCH`, `CAPTION_TOO_LONG`, `CAPTION_INVALID` |
+| 400 | `BAD_REQUEST` (validation, `details.field`), `OTP_INVALID`, `OTP_EXPIRED`, `PASSKEY_FAILED`, `HASH_MISMATCH`, `CAPTION_TOO_LONG`, `CAPTION_INVALID`, `VIDEO_TOO_LONG` |
 | 401 | `UNAUTHORIZED` (missing/bad signature, stale timestamp, replay, bad session) |
 | 403 | `FORBIDDEN`, `NOT_REGISTERED` (wallet not registered on chain) |
 | 404 | `NOT_FOUND` |
@@ -184,23 +184,37 @@ addressFromPubKey(pubKey), signature, `|now - timestamp| <= 5 min`, `(address, s
 
 - `POST /v1/media` (signed request, account must be registered on chain). Body = raw file bytes,
   `Content-Type` in `acceptedTypes`, max `maxUploadBytes` (images 10 MiB, video 50 MiB, text 4 KiB UTF-8).
-  Server: sniff magic bytes (must match Content-Type), re-encode images (strips EXIF/GPS), SHA-256 of the
-  **stored** bytes, AI moderation check, rate limit 30 uploads / account / hour.
+  Server: sniff magic bytes (must match Content-Type), re-encode images (strips EXIF/GPS), blank MP4 metadata boxes
+  in place, SHA-256 of the **stored** bytes, AI moderation check, rate limit 30 uploads / account / hour. A video's
+  duration is read from the file (`moov/mvhd`): longer than 60.6 s is `400 VIDEO_TOO_LONG`, a file that states no
+  duration is `400 BAD_REQUEST`.
   -> `201 {"mediaRef":"srv:<64hex>","contentHash":"<64hex>","size":183422,"mediaType":"image","mime":"image/jpeg","moderation":{"flagged":false,"score":3,"labels":[]}}`
   The app then submits a `post` tx with these values. Uploads not referenced by a post within 24 h are deleted.
 - `GET /v1/media/<contentHash>` -> the bytes (`Content-Type` stored, `ETag: "<contentHash>"`,
-  `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`). Clients SHOULD verify
-  SHA-256 == contentHash. 404 if missing or removed by moderation.
-- `GET /v1/media/<contentHash>/meta` -> `{"contentHash":"...","size":183422,"mediaType":"image","mime":"image/jpeg","uploadedBy":"ste1...","createdAtMs":1800000000000,"moderation":{"flagged":false,"score":3,"labels":[]},"caption":null,"durationMs":null,"poster":false}`
-  (`caption`, `durationMs`, `poster` are set for videos described with `PUT .../meta`).
+  `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`, `Accept-Ranges: bytes`).
+  A single `Range: bytes=a-b` gets `206` + `Content-Range` (`416` past the end): iOS Safari plays `<video>` only
+  from servers that honour ranges. Clients SHOULD verify SHA-256 == contentHash. 404 if missing or removed by
+  moderation.
+- `GET /v1/media/<contentHash>/meta` -> `{"contentHash":"...","size":183422,"mediaType":"image","mime":"image/jpeg","uploadedBy":"ste1...","createdAtMs":1800000000000,"moderation":{"flagged":false,"score":3,"labels":[]},"caption":null,"durationMs":null,"poster":false,"posterHash":null,"metaSig":null}`
+  (`caption`, `poster`, `posterHash` (SHA-256 of the poster JPEG) and `metaSig` (`{"pubKey","sig"}`) are set for
+  videos described with `PUT .../meta`; `durationMs` is the duration read from a video file).
 - `PUT /v1/media/<contentHash>/meta` (signed request, the uploader only, videos only) — describe a video
-  **before** a post uses it: body `{"caption"?: string, "durationMs"?: 1..60600, "poster"?: base64 JPEG ≤ 40 KiB}`
-  (at least one field, no others). The caption is trimmed and whitespace-folded, ≤ 150 code points, no control or
-  bidi-override characters (`CAPTION_TOO_LONG` / `CAPTION_INVALID`), and is moderated: a flagged caption flags the
-  file, so the oracle flags its post. The poster is re-encoded (≤ 720 px, EXIF dropped) and stored
-  content-addressed. Write-once: repeating the same values is fine, different ones are `409 CONFLICT`, and once a
-  post links the file every change is `409`. Not part of the chain (the post tx and consensus rules are
-  unchanged); clients show it as the post's caption. -> `200` with the meta view above. Rate-limited per account.
+  **before** a post uses it: body `{"caption"?: string, "poster"?: base64 JPEG ≤ 40 KiB, "sig"?: 128 hex,
+  "durationMs"?: 1..60600}` (no other fields; an empty body changes nothing). The caption is trimmed and
+  whitespace-folded (NFC, `\s+` -> one space), ≤ 150 code points, no control or bidi-override characters
+  (`CAPTION_TOO_LONG` / `CAPTION_INVALID`). The poster must be a JPEG ≤ 1280 px a side **without metadata
+  segments** (APP1..APP15, COM: the app strips them first) and is stored exactly as sent. Caption and poster are
+  one description: `sig` is required with either and is the uploader's Ed25519 signature over
+  `videoMetaSigningBytes({contentHash, caption, posterSha256})` (`@ste/core`; `''` for an absent caption /
+  poster), checked against the request's public key. Clients show a caption / poster only when `metaSig`
+  verifies and its signer is the post's author, and only a poster whose bytes hash to `posterHash`: neither the
+  server operator nor its database can change what a post says. Both are moderated (caption as text, poster as an
+  image): a flagged description flags the file, so the oracle flags its post. Until a post uses the file the
+  uploader may send a new description (it replaces the old one; a moderation verdict is never lowered); the server
+  asks the chain itself (the oracle catches up to the tip first), and once a post uses the file every change is
+  `409 CONFLICT` (`502 CHAIN_UNAVAILABLE` when the chain cannot be read: fail closed). A client `durationMs` only
+  fills a record without a file-derived duration. Not part of the chain (the post tx and consensus rules are
+  unchanged). -> `200` with the meta view above. Rate-limited per account.
 - `GET /v1/media/<contentHash>/poster` -> the video's poster JPEG (`Cache-Control: immutable`, `nosniff`,
   `Cross-Origin-Resource-Policy: cross-origin`); 404 without one. Deleted with its video (moderation removal or
   the 24 h unreferenced-upload GC).

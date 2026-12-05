@@ -49,10 +49,15 @@ export interface MediaMeta {
   removed: boolean;
   /** videos: caption set by the uploader (PUT /v1/media/:hash/meta, once, before a post uses the file) */
   caption?: string;
-  /** videos: duration the uploader reported (ms) */
+  /** videos: duration read from the file (moov/mvhd) at upload; older records: what the uploader reported (ms) */
   durationMs?: number;
-  /** videos: SHA-256 of the re-encoded first-frame JPEG in the media store */
+  /** videos: SHA-256 of the first-frame JPEG in the media store */
   posterHash?: string;
+  /**
+   * videos: the uploader's signature over (contentHash, caption, posterHash) (core videoMetaSigningBytes). Clients
+   * show the caption / poster only when it verifies against the post's author.
+   */
+  metaSig?: { pubKey: string; sig: string };
 }
 
 export interface BackupRecord {
