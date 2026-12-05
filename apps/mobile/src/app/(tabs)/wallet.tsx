@@ -7,10 +7,11 @@ import { Pressable, View } from 'react-native';
 import { STE } from '@ste/core';
 import { Icon, type IconName } from '@/components/Icon';
 import { toast } from '@/components/Toast';
-import { TxRow } from '@/components/TxRow';
+import { TxGroupRow, TxRow } from '@/components/TxRow';
 import { Button, Card, Note, Screen, SectionTitle, Txt } from '@/components/ui';
 import type { TxLookupJson } from '@/lib/chain/types';
-import { fmtSte, shortAddr } from '@/lib/format';
+import { coarseDuration, fmtSte, shortAddr } from '@/lib/format';
+import { balanceText, groupHistory, nextUnlock } from '@/lib/walletView';
 import type { MessageKey } from '@/lib/i18n';
 import { useChain } from '@/state/chain';
 import { useSettings } from '@/state/settings';
@@ -32,7 +33,7 @@ function Action({ icon, label, onPress, testID }: { icon: IconName; label: strin
 
 export default function WalletTab() {
   const { t } = useSettings();
-  const { backend, height } = useChain();
+  const { backend, height, info, conn } = useChain();
   const wallet = useWallet();
   const { account, address, pub } = wallet;
   const [txs, setTxs] = useState<TxLookupJson[] | null>(null);
@@ -50,9 +51,14 @@ export default function WalletTab() {
     };
   }, [backend, address, height]);
 
-  const total = account ? BigInt(account.total) : 0n;
-  const available = account ? BigInt(account.balance) : 0n;
-  const locked = account ? BigInt(account.locked) : 0n;
+  // '—' (not a fake 0) until the account loaded, and while the node is unreachable
+  const acct = conn === 'offline' ? null : account;
+  const unlock = acct ? nextUnlock(acct.vesting, height) : null;
+  const unlockIn = (blocks: number) => {
+    const d = coarseDuration(blocks * (info?.params.blockTimeMs ?? 1000));
+    return `${d.value} ${t(('unit.' + d.unit) as MessageKey)}`;
+  };
+  const history = txs && address ? groupHistory(txs, address) : null;
 
   function faucet() {
     if (!backend.demo || !address) return;
@@ -95,7 +101,7 @@ export default function WalletTab() {
             </Txt>
             <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 8 }}>
               <Txt v="numXl" testID="wallet-total">
-                {fmtSte(total, 4)}
+                {balanceText(acct?.total)}
               </Txt>
               <Txt v="h3" color={colors.gold} style={{ marginBottom: 5 }}>
                 STE
@@ -105,16 +111,21 @@ export default function WalletTab() {
           <View style={{ flexDirection: 'row', gap: space.md }}>
             <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.25)', borderRadius: radius.md, padding: space.md, gap: 2 }}>
               <Txt v="label">{t('wallet.available')}</Txt>
-              <Txt v="num">{fmtSte(available, 4)}</Txt>
+              <Txt v="num">{balanceText(acct?.balance)}</Txt>
             </View>
             <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.25)', borderRadius: radius.md, padding: space.md, gap: 2 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                 <Icon name="lock" size={12} color={colors.textDim} />
                 <Txt v="label">{t('wallet.vesting')}</Txt>
               </View>
-              <Txt v="num">{fmtSte(locked, 4)}</Txt>
+              <Txt v="num">{balanceText(acct?.locked)}</Txt>
             </View>
           </View>
+          {unlock ? (
+            <Txt v="small" color={colors.textDim} testID="next-unlock">
+              {t('wallet.nextUnlock', { ste: fmtSte(unlock.amount, 4), t: unlockIn(unlock.blocksLeft) })}
+            </Txt>
+          ) : null}
           <View style={{ flexDirection: 'row' }}>
             <Action icon="send" label={t('wallet.send')} onPress={() => router.push('/send')} testID="btn-send" />
             <Action icon="receive" label={t('wallet.receive')} onPress={() => router.push('/receive')} testID="btn-receive" />
@@ -150,16 +161,22 @@ export default function WalletTab() {
 
         <SectionTitle>{t('wallet.history')}</SectionTitle>
         <Card style={{ paddingVertical: space.xs }}>
-          {txs === null ? (
+          {history === null ? (
             <Txt v="small" style={{ paddingVertical: space.md }}>
               {t('loading')}
             </Txt>
-          ) : txs.length === 0 ? (
+          ) : history.length === 0 ? (
             <Txt v="small" style={{ paddingVertical: space.md }}>
               {t('wallet.noTx')}
             </Txt>
           ) : (
-            txs.map((x, i) => <TxRow key={x.txId} x={x} me={address!} first={i === 0} />)
+            history.map((h, i) =>
+              h.kind === 'tx' ? (
+                <TxRow key={h.x.txId} x={h.x} me={address!} first={i === 0} />
+              ) : (
+                <TxGroupRow key={'g' + h.key} label={t(h.label)} count={h.count} icon={h.view.icon} first={i === 0} />
+              ),
+            )
           )}
         </Card>
         <Txt v="small" center color={colors.textMute}>

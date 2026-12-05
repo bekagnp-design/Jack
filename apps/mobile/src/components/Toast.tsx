@@ -39,7 +39,12 @@ export function ToastHost() {
   if (!msg) return null;
   const c = msg.tone === 'ok' ? colors.ok : msg.tone === 'error' ? colors.danger : colors.gold;
   return (
-    <View pointerEvents="none" style={{ position: 'absolute', top: insets.top + 8, left: 0, right: 0, alignItems: 'center', zIndex: 1000 }}>
+    <View
+      pointerEvents="none"
+      accessibilityLiveRegion={msg.tone === 'error' ? 'assertive' : 'polite'}
+      role={msg.tone === 'error' ? 'alert' : 'status'}
+      aria-live={msg.tone === 'error' ? 'assertive' : 'polite'}
+      style={{ position: 'absolute', top: insets.top + 8, left: 0, right: 0, alignItems: 'center', zIndex: 1000 }}>
       <Animated.View
         key={msg.id}
         entering={FadeInUp.duration(220)}

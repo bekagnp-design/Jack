@@ -13,6 +13,7 @@ import { toast } from '@/components/Toast';
 import { Button, Card, Note, Screen, Segmented, SectionTitle, Txt } from '@/components/ui';
 import { CARD_TEXT_MAX, PALETTES, type CardDoc, encodeCard } from '@/lib/content/card';
 import { errCode } from '@/lib/errors';
+import { registrationGate } from '@/lib/gate';
 import { errorText, type MessageKey } from '@/lib/i18n';
 import { readPickedFile } from '@/lib/platform/readFile';
 import { MAX_BYTES, mediaTypeOfMime, verifyStoredUpload } from '@/lib/server/media';
@@ -78,7 +79,8 @@ export default function Create() {
   }
 
   async function publish() {
-    if (!wallet.account?.registered) return toast(t('feed.notRegistered'), 'error');
+    const blocked = registrationGate(wallet.account, 'post');
+    if (blocked) return toast(t(blocked), 'error');
     if (mode === 'text' && !text.trim()) return toast(t('create.noText'), 'error');
     if (mode === 'media' && !picked) return toast(t('create.noFile'), 'error');
     setStage('uploading');

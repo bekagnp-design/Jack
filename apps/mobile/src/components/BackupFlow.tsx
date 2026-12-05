@@ -3,7 +3,8 @@ import * as Clipboard from 'expo-clipboard';
 import { useMemo, useState } from 'react';
 import { Platform, Pressable, View } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
-import { authenticate } from '@/lib/platform/deviceAuth';
+import { authenticate, deviceHasLock } from '@/lib/platform/deviceAuth';
+import { confirmWithDevice } from '@/lib/wallet/authPolicy';
 import { encryptBackup, keyToPhrase, MIN_BACKUP_PASSWORD, quizIndexes } from '@/lib/wallet/recovery';
 import { useSettings } from '@/state/settings';
 import { useWallet } from '@/state/wallet';
@@ -31,9 +32,10 @@ export function BackupFlow({ onDone, startAt = 'intro' }: { onDone: () => void; 
   async function reveal() {
     setBusy(true);
     try {
-      if (Platform.OS !== 'web' && wallet.unlocked) {
-        const a = await authenticate(t('backup.reveal'), t('cancel'));
-        if (!a.ok && a.reason !== 'unavailable') return;
+      // always ask, even when the wallet is already unlocked: the phrase is the whole wallet
+      if (Platform.OS !== 'web' && !(await confirmWithDevice({ authenticate, deviceHasLock }, t('backup.reveal'), t('cancel')))) {
+        toast(t('send.authFailed'), 'error');
+        return;
       }
       const keys = await wallet.getKeys();
       setWords(keyToPhrase(keys.privKey).split(' '));

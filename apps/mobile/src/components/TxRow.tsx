@@ -2,7 +2,7 @@
 import { View } from 'react-native';
 import type { TxLookupJson } from '@/lib/chain/types';
 import { fmtSte } from '@/lib/format';
-import { describeTx, type TxTone } from '@/lib/txView';
+import { describeTx, type TxIcon, type TxTone } from '@/lib/txView';
 import { usePeople } from '@/hooks/usePeople';
 import { useSettings } from '@/state/settings';
 import { colors } from '@/theme';
@@ -50,6 +50,23 @@ export function TxRow({ x, me, first }: { x: TxLookupJson; me: string; first?: b
           #{x.height}
         </Txt>
       )}
+    </View>
+  );
+}
+
+/** a run of social txs (likes, reports, ...) collapsed into one line */
+export function TxGroupRow({ label, count, icon, first }: { label: string; count: number; icon: TxIcon; first?: boolean }) {
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, borderTopWidth: first ? 0 : 1, borderTopColor: colors.lineSoft }}>
+      <View style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: colors.textDim + '1F', alignItems: 'center', justifyContent: 'center' }}>
+        <Icon name={icon} size={18} color={colors.textDim} />
+      </View>
+      <Txt v="bodyStrong" numberOfLines={1} style={{ flex: 1 }}>
+        {label}
+      </Txt>
+      <Txt v="num" color={colors.textMute}>
+        ×{count}
+      </Txt>
     </View>
   );
 }

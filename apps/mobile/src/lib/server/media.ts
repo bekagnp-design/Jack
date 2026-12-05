@@ -89,6 +89,8 @@ export function checkUpload(mime: string, bytes: Uint8Array): { ok: true; mediaT
  */
 export async function verifyStoredUpload(server: Pick<ServerApi, 'fetchMedia'>, sent: Uint8Array, up: UploadResult, sentMime?: string): Promise<void> {
   if (!/^[0-9a-f]{64}$/.test(up.contentHash)) throw new Error('HASH_MISMATCH');
+  // the reference signed into the post must point at exactly these bytes on our server
+  if (up.mediaRef !== 'srv:' + up.contentHash) throw new Error('HASH_MISMATCH');
   if (sentMime !== undefined && mediaTypeOfMime(sentMime) !== up.mediaType) throw new Error('HASH_MISMATCH');
   if (toHex(sha256(sent)) === up.contentHash && sent.length === up.size) return;
   const stored = await server.fetchMedia(up.contentHash);

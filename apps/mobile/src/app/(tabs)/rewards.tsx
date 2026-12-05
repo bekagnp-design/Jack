@@ -8,7 +8,7 @@ import { Icon, type IconName } from '@/components/Icon';
 import { Card, Note, Screen, SectionTitle, Txt } from '@/components/ui';
 import type { RewardItemJson } from '@/lib/chain/types';
 import { coarseDuration, fmtCountdown, fmtInt, fmtSte } from '@/lib/format';
-import { pointsTable, vestingSchedule } from '@/lib/rewards';
+import { pointsTable, seniorityView, vestingSchedule } from '@/lib/rewards';
 import { useDay } from '@/hooks/useDay';
 import { useEpochClock } from '@/hooks/useEpochClock';
 import { useChain } from '@/state/chain';
@@ -73,6 +73,7 @@ export default function Rewards() {
     return `${d.value} ${t(('unit.' + d.unit) as MessageKey)}`;
   };
   const perPoint = day?.scrollers.perPoint ?? null;
+  const seniority = account && info ? seniorityView(account.joinedHeight, height, info.params) : null;
   const votesLimit = info?.params.limits.votesPerEpoch ?? 500;
   const usedVotes = account && info && account.usage.epoch === info.epoch ? account.usage.votes : 0;
 
@@ -120,6 +121,14 @@ export default function Rewards() {
               {t('points')}
             </Txt>
           </View>
+          {seniority && seniority.weightPercent < 100 ? (
+            <Note icon="clock" tone="gold">
+              {t('rewards.youngWeight', {
+                pct: seniority.weightPercent,
+                t: dur(seniority.blocksLeft * (info?.params.blockTimeMs ?? 1000)),
+              })}
+            </Note>
+          ) : null}
           {day ? (
             <>
               <Txt v="h3">{t('rewards.estimate', { ste: fmtSte(day.my.estimate, 2) })}</Txt>

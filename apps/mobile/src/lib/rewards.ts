@@ -83,3 +83,26 @@ export function vestingSchedule(vesting: { amount: string | bigint; unlockHeight
 }
 
 export const SCROLLER_KINDS: RewardKind[] = ['vote', 'spotter_top100', 'spotter_top10', 'spotter_top1', 'correct_dislike'];
+
+export interface SeniorityView {
+  /** % of the normal weight my scroller/creator points count with right now */
+  weightPercent: number;
+  /** height from which my points count fully (null when they already do) */
+  fullFromHeight: number | null;
+  blocksLeft: number;
+}
+
+/**
+ * New accounts: points count `youngWeightPercent`% for the first `youngAccountEpochs` days (the chain
+ * measures age at the end of the day; this is the estimate for today). null = not registered.
+ */
+export function seniorityView(
+  joinedHeight: number | null | undefined,
+  height: number,
+  p: { epochLengthBlocks: number; seniority: { youngAccountEpochs: number; youngWeightPercent: number } },
+): SeniorityView | null {
+  if (joinedHeight === null || joinedHeight === undefined) return null;
+  const full = joinedHeight + p.seniority.youngAccountEpochs * p.epochLengthBlocks;
+  if (height >= full || p.seniority.youngWeightPercent >= 100) return { weightPercent: 100, fullFromHeight: null, blocksLeft: 0 };
+  return { weightPercent: p.seniority.youngWeightPercent, fullFromHeight: full, blocksLeft: full - height };
+}

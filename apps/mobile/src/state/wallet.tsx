@@ -13,7 +13,9 @@ import {
   wipeWallet as ksWipe,
   type WalletPublic,
 } from '@/lib/wallet/keystore';
+import { authenticate, deviceHasLock } from '@/lib/platform/deviceAuth';
 import { createSecretStorage } from '@/lib/platform/secureStorage';
+import { confirmWithDevice, unlockNeedsAppAuth } from '@/lib/wallet/authPolicy';
 import { DEMO_PASSKEY_BYPASS } from '@/lib/server/types';
 import { useChain } from './chain';
 import { useT } from './settings';
@@ -43,6 +45,9 @@ interface WalletCtx {
   /** posts I voted on in this session (plus those found in my tx history) */
   voted: Set<string>;
   markVoted(postId: string): void;
+  /** posts I reported in this session: dropped from my feed */
+  hidden: Set<string>;
+  hidePost(postId: string): void;
 }
 
 const Ctx = createContext<WalletCtx | null>(null);
@@ -56,6 +61,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const [unlocked, setUnlocked] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const [voted, setVoted] = useState<Set<string>>(() => new Set());
+  const [hidden, setHidden] = useState<Set<string>>(() => new Set());
   const keysRef = useRef<KeyPair | null>(null);
   const unlocking = useRef<Promise<KeyPair> | null>(null);
   const reRegistering = useRef(false);
@@ -82,7 +88,14 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const getKeys = useCallback(async () => {
     if (keysRef.current) return keysRef.current;
     if (!unlocking.current) {
-      unlocking.current = unlockWallet(storage, t('wallet.unlockPrompt'))
+      // a plain-keystore key (no per-read OS prompt) is gated by an app-level device check
+      const gate = readWalletPublic(storage).then(async (meta) => {
+        if (meta !== null && unlockNeedsAppAuth(meta.protection, Platform.OS === 'web')) {
+          if (!(await confirmWithDevice({ authenticate, deviceHasLock }, t('wallet.unlockPrompt'), t('cancel')))) throw new Error('LOCKED');
+        }
+      });
+      unlocking.current = gate
+        .then(() => unlockWallet(storage, t('wallet.unlockPrompt')))
         .then((k) => {
           keysRef.current = k;
           setUnlocked(true);
@@ -149,6 +162,10 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       n.add(postId);
       return n;
     });
+  }, []);
+
+  const hidePost = useCallback((postId: string) => {
+    setHidden((prev) => (prev.has(postId) ? prev : new Set(prev).add(postId)));
   }, []);
 
   // my account on every block
@@ -223,8 +240,10 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       demoRegister,
       voted,
       markVoted,
+      hidden,
+      hidePost,
     }),
-    [loading, pub, account, unlocked, getKeys, lock, create, restore, wipe, markBackedUp, send, voted, markVoted, demoRegister],
+    [loading, pub, account, unlocked, getKeys, lock, create, restore, wipe, markBackedUp, send, voted, markVoted, hidden, hidePost, demoRegister],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

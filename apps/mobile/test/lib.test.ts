@@ -240,7 +240,7 @@ describe('verifyStoredUpload (the hash signed into a post must be the hash the s
   const sent = jpeg(40);
   const reencoded = jpeg(30); // e.g. EXIF stripped by the server
   const up = (bytes: Uint8Array, over: Record<string, unknown> = {}) => ({
-    mediaRef: 'srv:x',
+    mediaRef: 'srv:' + contentHashOf(bytes),
     contentHash: contentHashOf(bytes),
     size: bytes.length,
     mediaType: 'image' as const,
@@ -262,5 +262,8 @@ describe('verifyStoredUpload (the hash signed into a post must be the hash the s
     await expect(verifyStoredUpload(serving(reencoded), sent, up(reencoded, { mime: 'image/png' }))).rejects.toThrow('HASH_MISMATCH');
     await expect(verifyStoredUpload(serving(reencoded), sent, up(reencoded), 'video/mp4')).rejects.toThrow('HASH_MISMATCH');
     await expect(verifyStoredUpload(serving(reencoded), sent, up(reencoded, { contentHash: 'ZZ' }))).rejects.toThrow('HASH_MISMATCH');
+    // the media reference signed into the post must name exactly the verified hash
+    await expect(verifyStoredUpload(serving(null), sent, up(sent, { mediaRef: 'srv:' + contentHashOf(reencoded) }))).rejects.toThrow('HASH_MISMATCH');
+    await expect(verifyStoredUpload(serving(null), sent, up(sent, { mediaRef: 'ipfs://evil' }))).rejects.toThrow('HASH_MISMATCH');
   });
 });

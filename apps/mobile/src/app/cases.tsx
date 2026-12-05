@@ -7,6 +7,7 @@ import { toast } from '@/components/Toast';
 import { Button, Card, Header, Note, Pill, Screen, Segmented, Txt } from '@/components/ui';
 import type { CaseJson, PostJson } from '@/lib/chain/types';
 import { errCode } from '@/lib/errors';
+import { registrationGate } from '@/lib/gate';
 import { coarseDuration, fmtSte } from '@/lib/format';
 import { errorText, type MessageKey } from '@/lib/i18n';
 import { usePeople } from '@/hooks/usePeople';
@@ -140,7 +141,8 @@ export default function Cases() {
   }, [load, height]);
 
   async function vote(c: CaseJson, choice: 'keep' | 'remove') {
-    if (!wallet.account?.registered) return toast(t('feed.notRegistered'), 'error');
+    const blocked = registrationGate(wallet.account, 'moderate');
+    if (blocked) return toast(t(blocked), 'error');
     setBusy(c.id + choice);
     try {
       const r = await wallet.send({ type: 'moderation_vote', caseId: c.id, choice });

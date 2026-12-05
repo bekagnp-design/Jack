@@ -145,13 +145,14 @@ export function Screen({
 }
 
 export function Header({ title, back = true, right, onBack }: { title?: string; back?: boolean; right?: ReactNode; onBack?: () => void }) {
+  const { t } = useSettings();
   return (
     <View style={styles.header}>
       <View style={{ width: 44 }}>
         {back ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="back"
+            accessibilityLabel={t('a11y.back')}
             hitSlop={12}
             onPress={onBack ?? (() => (router.canGoBack() ? router.back() : router.replace('/feed')))}
             style={styles.iconBtn}

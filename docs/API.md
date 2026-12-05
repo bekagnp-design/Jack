@@ -69,6 +69,8 @@ where `ChainNotification` is `{"topic":"blocks","block":BlockSummary}` | `{"topi
 { "type": "stake", "amount": "1000000000" }            // rejected in v0.1 (STAKING_DISABLED)
 { "type": "validator_set_change", "payload": { "chainId": "...", "kind": "validator_set_change", "validators": [ValidatorInfo], "effectiveHeight": 5000 },
   "approvals": [ { "member": "<64hex>", "sig": "<128hex>" } ] }
+{ "type": "keys_change", "payload": { "chainId": "...", "kind": "keys_change", "registrars": ["<64hex>"], "moderationOracles": ["<64hex>"], "expiresHeight": 5000 },
+  "approvals": [ { "member": "<64hex>", "sig": "<128hex>" } ] }   // replaces the registrar / oracle key lists
 
 // SubmitResult
 { "accepted": true, "txId": "<64hex>" }

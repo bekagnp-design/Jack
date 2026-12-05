@@ -10,7 +10,8 @@ import { Avatar, Button, Card, Divider, Header, Input, Note, Row, Screen, Txt } 
 import { errCode } from '@/lib/errors';
 import { fmtSte, shortAddr } from '@/lib/format';
 import { errorText } from '@/lib/i18n';
-import { authenticate } from '@/lib/platform/deviceAuth';
+import { authenticate, deviceHasLock } from '@/lib/platform/deviceAuth';
+import { confirmWithDevice } from '@/lib/wallet/authPolicy';
 import { checkSend, maxSendable } from '@/lib/sendForm';
 import { usePeople } from '@/hooks/usePeople';
 import { useChain } from '@/state/chain';
@@ -41,8 +42,8 @@ export default function Send() {
     setBusy(true);
     try {
       if (Platform.OS !== 'web') {
-        const a = await authenticate(t('send.bioPrompt', { amount: fmtSte(check.amount, 9) }), t('cancel'));
-        if (!a.ok && a.reason !== 'unavailable') {
+        const ok = await confirmWithDevice({ authenticate, deviceHasLock }, t('send.bioPrompt', { amount: fmtSte(check.amount, 9) }), t('cancel'));
+        if (!ok) {
           toast(t('send.authFailed'), 'error');
           return;
         }

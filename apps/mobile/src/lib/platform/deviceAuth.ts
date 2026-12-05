@@ -1,7 +1,9 @@
 // Native: biometrics / device passcode before sensitive actions (transfers, showing the phrase).
 import * as LocalAuthentication from 'expo-local-authentication';
 
-export type AuthResult = { ok: true; method: 'biometric' | 'passcode' } | { ok: false; reason: 'cancelled' | 'unavailable' | 'failed' };
+import type { AuthResult } from '@/lib/wallet/authPolicy';
+
+export type { AuthResult };
 
 export async function deviceAuthAvailable(): Promise<boolean> {
   try {
@@ -20,5 +22,14 @@ export async function authenticate(prompt: string, cancelLabel: string): Promise
     return { ok: false, reason: r.error === 'user_cancel' || r.error === 'system_cancel' || r.error === 'app_cancel' ? 'cancelled' : 'failed' };
   } catch {
     return { ok: false, reason: 'unavailable' };
+  }
+}
+
+/** true when a passcode or biometric lock is set up; true when unsure (fail closed) */
+export async function deviceHasLock(): Promise<boolean> {
+  try {
+    return (await LocalAuthentication.getEnrolledLevelAsync()) !== LocalAuthentication.SecurityLevel.NONE;
+  } catch {
+    return true;
   }
 }

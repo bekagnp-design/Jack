@@ -95,9 +95,18 @@ export default function WalletStep() {
       }
     >
       <Card style={{ marginTop: space.xl }}>
-        <StepLine label={t('wallet.creating')} state={phase === 'idle' || phase === 'error' ? 'todo' : st('key')} />
-        <StepLine label={t('passkey.title') + ' → ' + t('wallet.registering')} state={phase === 'idle' || phase === 'error' ? 'todo' : st('attest')} />
-        <StepLine label={t('wallet.waitingBlock') + (sentAt ? ` #${sentAt + 1}` : '')} state={phase === 'idle' || phase === 'error' ? 'todo' : st('block')} />
+        {/* labels switch to the past tense once a step is done */}
+        {(() => {
+          const s = (p: Phase) => (phase === 'idle' || phase === 'error' ? 'todo' : st(p));
+          const block = sentAt ? ` #${sentAt + 1}` : '';
+          return (
+            <>
+              <StepLine label={t(s('key') === 'done' ? 'wallet.keyCreated' : 'wallet.creating')} state={s('key')} />
+              <StepLine label={t(s('attest') === 'done' ? 'wallet.registered' : 'wallet.registering')} state={s('attest')} />
+              <StepLine label={(s('block') === 'done' ? t('wallet.inBlock') : t('wallet.waitingBlock')) + block} state={s('block')} />
+            </>
+          );
+        })()}
       </Card>
       {wallet.pub && (phase === 'done' || phase === 'block') ? (
         <Animated.View entering={FadeInDown.duration(400)} style={{ marginTop: space.lg, gap: space.md }}>

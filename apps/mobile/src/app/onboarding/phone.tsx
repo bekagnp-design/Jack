@@ -45,7 +45,9 @@ export default function PhoneStep() {
       footer={<Button title={t('phone.send')} onPress={submit} loading={busy} disabled={!raw} testID="send-code" />}
     >
       <View style={{ marginTop: space.xl, flexDirection: 'row', gap: 10 }}>
-        <View style={{ height: 60, paddingHorizontal: 16, borderRadius: radius.md, backgroundColor: colors.bgElevated, borderWidth: 1, borderColor: colors.line, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8 }}>
+        {/* the prefix box never shrinks and the input may shrink below its content width (minWidth 0),
+            so on narrow phones the number field stays on screen instead of overflowing the row */}
+        <View style={{ flexShrink: 0, height: 60, paddingHorizontal: 16, borderRadius: radius.md, backgroundColor: colors.bgElevated, borderWidth: 1, borderColor: colors.line, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8 }}>
           <Txt v="h3">🇬🇪</Txt>
           <Txt v="num">+995</Txt>
         </View>
@@ -64,8 +66,10 @@ export default function PhoneStep() {
           textContentType="telephoneNumber"
           autoFocus
           selectionColor={colors.gold}
+          accessibilityLabel={t('phone.inputLabel')}
           style={{
             flex: 1,
+            minWidth: 0,
             height: 60,
             borderRadius: radius.md,
             backgroundColor: colors.bgElevated,

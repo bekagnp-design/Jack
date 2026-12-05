@@ -3,7 +3,7 @@ import { colors, space } from '@/theme';
 import { Header, Txt } from './ui';
 
 /** Onboarding step header: back button, progress bar, step label, title, subtitle. */
-export function StepHeader({ step, of = 4, label, title, subtitle }: { step: number; of?: number; label: string; title: string; subtitle?: string }) {
+export function StepHeader({ step, of = 5, label, title, subtitle }: { step: number; of?: number; label: string; title: string; subtitle?: string }) {
   return (
     <View>
       <Header back right={<Txt v="label" numberOfLines={1} style={{ paddingRight: 8 }}>{label}</Txt>} />

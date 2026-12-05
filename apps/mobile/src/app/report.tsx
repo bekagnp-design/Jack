@@ -10,6 +10,7 @@ import { toast } from '@/components/Toast';
 import { Button, Card, Header, Input, Note, Screen, SectionTitle, Txt } from '@/components/ui';
 import type { PostJson } from '@/lib/chain/types';
 import { errCode } from '@/lib/errors';
+import { registrationGate } from '@/lib/gate';
 import { errorText, type MessageKey } from '@/lib/i18n';
 import type { ModerationRules } from '@/lib/server/types';
 import { usePeople } from '@/hooks/usePeople';
@@ -48,7 +49,8 @@ export default function Report() {
 
   async function send() {
     if (!postId || !reason) return;
-    if (!wallet.account?.registered) return toast(t('feed.notRegistered'), 'error');
+    const blocked = registrationGate(wallet.account, 'report');
+    if (blocked) return toast(t(blocked), 'error');
     setBusy(true);
     try {
       const r = await wallet.send({ type: 'report', postId, reason });
@@ -59,6 +61,8 @@ export default function Report() {
       // details are optional and off-chain; a failure here does not undo the on-chain report
       const keys = await wallet.getKeys();
       await backend.server.report(keys, postId, reason, details.trim() || undefined).catch(() => undefined);
+      // the reported post leaves my feed right away (also if it was the top card)
+      wallet.hidePost(postId);
       toast(t('report.sent'), 'ok');
       router.back();
     } catch (e) {

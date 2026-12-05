@@ -3,6 +3,7 @@ import { Tabs } from 'expo-router/js-tabs';
 import { Pressable, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Icon, type IconName } from '@/components/Icon';
+import { OfflineBanner } from '@/components/OfflineBanner';
 import { Txt } from '@/components/ui';
 import type { MessageKey } from '@/lib/i18n';
 import { useT } from '@/state/settings';
@@ -28,6 +29,7 @@ function TabBar({ state, emitter, navigateToTab }: BarProps) {
   const insets = useSafeAreaInsets();
   return (
     <View style={{ backgroundColor: colors.bg, borderTopWidth: 1, borderTopColor: colors.lineSoft, paddingBottom: Math.max(insets.bottom, 8) }}>
+      <OfflineBanner />
       <View style={{ flexDirection: 'row', height: 60, alignItems: 'center', width: '100%', maxWidth: MAX_WIDTH, alignSelf: 'center' }}>
         {state.routes.map((route, i) => {
           const tab = TABS.find((x) => x.name === route.name);

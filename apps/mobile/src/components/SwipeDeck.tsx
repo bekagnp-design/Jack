@@ -128,7 +128,14 @@ function BehindCard({ post, progress }: { post: PostJson; progress: SharedValue<
     opacity: interpolate(progress.value, [0, 1], [0.6, 1]),
   }));
   return (
-    <Animated.View style={[StyleSheet.absoluteFill, st]} pointerEvents="none">
+    // decorative preview of the next card: hidden from screen readers (only the top card is actionable)
+    <Animated.View
+      style={[StyleSheet.absoluteFill, st]}
+      pointerEvents="none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      aria-hidden
+    >
       <PostCard post={post} active={false} />
     </Animated.View>
   );

@@ -6,9 +6,10 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { LangToggle, Logo, NetBadge } from '@/components/Brand';
 import { Icon, type IconName } from '@/components/Icon';
 import { Button, Screen, Txt } from '@/components/ui';
+import { connectionLine, connectionTone, displayHost } from '@/lib/connection';
 import { useChain } from '@/state/chain';
 import { resetDraft } from '@/state/onboardingDraft';
-import { useT } from '@/state/settings';
+import { useSettings, useT } from '@/state/settings';
 import { colors, radius, space } from '@/theme';
 
 function Bullet({ icon, color, text, delay }: { icon: IconName; color: string; text: string; delay: number }) {
@@ -24,18 +25,26 @@ function Bullet({ icon, color, text, delay }: { icon: IconName; color: string; t
   );
 }
 
-function LiveDot() {
+function LiveDot({ color }: { color: string }) {
   const o = useSharedValue(1);
   useEffect(() => {
     o.value = withRepeat(withSequence(withTiming(0.25, { duration: 700 }), withTiming(1, { duration: 700 })), -1);
   }, [o]);
   const st = useAnimatedStyle(() => ({ opacity: o.value }));
-  return <Animated.View style={[{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.ok }, st]} />;
+  return <Animated.View style={[{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }, st]} />;
+}
+
+function OfflineRetry() {
+  const t = useT();
+  const { retry } = useChain();
+  return <Button title={t('net.retry')} small kind="secondary" onPress={retry} testID="welcome-retry" />;
 }
 
 export default function Welcome() {
   const t = useT();
-  const { height, ready, info } = useChain();
+  const { height, info, conn, backend } = useChain();
+  const { settings } = useSettings();
+  const tone = connectionTone(conn);
   useEffect(() => resetDraft(), []);
 
   return (
@@ -72,12 +81,11 @@ export default function Welcome() {
           <Bullet icon="shield" color={colors.dislike} text={t('welcome.b3')} delay={350} />
         </View>
         <View style={styles.chain}>
-          <LiveDot />
-          <Txt v="small" color={colors.textDim}>
-            {ready
-              ? t('welcome.chainLive', { n: info?.validators.length ?? 4, h: height })
-              : t('welcome.chainStarting', { h: height })}
+          <LiveDot color={tone === 'ok' ? colors.ok : tone === 'danger' ? colors.danger : colors.gold} />
+          <Txt v="small" color={colors.textDim} style={{ flex: 1 }}>
+            {t(connectionLine(conn, backend.mode), { n: info?.validators.length ?? '…', h: height, host: displayHost(settings.rpcUrl) })}
           </Txt>
+          {conn === 'offline' ? <OfflineRetry /> : null}
         </View>
         <Txt v="small" color={colors.textMute} style={{ marginTop: space.sm }}>
           {t('testnetNote')}

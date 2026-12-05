@@ -152,8 +152,9 @@ Per type:
   Effect: `pendingValidators`; activated at the start of block `effectiveHeight`.
 
 End of every block `h`: resolve cases with `closesHeight == h`: `removed` if
-`removeWeight > keepWeight && keepWeight + removeWeight >= quorumWeight`, else `kept`.
-removed -> post status `removed`, author reputation -10; kept -> post `visible`. Then if `isEpochEnd(h)`: `endEpoch`.
+`removeWeight > keepWeight && keepWeight + removeWeight >= quorumWeight` and at least `minVoters` distinct voters
+with weight > 0, else `kept`. removed -> post status `removed`, author reputation -10, escrowed rewards back to the
+pool; kept -> post `visible`, escrowed rewards credited. Either way `post.reportCount` resets to 0. Then if `isEpochEnd(h)`: `endEpoch`.
 
 Vesting release is lazy: whenever an account is touched, entries with `unlockHeight <= height` move into
 `balance` first. Supply invariant (test it after every block): sum(balance + vesting + staked) + rewardsPool +
@@ -279,7 +280,7 @@ The simulator wires N engines + state + mempools on a seeded virtual network; sa
   `.devnet/` (keys 0600, `genesis.json`, `devnet.json` summary with URLs + key paths: **server agent: registrar key =
   `.devnet/keys/registrar.json`, oracle key = `.devnet/keys/oracle.json`**, format `{kind:'ste-ed25519-key', privKey, pubKey,
   address, devOnly:true}`; read with `readKeyFile` from `@ste/node`). Devnet chain id `ste-devnet-1`, 1 s blocks, 300-block
-  epochs, moderation quorum 10 STE. Node wire protocol (p2p, JSON over WS, signed handshake domain `STE/p2p/auth/v1`):
+  epochs, moderation quorum 10 STE. Node wire protocol (p2p, JSON over WS, signed handshake domain `STE/p2p/auth/v1`, superseded by v2, see the 2026-12-05 review entry below):
   `hello`/`auth`, then `cons` (ConsensusMessage), `tx` (SignedTx gossip), `status`, `getBlocks`/`blocks` (sync). Storage and
   recovery: see `docs/RUNBOOK.md`.
 - 2026-12-05 server (A4): `packages/server` implemented (Fastify 5, zod, helmet, @fastify/cors, @simplewebauthn/server 14,
@@ -317,3 +318,37 @@ The simulator wires N engines + state + mempools on a seeded virtual network; sa
   the hash signed into the `post` tx is the server's hash of the stored (re-encoded) bytes, accepted only after the
   app downloads that copy and checks SHA-256, size, type and magic bytes (`verifyStoredUpload`). Whole-system e2e:
   RUNBOOK §12.
+- 2026-12-05 review fixes (FIXER, consensus-breaking: new genesis needed). **Blocks**: the header hash covers only the
+  header, so every consumer now checks `blockBodyMismatch(block)` (txRoot, evidenceRoot, lastCommitHash) before
+  accepting a proposal, a commit or a synced block, and `ChainStore.append` refuses a mismatched body. Evidence must be
+  from an earlier height (`a.height < height`) and at most `MAX_EVIDENCE_AGE_BLOCKS` (100,000) old; evidence is keyed by
+  (validator, height, round, type). Validator sets: at most `MAX_VALIDATORS` (100), positive integer powers, total
+  <= `MAX_TOTAL_VOTING_POWER` (100,000). **Consensus engine**: `handleMessage` returns `MessageVerdict`
+  ('ok' | 'ignored' | 'invalid'; the node reports 'invalid' to p2p for banning); future-height messages are buffered only
+  after full verification (`CONSENSUS_LIMITS`: 2 heights, proposal round <= 8, 32 commit heights, 4 pending evidence per
+  validator); POL prevotes are relayed on rebroadcast (polka relay, liveness after partitions);
+  `EngineStatus.bufferedMessages`. **P2P v2** (`STE/p2p/auth/v2`): `hello` carries an ephemeral X25519 key, the signed
+  transcript binds both ephemeral keys, HKDF gives per-direction keys, every app frame after auth is a binary
+  ChaCha20-Poly1305 frame with a counter nonce; a MAC failure drops the link. Pending (unauthenticated) slots are evicted
+  oldest-first, hello deadline 1.5 s, per-IP connect limit (IPv6 per /64). Sync: only the asked peer may answer
+  `getBlocks`; peers whose status height is not backed by blocks are distrusted (5 s doubling to 10 min). Devnet dials
+  every validator from both ends. **Moderation**: new params `limits.oracleFlagsPerEpoch` (default 500) and
+  `moderation.minVoters` (default 3; only voters with weight > 0 count); default `quorumWeight` 30,000 STE. An oracle
+  `moderation_flag` on a post with an open REPORT case escalates it (`openedBy` -> 'oracle', post hidden, event
+  `case_escalated {caseId, postId, score}`) instead of failing; `CASE_EXISTS` for an open oracle case or a case already
+  opened at this height, `CASE_CLOSED` when the last case was kept and oracle-opened (no re-flag loop), `RATE_LIMITED`
+  over the per-epoch budget (`EpochUsage.flags`). `Post.reportCount` resets to 0 when a case closes. Epoch rewards of a
+  post hidden by an open case are computed as if visible and held in `ModerationCase.escrow: RewardEntry[]`: credited
+  when the case keeps the post, returned to `rewardsPool` when it is removed (counted by `supplyInvariant`). New
+  governance tx `keys_change` (`KeysChangePayload {chainId, kind:'keys_change', registrars, moderationOracles,
+  expiresHeight}`, approvals like `validator_set_change`, expiry window [h, h + maxTxLifetimeBlocks], no duplicate keys)
+  replaces `state.registrars` / `state.moderationOracles`; event `keys_changed`. `governanceSigningBytes` accepts both
+  payloads. **Rewards**: spotter points only for posts that end in the top 50% of the ranking (`SPOTTER_TOP_PERCENT`)
+  and have likes > dislikes, scaled by the voter's hit rate (hits / likes given). **Server**: `STE_TRUST_PROXY_HOPS` /
+  `STE_TRUST_PROXY_IPS` replace a blanket X-Forwarded-For trust (`STE_TRUST_PROXY=1` is dev-only); dev mode is opt-in
+  (`STE_DEV_MODE=1`, refused with `NODE_ENV=production`); outside dev mode the console SMS provider and generated
+  secrets are startup errors; per-IP limits bucket IPv6 by /64; OTP/passkey limits use a fail-closed limiter; a signed
+  request whose handler failed before acting (chain down, not registered) may be retried with the same signature;
+  MP4 uploads keep only `ftyp/moov/mdat/free/skip/wide` at the top level and blank `udta/meta/uuid` in `moov`/`trak`.
+  The oracle keeps `CASE_EXISTS` / `RATE_LIMITED` flags pending and retries them after 60 s. **App**: a post's
+  `mediaRef` must equal `'srv:' + contentHash`; device auth fails closed (`lib/wallet/authPolicy.ts`).

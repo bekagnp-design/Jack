@@ -14,6 +14,7 @@ import { Button, Txt } from '@/components/ui';
 import type { PostJson } from '@/lib/chain/types';
 import { errCode } from '@/lib/errors';
 import { mergeQueue } from '@/lib/feedQueue';
+import { registrationGate } from '@/lib/gate';
 import { fmtCountdown } from '@/lib/format';
 import { errorText } from '@/lib/i18n';
 import { useEpochClock } from '@/hooks/useEpochClock';
@@ -40,20 +41,23 @@ function Burst({ id, dir, onDone }: { id: number; dir: 'like' | 'dislike'; onDon
         +1
       </Txt>
       <Txt v="label" color={c} style={{ marginTop: -2 }}>
-        {t('points')}
+        {t('pointOne')}
       </Txt>
     </Animated.View>
   );
 }
 
-function RoundBtn({ icon, color, size = 64, onPress, label, testID }: { icon: 'x' | 'heart' | 'up'; color: string; size?: number; onPress: () => void; label: string; testID?: string }) {
+function RoundBtn({ icon, color, size = 64, onPress, label, testID, disabled }: { icon: 'x' | 'heart' | 'up'; color: string; size?: number; onPress: () => void; label: string; testID?: string; disabled?: boolean }) {
   return (
     <Pressable
       testID={testID}
       onPress={onPress}
+      disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={label}
+      accessibilityState={{ disabled: !!disabled }}
       style={({ pressed }) => ({
+        opacity: disabled ? 0.35 : 1,
         width: size,
         height: size,
         borderRadius: size / 2,
@@ -86,7 +90,7 @@ export default function Feed() {
   const seen = useRef(new Set<string>());
   const deck = useRef<DeckHandle>(null);
   const burstSeq = useRef(0);
-  const { voted, address, account } = wallet;
+  const { voted, hidden, address, account } = wallet;
 
   // refresh the queue on every block
   useEffect(() => {
@@ -96,7 +100,7 @@ export default function Feed() {
       .call('ste_getFeed', { sort: 'new', limit: 50 })
       .then((page) => {
         if (!alive) return;
-        const exclude = new Set([...seen.current, ...voted]);
+        const exclude = new Set([...seen.current, ...voted, ...hidden]);
         setQueue((q) => mergeQueue(q, page.posts, address, exclude));
         setLoaded(true);
       })
@@ -104,11 +108,17 @@ export default function Feed() {
     return () => {
       alive = false;
     };
-  }, [backend, height, ready, address, voted]);
+  }, [backend, height, ready, address, voted, hidden]);
+
+  // a post I just reported disappears at once (not only on the next block)
+  useEffect(() => {
+    if (hidden.size > 0) setQueue((q) => q.filter((p) => !hidden.has(p.id)));
+  }, [hidden]);
 
   const canVote = useCallback(() => {
-    if (!account?.registered) {
-      toast(t('feed.notRegistered'), 'error');
+    const blocked = registrationGate(account, 'vote');
+    if (blocked) {
+      toast(t(blocked), 'error');
       return false;
     }
     return true;
@@ -123,12 +133,16 @@ export default function Feed() {
       if (dir === 'skip') return;
       wallet.markVoted(post.id);
       if (Platform.OS !== 'web') void Haptics.impactAsync(dir === 'like' ? Haptics.ImpactFeedbackStyle.Medium : Haptics.ImpactFeedbackStyle.Light);
-      const id = ++burstSeq.current;
-      setBursts((b) => [...b.slice(-3), { id, dir }]);
       wallet
         .send({ type: 'vote', postId: post.id, dir: dir === 'like' ? 1 : -1 })
         .then((r) => {
-          if (!r.accepted) toast(t('feed.voteFailed', { code: errorText(lang, r.code) }), 'error');
+          if (!r.accepted) {
+            toast(t('feed.voteFailed', { code: errorText(lang, r.code) }), 'error');
+            return;
+          }
+          // +1 only once the vote was actually accepted
+          const id = ++burstSeq.current;
+          setBursts((b) => [...b.slice(-3), { id, dir }]);
         })
         .catch((e) => toast(t('feed.voteFailed', { code: errorText(lang, errCode(e)) }), 'error'));
     },
@@ -178,9 +192,9 @@ export default function Feed() {
           ))}
         </View>
         <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 26, paddingVertical: 12 }}>
-          <RoundBtn icon="x" color={colors.dislike} onPress={() => deck.current?.fly('dislike')} label={t('feed.nope')} testID="btn-nope" />
-          <RoundBtn icon="up" color={colors.textDim} size={48} onPress={() => deck.current?.fly('skip')} label="next" testID="btn-skip" />
-          <RoundBtn icon="heart" color={colors.like} onPress={() => deck.current?.fly('like')} label={t('feed.like')} testID="btn-like" />
+          <RoundBtn icon="x" color={colors.dislike} onPress={() => deck.current?.fly('dislike')} label={t('feed.nope')} testID="btn-nope" disabled={queue.length === 0} />
+          <RoundBtn icon="up" color={colors.textDim} size={48} onPress={() => deck.current?.fly('skip')} label={t('a11y.skip')} testID="btn-skip" disabled={queue.length === 0} />
+          <RoundBtn icon="heart" color={colors.like} onPress={() => deck.current?.fly('like')} label={t('feed.like')} testID="btn-like" disabled={queue.length === 0} />
         </View>
       </View>
     </View>
