@@ -10,6 +10,8 @@ export interface Settings {
   backend: BackendMode;
   rpcUrl: string;
   serverUrl: string;
+  /** feed videos start muted; the sound button flips this and it is remembered */
+  muted: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -18,6 +20,7 @@ export const DEFAULT_SETTINGS: Settings = {
   backend: 'demo',
   rpcUrl: 'http://127.0.0.1:8000/rpc',
   serverUrl: 'http://127.0.0.1:8787',
+  muted: true,
 };
 
 export function parseSettings(raw: string | null): Settings {
@@ -30,6 +33,7 @@ export function parseSettings(raw: string | null): Settings {
       backend: o.backend === 'real' ? 'real' : 'demo',
       rpcUrl: typeof o.rpcUrl === 'string' && validateRpcUrl(o.rpcUrl) ? o.rpcUrl : DEFAULT_SETTINGS.rpcUrl,
       serverUrl: typeof o.serverUrl === 'string' && validateRpcUrl(o.serverUrl) ? o.serverUrl : DEFAULT_SETTINGS.serverUrl,
+      muted: o.muted !== false,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

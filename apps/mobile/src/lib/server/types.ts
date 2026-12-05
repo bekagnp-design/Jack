@@ -21,6 +21,8 @@ export interface ServerConfig {
   registrarPubKey: string;
   oraclePubKey: string;
   maxUploadBytes: number;
+  /** per media type (real server; older servers only report maxUploadBytes) */
+  uploadLimits?: { image: number; video: number; text: number };
   acceptedTypes: string[];
   devMode: boolean;
 }
@@ -58,6 +60,27 @@ export interface UploadResult {
   moderation: ModerationVerdict;
 }
 
+/** a video's caption: what the uploader typed, or (DEMO clips) the bundled Georgian / English pair */
+export type Caption = string | { ka: string; en: string };
+
+/** what an uploader stores with its video (signed, once, before a post uses the file) */
+export interface MediaMetaInput {
+  caption?: string;
+  /** JPEG first-frame poster, at most POSTER_MAX_BYTES */
+  poster?: Uint8Array;
+  durationMs?: number;
+}
+
+/** caption / poster / duration of a stored file (GET /v1/media/:hash/meta) */
+export interface MediaInfoWire {
+  caption: Caption | null;
+  /** URI an <Image> can load (server URL, or a data: URI from the DEMO mock) */
+  posterUri: string | null;
+  durationMs: number | null;
+  /** DEMO only: id of the bundled clip a demo bot posted */
+  clip?: string;
+}
+
 export interface ModerationRules {
   version: number;
   rulesHash: string;
@@ -81,6 +104,10 @@ export interface ServerApi {
   fetchMedia(contentHash: string): Promise<{ bytes: Uint8Array; mime: string } | null>;
   /** URL usable directly by <video>/<img> (unverified) */
   mediaUrl(contentHash: string): string | null;
+  /** signed; only the uploader, once, before any post references the file */
+  setMediaMeta(keys: KeyPair, contentHash: string, meta: MediaMetaInput): Promise<void>;
+  /** caption / poster / duration; null when the file is unknown */
+  mediaInfo(contentHash: string): Promise<MediaInfoWire | null>;
   report(keys: KeyPair, postId: string, reason: ReportReason, details?: string): Promise<void>;
   moderationRules(): Promise<ModerationRules>;
 }

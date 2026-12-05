@@ -4,8 +4,10 @@ import { LinearGradient } from 'expo-linear-gradient';
 import type { ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 import type { PostJson } from '@/lib/chain/types';
+import { captionText } from '@/lib/content/media';
 import { coarseDuration } from '@/lib/format';
-import { useMedia } from '@/hooks/useMedia';
+import type { CardPlayback } from '@/lib/video/autoplay';
+import { useMedia, useMediaInfo } from '@/hooks/useMedia';
 import { usePeople } from '@/hooks/usePeople';
 import { useChain } from '@/state/chain';
 import { useSettings } from '@/state/settings';
@@ -31,14 +33,20 @@ const EARLY_WINDOW = 100;
 
 export function PostCard({
   post,
-  active = true,
+  playback = 'poster',
+  userPaused = false,
+  preload = false,
   rail,
   insetTop = 0,
   insetBottom = 0,
   extra,
 }: {
   post: PostJson;
-  active?: boolean;
+  /** video posts: play / paused / poster only (lib/video/autoplay.ts) */
+  playback?: CardPlayback;
+  userPaused?: boolean;
+  /** video posts: warm the cache for this clip (the card behind the top one) */
+  preload?: boolean;
   /** action rail (PostRail) shown on the right edge */
   rail?: ReactNode;
   /** space covered by a floating header on top (safe area + header row) */
@@ -48,8 +56,10 @@ export function PostCard({
   /** an extra pill in the chips row (e.g. the post's moderation status in the viewer) */
   extra?: ReactNode;
 }) {
-  const { t } = useSettings();
+  const { t, lang } = useSettings();
   const person = usePeople()(post.author);
+  const info = useMediaInfo(post.contentHash, post.mediaType);
+  const caption = captionText(info?.caption, lang);
   const ago = useAgo();
   const votes = post.likes + post.dislikes;
   const media = useMedia(post.contentHash, post.mediaType);
@@ -69,13 +79,16 @@ export function PostCard({
       <PostMedia
         contentHash={post.contentHash}
         mediaType={post.mediaType}
-        active={active}
+        playback={playback}
+        userPaused={userPaused}
+        preload={preload}
+        progressBottom={insetBottom}
         inset={{ top: insetTop + space.md, right: RAIL_GUTTER, bottom: insetBottom + INFO_SPACE }}
         underlay={textual ? bottomShade : undefined}
       />
       <LinearGradient colors={['rgba(0,0,0,0.45)', 'rgba(0,0,0,0)']} style={[styles.topShade, { height: insetTop + 70 }]} pointerEvents="none" />
       {textual ? null : bottomShade}
-      <View style={[styles.info, { bottom: insetBottom + space.lg }]} pointerEvents="box-none">
+      <View style={[styles.info, { bottom: insetBottom + space.lg + (post.mediaType === 'video' ? 2 : 0) }]} pointerEvents="box-none">
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
           <Avatar hue={person.hue} label={person.name} size={40} />
           <View style={{ flex: 1 }}>
@@ -87,6 +100,11 @@ export function PostCard({
             </Txt>
           </View>
         </View>
+        {caption ? (
+          <Txt v="body" numberOfLines={3} style={[styles.shadow, styles.caption]} testID="post-caption">
+            {caption}
+          </Txt>
+        ) : null}
         <View style={styles.chips}>
           <View style={styles.chip}>
             <Txt v="label" color={colors.text} style={{ fontSize: 11 }}>
@@ -143,5 +161,6 @@ const styles = StyleSheet.create({
   chip: { backgroundColor: 'rgba(14,15,19,0.55)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: 'rgba(255,255,255,0.16)' },
   early: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: colors.gold, paddingHorizontal: 9, paddingVertical: 4, borderRadius: radius.pill },
   verified: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: 'rgba(14,15,19,0.55)', paddingHorizontal: 8, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: 'rgba(61,220,151,0.4)' },
+  caption: { fontSize: 15, lineHeight: 21, color: colors.text, paddingTop: 4, marginTop: -4, paddingBottom: 4, marginBottom: -4 },
   shadow: { textShadowColor: 'rgba(0,0,0,0.7)', textShadowRadius: 8, textShadowOffset: { width: 0, height: 1 } },
 });

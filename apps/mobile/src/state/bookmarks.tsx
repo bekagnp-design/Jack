@@ -3,14 +3,15 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { BookmarkStore, type Bookmark } from '@/lib/bookmarks';
 import type { PostJson } from '@/lib/chain/types';
+import { rememberClip } from '@/lib/content/media';
 
 interface BookmarksCtx {
   loaded: boolean;
   list: readonly Bookmark[];
   ids: ReadonlySet<string>;
   isSaved(id: string): boolean;
-  /** returns true when the post is now saved */
-  toggle(post: PostJson): boolean;
+  /** returns true when the post is now saved; `clip` = the DEMO clip it shows (kept for after a demo restart) */
+  toggle(post: PostJson, clip?: string | null): boolean;
   remove(id: string): void;
   /** update the stored snapshots with fresh chain data */
   refresh(fresh: ReadonlyMap<string, PostJson>): void;
@@ -40,7 +41,11 @@ export function BookmarksProvider({ children }: { children: ReactNode }) {
     };
   }, [store]);
 
-  const toggle = useCallback((post: PostJson) => store.toggle(post), [store]);
+  const toggle = useCallback((post: PostJson, clip?: string | null) => store.toggle(post, clip), [store]);
+  // saved DEMO clips stay playable after the in-app chain restarted (ids only, never bytes)
+  useEffect(() => {
+    for (const b of list) if (b.clip && b.post) rememberClip(b.post.contentHash, b.clip);
+  }, [list]);
   const remove = useCallback((id: string) => store.remove(id), [store]);
   const refresh = useCallback((fresh: ReadonlyMap<string, PostJson>) => store.refresh(fresh), [store]);
 

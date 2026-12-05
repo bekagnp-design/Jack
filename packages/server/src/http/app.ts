@@ -26,6 +26,7 @@ import {
   RegisterVerifyBody,
   ReportBody,
   VerificationTokenBody,
+  VideoMetaBody,
 } from './validate.js';
 
 declare module 'fastify' {
@@ -75,6 +76,10 @@ function mediaMetaView(m: MediaMeta) {
     createdAtMs: m.createdAtMs,
     moderation: { flagged: m.moderation.flagged, score: m.moderation.score, labels: m.moderation.labels },
     posts: m.posts,
+    // videos: what the uploader stored with the file (the post's srv: mediaRef points here)
+    caption: m.caption ?? null,
+    durationMs: m.durationMs ?? null,
+    poster: m.posterHash !== undefined,
   };
 }
 
@@ -321,6 +326,35 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
     const meta = ctx.media.getMeta(h);
     if (meta === undefined || meta.removed) throw new ApiError('NOT_FOUND', 'media not found');
     return mediaMetaView(meta);
+  });
+
+  // caption / poster / duration of a video: signed by its uploader, once, before a post uses the file
+  app.put<{ Params: { hash: string } }>('/v1/media/:hash/meta', async (req) => {
+    const address = requireSigned(req);
+    const h = req.params.hash;
+    if (!HASH_PARAM.test(h)) throw badRequest('hash must be 64 lowercase hex chars', 'hash');
+    const body = parse(VideoMetaBody, req.body);
+    ctx.limiter.enforce(`media-meta:${address}`, config.rateLimits.uploadsPerAccountPerHour, HOUR);
+    const meta = await ctx.media.setVideoMeta(h, address, {
+      ...(body.caption !== undefined ? { caption: body.caption } : {}),
+      ...(body.durationMs !== undefined ? { durationMs: body.durationMs } : {}),
+      ...(body.poster !== undefined ? { poster: new Uint8Array(Buffer.from(body.poster, 'base64')) } : {}),
+    });
+    return mediaMetaView(meta);
+  });
+
+  app.get<{ Params: { hash: string } }>('/v1/media/:hash/poster', async (req, reply) => {
+    const h = req.params.hash;
+    if (!HASH_PARAM.test(h)) throw badRequest('hash must be 64 lowercase hex chars', 'hash');
+    const bytes = await ctx.media.readPoster(h);
+    if (bytes === null) throw new ApiError('NOT_FOUND', 'poster not found');
+    return reply
+      .header('cache-control', 'public, max-age=31536000, immutable')
+      .header('x-content-type-options', 'nosniff')
+      .header('cross-origin-resource-policy', 'cross-origin')
+      .header('content-disposition', 'inline')
+      .header('content-type', 'image/jpeg')
+      .send(Buffer.from(bytes));
   });
 
   // ---- moderation ------------------------------------------------------------------------

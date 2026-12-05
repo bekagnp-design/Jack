@@ -36,7 +36,14 @@ export type IconName =
   | 'up'
   | 'bookmark'
   | 'share'
-  | 'grid';
+  | 'grid'
+  | 'play'
+  | 'pause'
+  | 'volume'
+  | 'volumeOff'
+  | 'video'
+  | 'camera'
+  | 'refresh';
 
 /** `filled` paints the closed shapes (heart, thumbs-down, bookmark) with the stroke color: the "on" state. */
 export function Icon({ name, size = 22, color = colors.text, stroke = 2, filled = false }: { name: IconName; size?: number; color?: string; stroke?: number; filled?: boolean }) {
@@ -276,6 +283,58 @@ export function Icon({ name, size = 22, color = colors.text, stroke = 2, filled 
           d="M12 11v3a8 8 0 0 1-1.5 4.7M8.5 8.6A4 4 0 0 1 16 11v1.5M7 12v1a12 12 0 0 1-.9 4.5M17.3 16a16 16 0 0 0 .7-4.5V11a6 6 0 0 0-10.4-4M4.2 15.5A12 12 0 0 0 5 11a7 7 0 0 1 1.3-4.1M14 15.2a10 10 0 0 1-1 4.3"
           {...p}
         />
+      );
+      break;
+    case 'play':
+      body = <Path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.4-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z" {...f} />;
+      break;
+    case 'pause':
+      body = (
+        <>
+          <Rect x="6" y="4" width="4" height="16" rx="1" {...f} />
+          <Rect x="14" y="4" width="4" height="16" rx="1" {...f} />
+        </>
+      );
+      break;
+    case 'volume':
+      body = (
+        <>
+          <Path d="M11 5 6 9H2v6h4l5 4V5z" {...f} />
+          <Path d="M15.5 8.5a5 5 0 0 1 0 7M18.6 5.4a9.5 9.5 0 0 1 0 13.2" {...p} />
+        </>
+      );
+      break;
+    case 'volumeOff':
+      body = (
+        <>
+          <Path d="M11 5 6 9H2v6h4l5 4V5z" {...f} />
+          <Line x1="22" y1="9" x2="16" y2="15" {...p} />
+          <Line x1="16" y1="9" x2="22" y2="15" {...p} />
+        </>
+      );
+      break;
+    case 'video':
+      body = (
+        <>
+          <Rect x="2" y="6" width="14" height="12" rx="2.5" {...p} />
+          <Path d="m16 10.5 6-3.5v10l-6-3.5z" {...p} />
+        </>
+      );
+      break;
+    case 'camera':
+      body = (
+        <>
+          <Path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" {...p} />
+          <Circle cx="12" cy="13" r="4" {...p} />
+        </>
+      );
+      break;
+    case 'refresh':
+      body = (
+        <>
+          <Polyline points="23 4 23 10 17 10" {...p} />
+          <Path d="M20.5 15a9 9 0 1 1-2.1-9.4L23 10" {...p} />
+        </>
       );
       break;
     case 'layers':

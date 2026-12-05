@@ -3,7 +3,7 @@
 // (packages/node) + the off-chain server (packages/server), then the explorer against the same RPC,
 // then DEMO mode with no servers. See docs/RUNBOOK.md §12 for how to start the pieces.
 //
-//   APP_URL=http://localhost:8090 SERVER_LOG=.data/server.log IMAGE=photo.jpg OUT=e2e-shots \
+//   APP_URL=http://localhost:8090 SERVER_LOG=.data/server.log VIDEO=clip.mp4 OUT=e2e-shots \
 //   EXPLORER_URL=http://localhost:8091 RPC_URL=http://127.0.0.1:8000/rpc SERVER_URL=http://127.0.0.1:8787 \
 //   node apps/mobile/scripts/e2e-real.cjs
 //
@@ -20,7 +20,7 @@ const EXPLORER_URL = env('EXPLORER_URL', 'http://localhost:8091').replace(/\/+$/
 const RPC_URL = env('RPC_URL', 'http://127.0.0.1:8000/rpc');
 const SERVER_URL = env('SERVER_URL', 'http://127.0.0.1:8787');
 const SERVER_LOG = env('SERVER_LOG', '');
-const IMAGE = env('IMAGE', '');
+const VIDEO = env('VIDEO', ''); // optional MP4 to upload instead of the generated test clip
 const OUT = path.resolve(env('OUT', 'e2e-shots'));
 const LANG = env('LANG_UI', 'ka');
 const ONLY = env('ONLY', ''); // 'demo' to run only the DEMO check
@@ -205,22 +205,42 @@ async function swipe(page, dir) {
   await page.mouse.up();
 }
 
-/** A unique test photo per run (the chain refuses to post the same content hash twice: DUPLICATE_POST), with EXIF. */
-async function makeImage() {
-  if (IMAGE) return IMAGE;
-  const sharp = require(require.resolve('sharp', { paths: [path.join(__dirname, '../../../packages/server')] }));
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="960"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-    <stop offset="0" stop-color="#ff8a1f"/><stop offset="1" stop-color="#6fa4ff"/></linearGradient></defs>
-    <rect width="100%" height="100%" fill="url(#g)"/><circle cx="360" cy="420" r="180" fill="#ffc83d" opacity="0.85"/>
-    <text x="360" y="760" font-size="64" text-anchor="middle" fill="#0e0f13" font-family="sans-serif">Tbilisi sunset</text>
-    <text x="360" y="840" font-size="36" text-anchor="middle" fill="#0e0f13" font-family="monospace">e2e run ${RUN}</text></svg>`;
-  const file = path.join(OUT, `photo-${RUN}.jpg`);
-  await sharp(Buffer.from(svg)).jpeg({ quality: 85 }).withExif({ IFD0: { Make: 'E2E-Camera', Model: 'GPS-Test' } }).toFile(file);
+// metadata the server's ISO-BMFF sanitizer must blank (a top-level uuid box and the title tag in moov/udta)
+const GPS_MARK = '+41.7151+044.8271/ E2E-GPS';
+const TITLE_MARK = 'E2E-Camera GPS-Test';
+
+function box(type, payload) {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(8 + payload.length, 0);
+  head.write(type, 4, 'latin1');
+  return Buffer.concat([head, payload]);
+}
+
+/**
+ * A unique test video per run (the chain refuses to post the same content hash twice: DUPLICATE_POST): ffmpeg
+ * testsrc2, 360x640 H.264, 3 s, hue shifted by the run id, a title tag (moov/udta) and a GPS uuid box appended at
+ * the end (appending keeps the chunk offsets valid). Generated locally, no network.
+ */
+function makeVideo() {
+  if (VIDEO) return VIDEO;
+  const { execFileSync } = require('node:child_process');
+  const file = path.join(OUT, `clip-${RUN}.mp4`);
+  const raw = path.join(OUT, `clip-${RUN}.raw.mp4`);
+  execFileSync('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error', '-y',
+    '-f', 'lavfi', '-i', 'testsrc2=size=360x640:rate=30:duration=3',
+    '-vf', `hue=h=${Number(RUN) % 360}`,
+    '-c:v', 'libx264', '-profile:v', 'main', '-pix_fmt', 'yuv420p', '-crf', '34',
+    '-movflags', '+faststart', '-metadata', `title=${TITLE_MARK}`, raw,
+  ]);
+  const gps = box('uuid', Buffer.concat([Buffer.alloc(16, 0x5a), Buffer.from(GPS_MARK, 'latin1')]));
+  fs.writeFileSync(file, Buffer.concat([fs.readFileSync(raw), gps]));
+  fs.rmSync(raw);
   return file;
 }
 
 async function main() {
-  const image = ONLY === 'demo' ? null : await makeImage();
+  const video = ONLY === 'demo' ? null : makeVideo();
   const browser = await chromium.launch();
   const realSettings = { v: 1, lang: LANG, backend: 'real', rpcUrl: RPC_URL, serverUrl: SERVER_URL };
   let A, B, addrA, addrB, postId, startEpoch;
@@ -262,22 +282,24 @@ async function main() {
       return `epoch ${info.epoch}, ${info.epochEndHeight - info.height} blocks left`;
     });
 
-    await check('A creates an image post (signed upload, server re-encode, hash verified, post tx)', async () => {
+    await check('A creates a video post (signed upload, MP4 boxes sanitized, hash verified, caption meta, post tx)', async () => {
       const page = A.page;
+      const caption = `e2e ${RUN}: ვიდეო თბილისიდან`;
       await tid(page, 'tab-create').click();
-      await tid(page, 'create-text').waitFor();
-      await page.getByText(LANG === 'en' ? 'Photo / video' : 'ფოტო / ვიდეო', { exact: true }).first().click();
-      await tid(page, 'pick-media').waitFor();
+      await tid(page, 'pick-video').waitFor();
       const chooser = page.waitForEvent('filechooser', { timeout: 10000 });
-      await tid(page, 'pick-media').click();
-      await (await chooser).setFiles(image);
-      await sleep(1200);
-      await shot(page, 'A-create-image');
+      await tid(page, 'pick-video').click();
+      await (await chooser).setFiles(video);
+      await tid(page, 'create-preview').waitFor({ timeout: 15000 });
+      await tid(page, 'create-caption').fill(caption);
+      await sleep(1500);
+      await shot(page, 'A-create-video');
       await tid(page, 'publish').click();
-      await page.waitForFunction(() => /გამოქვეყნდა|Published/.test(document.body.innerText), null, { timeout: 30000 });
+      await page.waitForFunction(() => /გამოქვეყნდა|Published/.test(document.body.innerText), null, { timeout: 60000 });
       await shot(page, 'A-published', 400);
       const body = await page.innerText('body');
       const hash = /\b[0-9a-f]{64}\b/.exec(body)?.[0];
+      if (!hash) throw new Error('content hash not shown');
       // wait for the post to be in a block
       for (let i = 0; i < 30; i++) {
         const feed = await rpc('ste_getFeed', { sort: 'new', author: addrA, limit: 5 });
@@ -285,6 +307,7 @@ async function main() {
         if (p) {
           postId = p.id;
           if (p.contentHash !== hash) throw new Error(`on-chain hash ${p.contentHash} != shown ${hash}`);
+          if (p.mediaType !== undefined && p.mediaType !== 'video') throw new Error(`mediaType ${p.mediaType}`);
           break;
         }
         await sleep(1000);
@@ -294,9 +317,40 @@ async function main() {
       const bytes = Buffer.from(await media.arrayBuffer());
       const crypto = require('node:crypto');
       if (crypto.createHash('sha256').update(bytes).digest('hex') !== hash) throw new Error('served bytes do not match hash');
-      const exifLeft = bytes.includes(Buffer.from('E2E-Camera'));
-      if (exifLeft) throw new Error('EXIF not stripped');
-      return `post ${postId}, sha256 ${hash.slice(0, 16)}…, ${bytes.length} bytes served, EXIF stripped`;
+      const sent = fs.readFileSync(video);
+      if (bytes.length !== sent.length) throw new Error(`size changed ${sent.length} -> ${bytes.length} (boxes are blanked in place)`);
+      if (bytes.includes(Buffer.from(GPS_MARK, 'latin1'))) throw new Error('GPS uuid box not sanitized');
+      if (bytes.includes(Buffer.from(TITLE_MARK, 'latin1'))) throw new Error('udta title not sanitized');
+      if (bytes.subarray(4, 8).toString('latin1') !== 'ftyp') throw new Error('ftyp missing');
+      const meta = await (await fetch(`${SERVER_URL}/v1/media/${hash}/meta`)).json();
+      if (meta.mediaType !== 'video') throw new Error(`stored mediaType ${meta.mediaType}`);
+      if (meta.caption !== caption) throw new Error(`caption ${JSON.stringify(meta.caption)}`);
+      let poster = 'no poster';
+      if (meta.poster) {
+        const pr = await fetch(`${SERVER_URL}/v1/media/${hash}/poster`);
+        if (pr.status !== 200 || pr.headers.get('content-type') !== 'image/jpeg') throw new Error(`poster ${pr.status}`);
+        poster = `poster ${(await pr.arrayBuffer()).byteLength} B`;
+      }
+      return `post ${postId}, sha256 ${hash.slice(0, 16)}…, ${bytes.length} bytes, metadata boxes blanked, caption stored, ${meta.durationMs} ms, ${poster}`;
+    });
+
+    await check('the uploaded video plays muted inline in A\'s viewer', async () => {
+      const page = A.page;
+      await tid(page, 'tab-profile').click();
+      await tid(page, 'thumb-posts-0').waitFor({ timeout: 15000 });
+      await tid(page, 'thumb-posts-0').click();
+      await page.waitForFunction(() => {
+        const v = document.querySelector('video');
+        return v && !v.paused && v.currentTime > 0.2;
+      }, null, { timeout: 20000 });
+      const st = await page.evaluate(() => {
+        const v = document.querySelector('video');
+        return { muted: v.muted, inline: v.hasAttribute('playsinline'), count: document.querySelectorAll('video').length };
+      });
+      if (!st.muted || !st.inline || st.count !== 1) throw new Error(JSON.stringify(st));
+      await shot(page, 'A-viewer', 300);
+      await page.goBack();
+      return JSON.stringify(st);
     });
 
     await check('B likes A\'s post in the swipe feed (signed vote tx)', async () => {

@@ -22,10 +22,20 @@ import {
   type KeyPair,
   type Simulator,
 } from '@ste/core';
-import { encodeCard } from '@/lib/content/card';
 import { createMockServer, type MockServer } from '@/lib/server/mock';
 import { topLabel } from '@/lib/server/heuristic';
-import { DEMO_PEOPLE, SAMPLE_POSTS, type DemoPerson } from './samples';
+import { DEMO_PEOPLE, SCAM_CAPTIONS, SCAM_Q, type DemoPerson } from './samples';
+import { DEMO_CLIPS, type DemoClip } from '@/lib/demo/videoClips';
+
+/** demo clips posted per demo day (each a full-screen video in the feed) */
+export const CLIPS_PER_DAY = 16;
+/** block of the day (1..59) at which clip slot k is posted: spread over the day, the first one right away */
+export function clipSlotPosition(k: number): number {
+  return 1 + Math.floor(k * 3.5);
+}
+const SLOT_BY_POS = new Map(Array.from({ length: CLIPS_PER_DAY }, (_, k) => [clipSlotPosition(k), k] as const));
+/** block of the day of the scam post (not a clip slot) */
+const SCAM_POS = 14;
 
 
 export const DEMO_SEED = 'ste-demo';
@@ -103,17 +113,18 @@ export function createDemoNetwork(opts: DemoNetworkOptions): DemoNetwork {
   let previewCache: { h: number; r: EpochResult } | null = null;
   const botsOn = opts.bots !== false;
 
-  function botPost(bot: DemoBot, epoch: number, scam: boolean): void {
-    const pool = SAMPLE_POSTS.filter((p) => !!p.scam === scam);
-    const s = pool[(postCounter * 7 + bot.index * 3 + epoch) % pool.length]!;
+  /**
+   * A demo bot posts a bundled clip. Its upload goes through the mock server like the app's (registered account);
+   * the stored file is a descriptor naming the clip (a unique hash per post, see content/clip.ts).
+   */
+  function botPostClip(bot: DemoBot, clip: DemoClip, epoch: number, scam?: { ka: string; en: string }): void {
     postCounter++;
-    const bytes = encodeCard({ ka: s.ka, en: s.en, emoji: s.emoji, palette: s.palette, salt: `${seed}/${epoch}/${postCounter}` });
-    // upload through the mock server exactly like the app does (signed request, registered account)
-    void server.uploadMedia(bot.keys, bytes, 'text/plain').then((up) => {
-      contentQuality.set(up.contentHash, s.q);
+    const q = scam ? SCAM_Q : clip.q;
+    void server.uploadDemoClip(bot.keys, clip.id, `${seed}/${epoch}/${postCounter}`, scam).then((up) => {
+      contentQuality.set(up.contentHash, q);
       sim.submitTx(
         sim.dev.buildAndSign(
-          { type: 'post', contentHash: up.contentHash, mediaRef: up.mediaRef, mediaType: 'text', category: s.category, size: up.size },
+          { type: 'post', contentHash: up.contentHash, mediaRef: up.mediaRef, mediaType: 'video', category: scam ? 'other' : clip.category, size: up.size },
           bot.keys,
         ),
       );
@@ -139,10 +150,16 @@ export function createDemoNetwork(opts: DemoNetworkOptions): DemoNetwork {
     const nextH = st.height + 1;
     const epoch = st.epoch;
     const pos = nextH - epochStartHeight(epoch, L);
-    for (const bot of bots) {
-      if (pos === 1 + bot.index * 2 || pos === 22 + bot.index * 3) botPost(bot, epoch, false);
+    const slot = SLOT_BY_POS.get(pos);
+    if (slot !== undefined && DEMO_CLIPS.length > 0) {
+      // every clip once a day (with 16 clips), in a different order each day; the clip's own person posts it
+      const clip = DEMO_CLIPS[(slot + epoch * 5) % DEMO_CLIPS.length]!;
+      botPostClip(bots[clip.person % bots.length]!, clip, epoch);
     }
-    if (pos === 14) botPost(bots[epoch % bots.length]!, epoch, true);
+    if (pos === SCAM_POS && DEMO_CLIPS.length > 0) {
+      const bot = bots[epoch % bots.length]!;
+      botPostClip(bot, DEMO_CLIPS[(epoch * 3 + 1) % DEMO_CLIPS.length]!, epoch, SCAM_CAPTIONS[epoch % SCAM_CAPTIONS.length]);
+    }
 
     // 3. bots vote on today's visible posts (earlier posts first, like real early spotters)
     const today = [...st.posts.values()].filter((p) => p.epoch === epoch && p.status === 'visible').sort((a, b) => a.height - b.height);

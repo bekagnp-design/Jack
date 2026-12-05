@@ -136,11 +136,11 @@ Errors: HTTP status + `{"error":{"code":"OTP_INVALID","message":"human readable 
 
 | HTTP | `error.code` |
 |---|---|
-| 400 | `BAD_REQUEST` (validation, `details.field`), `OTP_INVALID`, `OTP_EXPIRED`, `PASSKEY_FAILED`, `HASH_MISMATCH` |
+| 400 | `BAD_REQUEST` (validation, `details.field`), `OTP_INVALID`, `OTP_EXPIRED`, `PASSKEY_FAILED`, `HASH_MISMATCH`, `CAPTION_TOO_LONG`, `CAPTION_INVALID` |
 | 401 | `UNAUTHORIZED` (missing/bad signature, stale timestamp, replay, bad session) |
 | 403 | `FORBIDDEN`, `NOT_REGISTERED` (wallet not registered on chain) |
 | 404 | `NOT_FOUND` |
-| 409 | `PHONE_ALREADY_REGISTERED` |
+| 409 | `PHONE_ALREADY_REGISTERED`, `CONFLICT` (video description is final) |
 | 413 | `PAYLOAD_TOO_LARGE` |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` |
 | 429 | `RATE_LIMITED` (`Retry-After` header) |
@@ -191,7 +191,19 @@ addressFromPubKey(pubKey), signature, `|now - timestamp| <= 5 min`, `(address, s
 - `GET /v1/media/<contentHash>` -> the bytes (`Content-Type` stored, `ETag: "<contentHash>"`,
   `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`). Clients SHOULD verify
   SHA-256 == contentHash. 404 if missing or removed by moderation.
-- `GET /v1/media/<contentHash>/meta` -> `{"contentHash":"...","size":183422,"mediaType":"image","mime":"image/jpeg","uploadedBy":"ste1...","createdAtMs":1800000000000,"moderation":{"flagged":false,"score":3,"labels":[]}}`
+- `GET /v1/media/<contentHash>/meta` -> `{"contentHash":"...","size":183422,"mediaType":"image","mime":"image/jpeg","uploadedBy":"ste1...","createdAtMs":1800000000000,"moderation":{"flagged":false,"score":3,"labels":[]},"caption":null,"durationMs":null,"poster":false}`
+  (`caption`, `durationMs`, `poster` are set for videos described with `PUT .../meta`).
+- `PUT /v1/media/<contentHash>/meta` (signed request, the uploader only, videos only) — describe a video
+  **before** a post uses it: body `{"caption"?: string, "durationMs"?: 1..60600, "poster"?: base64 JPEG ≤ 40 KiB}`
+  (at least one field, no others). The caption is trimmed and whitespace-folded, ≤ 150 code points, no control or
+  bidi-override characters (`CAPTION_TOO_LONG` / `CAPTION_INVALID`), and is moderated: a flagged caption flags the
+  file, so the oracle flags its post. The poster is re-encoded (≤ 720 px, EXIF dropped) and stored
+  content-addressed. Write-once: repeating the same values is fine, different ones are `409 CONFLICT`, and once a
+  post links the file every change is `409`. Not part of the chain (the post tx and consensus rules are
+  unchanged); clients show it as the post's caption. -> `200` with the meta view above. Rate-limited per account.
+- `GET /v1/media/<contentHash>/poster` -> the video's poster JPEG (`Cache-Control: immutable`, `nosniff`,
+  `Cross-Origin-Resource-Policy: cross-origin`); 404 without one. Deleted with its video (moderation removal or
+  the 24 h unreferenced-upload GC).
 
 Storage is behind an interface (`MediaStore { put, get, has, delete }`) so IPFS can replace the local disk store (`ipfs:<cid>` mediaRefs).
 

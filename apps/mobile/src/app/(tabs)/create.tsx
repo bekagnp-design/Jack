@@ -1,104 +1,164 @@
-// Create: text card (generated gradient) or photo/video -> upload to the media server (signed request)
-// -> the server returns the SHA-256 -> sign a `post` tx with that hash on the device.
-import { Image } from 'expo-image';
-import * as ImagePicker from 'expo-image-picker';
-import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
-import { Pressable, ScrollView, TextInput, View } from 'react-native';
+// Create: a short video (record or pick, at most 60 s) with an optional caption -> upload to the media server
+// (signed request; the server scrubs metadata boxes and returns the SHA-256 of the stored bytes) -> the app checks
+// that hash against what it sent -> caption, poster and duration are stored with the file (signed, once) -> sign a
+// `post` tx with the hash on the device. New posts are videos only; older photo / text posts still display.
+import { router, useIsFocused } from 'expo-router';
+import { useEffect, useRef, useState } from 'react';
+import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
+import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
 import { POST_CATEGORIES, type PostCategory } from '@ste/core';
 import { Icon } from '@/components/Icon';
-import { CardArt } from '@/components/PostMedia';
 import { toast } from '@/components/Toast';
-import { Button, Card, Note, Screen, Segmented, SectionTitle, Txt } from '@/components/ui';
-import { CARD_TEXT_MAX, PALETTES, type CardDoc, encodeCard } from '@/lib/content/card';
+import { Button, Card, Note, Screen, SectionTitle, Txt } from '@/components/ui';
+import { VideoSurface } from '@/components/video/VideoSurface';
 import { errCode } from '@/lib/errors';
 import { registrationGate } from '@/lib/gate';
 import { errorText, type MessageKey } from '@/lib/i18n';
+import { pickVideo, videoPoster, type PickedVideo } from '@/lib/platform/pickVideo';
 import { readPickedFile } from '@/lib/platform/readFile';
-import { MAX_BYTES, mediaTypeOfMime, verifyStoredUpload } from '@/lib/server/media';
+import { MAX_BYTES, verifyStoredUpload } from '@/lib/server/media';
+import { ServerError } from '@/lib/server/types';
+import { CAPTION_MAX, captionLength, checkPickedVideo, clipCaptionInput, fmtClipDuration, normalizeCaption, VIDEO_MAX_MS, videoUploadMime } from '@/lib/video/policy';
+import { usePageVisible } from '@/hooks/usePlayback';
 import { useChain } from '@/state/chain';
 import { useSettings } from '@/state/settings';
 import { useWallet } from '@/state/wallet';
 import { colors, fonts, radius, space } from '@/theme';
 
-const EMOJIS = ['✨', '🔥', '😂', '🎨', '🎵', '⚽', '🍷', '🏔️', '💡', '❤️', '🚀', '🌿'];
-
-type Picked = { uri: string; mime: string; kind: 'image' | 'video'; width?: number; height?: number; name: string };
 type Stage = 'idle' | 'uploading' | 'signing';
 type Done = { txId: string; contentHash: string; flagged: boolean; score: number };
+type Poster = { jpeg: Uint8Array; uri: string } | null;
 
-function mimeFromName(name: string, kind: 'image' | 'video'): string {
-  const ext = name.toLowerCase().split('.').pop() ?? '';
-  if (ext === 'png') return 'image/png';
-  if (ext === 'webp') return 'image/webp';
-  if (ext === 'mov') return 'video/quicktime';
-  if (ext === 'mp4' || kind === 'video') return 'video/mp4';
-  return 'image/jpeg';
-}
+const PREVIEW_H = 420;
 
-function randomSalt(): string {
-  const b = new Uint8Array(8);
-  crypto.getRandomValues(b);
-  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+function revoke(uri: string | null | undefined) {
+  if (uri && uri.startsWith('blob:') && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    try {
+      URL.revokeObjectURL(uri);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export default function Create() {
   const { t, lang } = useSettings();
   const { backend, info } = useChain();
   const wallet = useWallet();
-  const [mode, setMode] = useState<'text' | 'media'>('text');
-  const [text, setText] = useState('');
-  const [emoji, setEmoji] = useState('✨');
-  const [palette, setPalette] = useState(0);
+  const focused = useIsFocused();
+  const visible = usePageVisible();
+  const [caption, setCaption] = useState('');
   const [category, setCategory] = useState<PostCategory>('general');
-  const [picked, setPicked] = useState<Picked | null>(null);
+  const [picked, setPicked] = useState<PickedVideo | null>(null);
+  const [poster, setPoster] = useState<Poster>(null);
+  const [durationMs, setDurationMs] = useState<number | null>(null);
   const [stage, setStage] = useState<Stage>('idle');
   const [done, setDone] = useState<Done | null>(null);
-  const [salt, setSalt] = useState(randomSalt);
+  const [serverVideoMax, setServerVideoMax] = useState<number | null>(null);
+  const pickSeq = useRef(0);
 
-  const preview: CardDoc = useMemo(() => ({ v: 1, kind: 'ste-card', ka: text || t('create.textPlaceholder'), en: '', emoji, palette, salt }), [text, emoji, palette, salt, t]);
   const limit = info?.params.limits.postsPerEpoch ?? 20;
   const used = wallet.account && info && wallet.account.usage.epoch === info.epoch ? wallet.account.usage.posts : 0;
+  // the server's own limit when it reports one (never above the app's)
+  const maxBytes = Math.min(MAX_BYTES.video, serverVideoMax ?? MAX_BYTES.video);
 
-  async function pick() {
-    try {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) return toast(t('create.permission'), 'error');
-      const r = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images', 'videos'], quality: 0.85, allowsEditing: false, videoMaxDuration: 60 });
-      if (r.canceled || !r.assets[0]) return;
-      const a = r.assets[0];
-      const kind = a.type === 'video' ? 'video' : 'image';
-      const name = a.fileName ?? a.uri.split('/').pop() ?? kind;
-      const mime = a.mimeType && mediaTypeOfMime(a.mimeType) ? a.mimeType : mimeFromName(name, kind);
-      if (a.fileSize && a.fileSize > MAX_BYTES[kind]) return toast(t('create.tooBig'), 'error');
-      setPicked({ uri: a.uri, mime, kind, width: a.width, height: a.height, name });
-    } catch {
-      toast(t('create.pickFailed'), 'error');
-    }
+  useEffect(() => {
+    let alive = true;
+    backend.server
+      .config()
+      .then((c) => alive && setServerVideoMax(c.uploadLimits?.video ?? c.maxUploadBytes ?? null))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [backend]);
+
+  // object URLs of the picked file and its poster are freed when replaced / on leaving
+  const urls = useRef<{ video?: string; poster?: string }>({});
+  useEffect(
+    () => () => {
+      revoke(urls.current.video);
+      revoke(urls.current.poster);
+    },
+    [],
+  );
+
+  function clearPicked() {
+    pickSeq.current++;
+    revoke(urls.current.video);
+    revoke(urls.current.poster);
+    urls.current = {};
+    setPicked(null);
+    setPoster(null);
+    setDurationMs(null);
+  }
+
+  // called straight from the button press: web file pickers only open inside the user's gesture
+  function choose(from: 'camera' | 'library') {
+    const seq = ++pickSeq.current;
+    pickVideo(from)
+      .then(async (r) => {
+        if (r.kind === 'denied') return toast(t(from === 'camera' ? 'create.cameraPermission' : 'create.permission'), 'error');
+        if (r.kind !== 'picked' || seq !== pickSeq.current) return;
+        const v = r.video;
+        const ok = checkPickedVideo({ type: v.type, mime: v.mime, sizeBytes: v.sizeBytes, durationMs: v.durationMs }, maxBytes);
+        if (!ok.ok) {
+          revoke(v.uri);
+          return toast(t(ok.code === 'TOO_BIG' ? 'create.tooBig' : ok.code === 'TOO_LONG' ? 'create.tooLong' : 'create.notVideo'), 'error');
+        }
+        revoke(urls.current.video);
+        revoke(urls.current.poster);
+        urls.current = { video: v.uri };
+        setPicked(v);
+        setPoster(null);
+        setDurationMs(v.durationMs);
+        // first frame (web) + duration (web pickers do not report it)
+        const p = await videoPoster(v.uri);
+        if (seq !== pickSeq.current) return revoke(p?.uri);
+        if (p) {
+          urls.current.poster = p.uri;
+          setPoster({ jpeg: p.jpeg, uri: p.uri });
+        }
+        const d = v.durationMs ?? p?.durationMs ?? null;
+        setDurationMs(d);
+        if (d !== null && !checkPickedVideo({ type: 'video', durationMs: d }, maxBytes).ok) {
+          clearPicked();
+          toast(t('create.tooLong'), 'error');
+        }
+      })
+      .catch(() => toast(t('create.pickFailed'), 'error'));
   }
 
   async function publish() {
     const blocked = registrationGate(wallet.account, 'post');
     if (blocked) return toast(t(blocked), 'error');
-    if (mode === 'text' && !text.trim()) return toast(t('create.noText'), 'error');
-    if (mode === 'media' && !picked) return toast(t('create.noFile'), 'error');
+    if (!picked) return toast(t('create.noFile'), 'error');
     setStage('uploading');
     try {
-      let bytes: Uint8Array;
-      let mime: string;
-      if (mode === 'text') {
-        bytes = encodeCard({ ka: text.trim(), en: '', emoji, palette, salt });
-        mime = 'text/plain';
-      } else {
-        const p = picked!;
-        bytes = await readPickedFile(p.uri, MAX_BYTES[p.kind]);
-        mime = p.mime;
+      const bytes = await readPickedFile(picked.uri, maxBytes);
+      // MP4 and iPhone .mov are both ISO-BMFF ("ftyp"): the server takes them as video/mp4 and scrubs metadata
+      const mime = videoUploadMime(bytes);
+      if (!mime) {
+        toast(t('create.notVideo'), 'error');
+        return;
       }
       const keys = await wallet.getKeys();
       const up = await backend.server.uploadMedia(keys, bytes, mime);
       // never trust the server blindly: the hash we sign must be the hash of what will be served
       await verifyStoredUpload(backend.server, bytes, up, mime);
+      const text = normalizeCaption(caption);
+      try {
+        await backend.server.setMediaMeta(keys, up.contentHash, {
+          ...(text ? { caption: text } : {}),
+          ...(poster ? { poster: poster.jpeg } : {}),
+          ...(durationMs !== null && durationMs <= VIDEO_MAX_MS + 600 ? { durationMs: Math.max(1, Math.round(durationMs)) } : {}),
+        });
+      } catch (e) {
+        // the very same video was described before (a retried publish): keep that description
+        if (!(e instanceof ServerError && e.code === 'CONFLICT')) throw e;
+      }
       setStage('signing');
       const r = await wallet.send({ type: 'post', contentHash: up.contentHash, mediaRef: up.mediaRef, mediaType: up.mediaType, category, size: up.size });
       if (!r.accepted) {
@@ -109,7 +169,7 @@ export default function Create() {
       setDone({ txId: r.txId, contentHash: up.contentHash, flagged: up.moderation.flagged, score: up.moderation.score });
     } catch (e) {
       const c = errCode(e);
-      toast(c === 'TOO_BIG' ? t('create.tooBig') : errorText(lang, c), 'error');
+      toast(c === 'TOO_BIG' || c === 'PAYLOAD_TOO_LARGE' ? t('create.tooBig') : errorText(lang, c), 'error');
     } finally {
       setStage('idle');
     }
@@ -117,9 +177,8 @@ export default function Create() {
 
   function reset() {
     setDone(null);
-    setText('');
-    setPicked(null);
-    setSalt(randomSalt());
+    setCaption('');
+    clearPicked();
   }
 
   if (done) {
@@ -152,7 +211,7 @@ export default function Create() {
             </Txt>
           </Card>
           <Note icon="info">{t('create.howItWorks')}</Note>
-          <Button title={t('create.another')} icon="plus" onPress={reset} />
+          <Button title={t('create.another')} icon="plus" onPress={reset} testID="create-another" />
           <Button title={t('tab.feed')} kind="secondary" onPress={() => router.navigate('/feed')} />
         </Animated.View>
       </Screen>
@@ -160,6 +219,8 @@ export default function Create() {
   }
 
   const busy = stage !== 'idle';
+  const capLen = captionLength(caption);
+  const shownCaption = normalizeCaption(caption);
   return (
     <Screen
       footer={
@@ -168,7 +229,7 @@ export default function Create() {
           icon="send"
           onPress={publish}
           loading={busy}
-          disabled={used >= limit}
+          disabled={used >= limit || !picked}
           testID="publish"
         />
       }
@@ -180,120 +241,85 @@ export default function Create() {
             {used}/{limit}
           </Txt>
         </View>
-        <Segmented
-          options={[
-            { key: 'text', label: t('create.text') },
-            { key: 'media', label: t('create.photo') },
-          ]}
-          value={mode}
-          onChange={setMode}
-        />
 
-        {mode === 'text' ? (
-          <>
-            <View style={{ height: 300, borderRadius: radius.xl, overflow: 'hidden', borderWidth: 1, borderColor: colors.lineSoft }}>
-              <CardArt doc={preview} contentHash={'0'.repeat(64)} />
-              <View style={{ position: 'absolute', right: 12, bottom: 10, backgroundColor: 'rgba(0,0,0,0.35)', borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
-                <Txt v="small" color={colors.text}>
-                  {text.length}/{CARD_TEXT_MAX}
+        {picked ? (
+          <View style={styles.preview} testID="create-preview">
+            {poster ? <Image source={{ uri: poster.uri }} style={StyleSheet.absoluteFill} contentFit="cover" transition={0} /> : null}
+            <VideoSurface source={{ uri: picked.uri }} playing={focused && visible && !busy} muted retryKey={0} />
+            <LinearGradient colors={['rgba(6,7,10,0)', 'rgba(6,7,10,0.75)']} style={styles.previewShade} pointerEvents="none" />
+            {shownCaption ? (
+              <Txt v="body" numberOfLines={3} style={styles.previewCaption}>
+                {shownCaption}
+              </Txt>
+            ) : null}
+            <View style={styles.previewTop} pointerEvents="box-none">
+              <View style={styles.pill}>
+                <Icon name="volumeOff" size={13} color={colors.text} filled />
+                <Txt v="num" style={{ fontSize: 12, lineHeight: 16 }} color={colors.text} testID="create-duration">
+                  {durationMs !== null ? fmtClipDuration(durationMs) : '…'}
                 </Txt>
               </View>
+              <Pressable
+                onPress={clearPicked}
+                disabled={busy}
+                accessibilityRole="button"
+                accessibilityLabel={t('create.remove')}
+                testID="create-remove"
+                style={styles.round}
+              >
+                <Icon name="x" size={18} />
+              </Pressable>
             </View>
-            <TextInput
-              testID="create-text"
-              value={text}
-              onChangeText={(s) => setText(s.slice(0, CARD_TEXT_MAX))}
-              placeholder={t('create.textPlaceholder')}
-              placeholderTextColor={colors.textMute}
-              selectionColor={colors.gold}
-              multiline
-              maxLength={CARD_TEXT_MAX}
-              style={{
-                minHeight: 88,
+          </View>
+        ) : (
+          <View style={styles.empty}>
+            <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: colors.goldSoft, alignItems: 'center', justifyContent: 'center' }}>
+              <Icon name="video" size={30} color={colors.gold} />
+            </View>
+            <Txt v="bodyStrong" center>
+              {t('create.videoOnly')}
+            </Txt>
+            <Txt v="small" color={colors.textMute} center>
+              {t('create.limits', { mb: Math.floor(maxBytes / (1024 * 1024)) })}
+            </Txt>
+            <View style={{ flexDirection: 'row', gap: space.sm, alignSelf: 'stretch', marginTop: space.sm }}>
+              <Button title={t('create.record')} icon="camera" onPress={() => choose('camera')} style={{ flex: 1 }} testID="record-video" />
+              <Button title={t('create.library')} icon="video" kind="secondary" onPress={() => choose('library')} style={{ flex: 1 }} testID="pick-video" />
+            </View>
+          </View>
+        )}
+
+        <View>
+          <TextInput
+            testID="create-caption"
+            value={caption}
+            onChangeText={(s) => setCaption(clipCaptionInput(s))}
+            placeholder={t('create.captionPlaceholder')}
+            placeholderTextColor={colors.textMute}
+            selectionColor={colors.gold}
+            maxLength={CAPTION_MAX * 2}
+            multiline
+            style={
+              {
+                minHeight: 64,
                 borderRadius: radius.md,
                 backgroundColor: colors.bgElevated,
                 borderWidth: 1,
                 borderColor: colors.line,
                 color: colors.text,
                 padding: space.md,
+                paddingRight: 64,
                 fontFamily: fonts.ka,
                 fontSize: 16,
                 textAlignVertical: 'top',
                 outlineStyle: 'none',
-              } as object}
-            />
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-              {EMOJIS.map((e) => (
-                <Pressable
-                  key={e}
-                  onPress={() => setEmoji(e)}
-                  accessibilityRole="button"
-                  style={{
-                    width: 44,
-                    height: 44,
-                    borderRadius: 22,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    backgroundColor: e === emoji ? colors.goldSoft : colors.bgElevated,
-                    borderWidth: 1.5,
-                    borderColor: e === emoji ? colors.gold : colors.lineSoft,
-                  }}
-                >
-                  <Txt v="h3">{e}</Txt>
-                </Pressable>
-              ))}
-            </ScrollView>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10, paddingVertical: 2 }}>
-              {PALETTES.map((p, i) => (
-                <Pressable
-                  key={i}
-                  onPress={() => setPalette(i)}
-                  accessibilityRole="button"
-                  accessibilityLabel={'palette ' + (i + 1)}
-                  style={{ width: 36, height: 36, borderRadius: 18, borderWidth: 2, borderColor: i === palette ? colors.gold : 'transparent', padding: 2 }}
-                >
-                  <View style={{ flex: 1, borderRadius: 16, backgroundColor: p[1], borderWidth: 6, borderColor: p[0] }} />
-                </Pressable>
-              ))}
-            </ScrollView>
-          </>
-        ) : (
-          <Pressable
-            onPress={pick}
-            testID="pick-media"
-            style={{
-              height: 300,
-              borderRadius: radius.xl,
-              borderWidth: 1.5,
-              borderStyle: picked ? 'solid' : 'dashed',
-              borderColor: picked ? colors.lineSoft : colors.line,
-              backgroundColor: colors.bgElevated,
-              overflow: 'hidden',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: space.sm,
-            }}
-          >
-            {picked?.kind === 'image' ? (
-              <Image source={{ uri: picked.uri }} style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 }} contentFit="cover" />
-            ) : picked?.kind === 'video' ? (
-              <>
-                <Icon name="image" size={40} color={colors.gold} />
-                <Txt v="bodyStrong">{picked.name}</Txt>
-              </>
-            ) : (
-              <>
-                <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: colors.goldSoft, alignItems: 'center', justifyContent: 'center' }}>
-                  <Icon name="image" size={30} color={colors.gold} />
-                </View>
-                <Txt v="bodyStrong">{t('create.pick')}</Txt>
-                <Txt v="small" color={colors.textMute}>
-                  JPG · PNG · WebP · MP4 — ≤ 10 / 50 MB
-                </Txt>
-              </>
-            )}
-          </Pressable>
-        )}
+              } as object
+            }
+          />
+          <Txt v="small" color={capLen >= CAPTION_MAX ? colors.like : colors.textMute} style={{ position: 'absolute', right: 12, bottom: 8 }} testID="caption-count">
+            {capLen}/{CAPTION_MAX}
+          </Txt>
+        </View>
 
         <SectionTitle>{t('create.category')}</SectionTitle>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: -space.sm }}>
@@ -305,6 +331,7 @@ export default function Create() {
                 onPress={() => setCategory(c)}
                 accessibilityRole="button"
                 accessibilityState={{ selected: on }}
+                testID={'cat-' + c}
                 style={{
                   paddingHorizontal: 14,
                   paddingVertical: 8,
@@ -327,3 +354,35 @@ export default function Create() {
     </Screen>
   );
 }
+
+const styles = StyleSheet.create({
+  preview: { height: PREVIEW_H, borderRadius: radius.xl, overflow: 'hidden', backgroundColor: '#0A0B0E', borderWidth: 1, borderColor: colors.lineSoft },
+  previewShade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 150 },
+  previewCaption: {
+    position: 'absolute',
+    left: space.lg,
+    right: space.lg,
+    bottom: space.lg,
+    fontSize: 15,
+    lineHeight: 21,
+    color: colors.text,
+    textShadowColor: 'rgba(0,0,0,0.7)',
+    textShadowRadius: 8,
+    textShadowOffset: { width: 0, height: 1 },
+  },
+  previewTop: { position: 'absolute', top: 10, left: 10, right: 10, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  pill: { flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: 'rgba(8,9,12,0.6)', borderRadius: radius.pill, paddingHorizontal: 9, paddingVertical: 4 },
+  round: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(8,9,12,0.6)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
+  empty: {
+    minHeight: 300,
+    borderRadius: radius.xl,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: colors.line,
+    backgroundColor: colors.bgElevated,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: space.sm,
+    padding: space.lg,
+  },
+});
