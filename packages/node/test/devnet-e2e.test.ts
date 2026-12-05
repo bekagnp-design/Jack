@@ -126,7 +126,12 @@ describe('devnet e2e (multi-process)', () => {
     rpc = clients.get('rpc') as RpcClient;
     registrar = readKeyFile(layout.keys.registrar).keys;
     await until('height 3 on the RPC node', async () => (await height(rpc)) >= 3, 60_000, allLogs);
-  }, 90_000);
+    // every process must be up and serving RPC before the tests start: on a loaded CI runner a
+    // validator can come up seconds after the other three (which already make a quorum)
+    for (const n of layout.nodes) {
+      await until(`${n.name} serving RPC`, async () => (await height(clients.get(n.name)!)) >= 1, 60_000, () => logsOf(n.name));
+    }
+  }, 150_000);
 
   afterAll(async () => {
     for (const r of running.values()) r.proc.kill('SIGTERM');
@@ -199,9 +204,11 @@ describe('devnet e2e (multi-process)', () => {
 
   it('pays the epoch: validators earn mined STE (no premine)', async () => {
     await until('epoch 0 result', async () => (await rpc.call('ste_getEpochResult', { epoch: 0 })) ?? undefined, 60_000, allLogs);
-    const v0 = layout.nodes[0]!;
-    const acct = await rpc.call('ste_getAccount', { address: v0.address });
-    expect(BigInt(acct.balance)).toBeGreaterThan(0n);
+    // validators are paid by the precommit signatures they contributed; one that started late may
+    // have signed nothing in epoch 0, so check the validators together, not one fixed validator
+    const validators = layout.nodes.filter((n) => n.name.startsWith('validator-'));
+    const balances = await Promise.all(validators.map(async (n) => BigInt((await rpc.call('ste_getAccount', { address: n.address })).balance)));
+    expect(balances.reduce((a, b) => a + b, 0n)).toBeGreaterThan(0n);
     const supply = await rpc.call('ste_getSupply', {});
     expect(supply.allocations).toEqual([]);
   }, 90_000);
@@ -212,10 +219,19 @@ describe('devnet e2e (multi-process)', () => {
     await new Promise((r) => victim.proc.once('exit', r));
     const h0 = await height(rpc);
     // 3 of 4 validators are a quorum: blocks keep coming, transactions still get in
-    const v0keys = readKeyFile(layout.keys.validators[0]!).keys;
-    // validator-0 is not necessarily the first in sorted order; use its key file
+    // pay from the richest surviving validator (any one of them may have earned little in epoch 0)
+    const payers = await Promise.all(
+      layout.keys.validators.map(async (file) => {
+        const keys = readKeyFile(file).keys;
+        const address = addressFromPubKey(keys.pubKey);
+        const acct = await rpc.call('ste_getAccount', { address });
+        return { keys, address, available: BigInt(acct.balance) };
+      }),
+    );
+    const payer = payers.filter((p) => p.address !== victim.node.address).sort((a, b) => (b.available > a.available ? 1 : b.available < a.available ? -1 : 0))[0]!;
+    expect(payer.available).toBeGreaterThan(1n * STE + 10n ** 8n);
     const to = addressFromPubKey(users[0]!.pubKey);
-    const tId = await send(v0keys, { type: 'transfer', to, amount: 1n * STE, memo: 'e2e' });
+    const tId = await send(payer.keys, { type: 'transfer', to, amount: 1n * STE, memo: 'e2e' });
     await included(tId);
     await until('chain progress without validator-3', async () => (await height(rpc)) >= h0 + 8, 60_000, allLogs);
     const bal = await rpc.call('ste_getAccount', { address: to });
