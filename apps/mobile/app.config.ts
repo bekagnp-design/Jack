@@ -42,6 +42,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       name: 'Scroll to Earn (testnet)',
       backgroundColor: BG,
       themeColor: BG,
+      lang: 'ka',
     },
     plugins: [
       'expo-router',

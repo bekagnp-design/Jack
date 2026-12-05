@@ -1,18 +1,20 @@
-// Profile: identity, stats, my posts (from my own post txs, so hidden/removed ones show too), my reports,
-// links to community moderation and settings.
+// Profile: identity, stats, three grids (my posts — from my own post txs, so hidden/removed ones show too —,
+// posts I liked, my private bookmarks), my reports, links to community moderation and settings.
 import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { Icon, type IconName } from '@/components/Icon';
-import { PostMedia } from '@/components/PostMedia';
-import { Avatar, Card, Note, Pill, Screen, SectionTitle, Txt } from '@/components/ui';
+import { PostThumb } from '@/components/PostThumb';
+import { Avatar, Card, Note, Pill, Screen, Segmented, SectionTitle, Txt } from '@/components/ui';
 import type { PostJson, TxLookupJson } from '@/lib/chain/types';
 import { fmtInt, shortAddr } from '@/lib/format';
 import type { MessageKey } from '@/lib/i18n';
+import { likedPostIds } from '@/lib/likedPosts';
+import { useBookmarks } from '@/state/bookmarks';
 import { useChain } from '@/state/chain';
 import { useSettings } from '@/state/settings';
 import { useWallet } from '@/state/wallet';
-import { colors, radius, space } from '@/theme';
+import { colors, space } from '@/theme';
 
 interface MyReport {
   txId: string;
@@ -54,10 +56,20 @@ function LinkRow({ icon, title, sub, onPress, testID }: { icon: IconName; title:
 
 const STATUS_COLOR = { visible: colors.ok, hidden: colors.like, removed: colors.danger } as const;
 
+type GridTab = 'posts' | 'liked' | 'saved';
+
+function Grid({ children }: { children: React.ReactNode }) {
+  return <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{children}</View>;
+}
+
 export default function Profile() {
   const { t } = useSettings();
   const { backend, info, height } = useChain();
-  const { address, account, pub } = useWallet();
+  const { address, account, pub, myVotes } = useWallet();
+  const bookmarks = useBookmarks();
+  const [tab, setTab] = useState<GridTab>('posts');
+  /** fresh chain data of liked / saved posts */
+  const [byId, setById] = useState<ReadonlyMap<string, PostJson>>(() => new Map());
   const [txs, setTxs] = useState<TxLookupJson[] | null>(null);
   const [posts, setPosts] = useState<PostJson[]>([]);
   const [reports, setReports] = useState<MyReport[]>([]);
@@ -98,6 +110,31 @@ export default function Profile() {
       alive = false;
     };
   }, [backend, txs]);
+
+  // liked: my vote txs (dir 1) + this session's likes; saved: the device's bookmarks
+  const likedIds = useMemo(() => (txs ? likedPostIds(txs, myVotes) : likedPostIds([], myVotes)), [txs, myVotes]);
+  const savedIds = useMemo(() => bookmarks.list.map((b) => b.id), [bookmarks.list]);
+  const wanted = tab === 'liked' ? likedIds : tab === 'saved' ? savedIds : null;
+  const wantedKey = wanted ? wanted.join(',') : '';
+  useEffect(() => {
+    if (!wanted || wanted.length === 0) return;
+    let alive = true;
+    Promise.all(wanted.slice(0, 60).map((postId) => backend.chain.call('ste_getPost', { postId }).catch(() => null))).then((res) => {
+      if (!alive) return;
+      const fresh = new Map(res.filter((p): p is PostJson => !!p).map((p) => [p.id, p]));
+      setById((prev) => new Map([...prev, ...fresh]));
+      if (tab === 'saved') bookmarks.refresh(fresh);
+    });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backend, tab, wantedKey, tick]);
+  const likedPosts = likedIds.flatMap((pid) => (byId.has(pid) ? [byId.get(pid)!] : []));
+  const savedPosts = bookmarks.list.flatMap((b) => {
+    const p = byId.get(b.id) ?? b.post;
+    return p ? [p] : [];
+  });
 
   const totalLikes = useMemo(() => posts.reduce((s, p) => s + p.likes, 0), [posts]);
   const today = account && info && account.usage.epoch === info.epoch ? account.usage : null;
@@ -151,46 +188,54 @@ export default function Profile() {
           <Stat value={fmtInt(posts.length)} label={t('profile.postsCount')} />
         </Card>
 
-        <SectionTitle right={<Txt v="small">{posts.length}</Txt>}>{t('profile.myPosts')}</SectionTitle>
-        {posts.length === 0 ? (
-          <Pressable onPress={() => router.navigate('/create')}>
-            <Note icon="plus">{txs === null ? t('loading') : t('profile.noPosts')}</Note>
-          </Pressable>
-        ) : (
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            {posts.map((p) => (
-              <View key={p.id} style={{ width: '31.8%', aspectRatio: 0.72, borderRadius: radius.md, overflow: 'hidden', backgroundColor: colors.bgElevated }}>
-                <PostMedia contentHash={p.contentHash} mediaType={p.mediaType} active={false} compact />
-                <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, padding: 6, backgroundColor: 'rgba(6,7,10,0.6)', flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                  <Icon name="heart" size={12} color={colors.like} />
-                  <Txt v="small" style={{ fontSize: 11 }}>
-                    {p.likes}
-                  </Txt>
-                  <Icon name="x" size={12} color={colors.dislike} />
-                  <Txt v="small" style={{ fontSize: 11 }}>
-                    {p.dislikes}
-                  </Txt>
-                  <View style={{ flex: 1 }} />
-                  <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: STATUS_COLOR[p.status] }} />
-                </View>
-                {p.finalRank !== null ? (
-                  <View style={{ position: 'absolute', top: 6, left: 6, backgroundColor: colors.gold, borderRadius: radius.pill, paddingHorizontal: 7, paddingVertical: 1 }}>
-                    <Txt v="num" color="#16130A" style={{ fontSize: 11 }}>
-                      #{p.finalRank}
-                    </Txt>
-                  </View>
-                ) : null}
-                {p.status !== 'visible' ? (
-                  <View style={{ position: 'absolute', top: 6, right: 6, backgroundColor: colors.overlay, borderRadius: radius.pill, paddingHorizontal: 6, paddingVertical: 1 }}>
-                    <Txt v="small" style={{ fontSize: 10 }} color={STATUS_COLOR[p.status]}>
-                      {t(('post.status.' + p.status) as MessageKey)}
-                    </Txt>
-                  </View>
-                ) : null}
-              </View>
-            ))}
-          </View>
-        )}
+        <View style={{ marginTop: space.lg, gap: space.md }}>
+          <Segmented<GridTab>
+            role="tab"
+            value={tab}
+            onChange={setTab}
+            options={[
+              { key: 'posts', label: t('profile.tab.posts'), testID: 'profile-tab-posts' },
+              { key: 'liked', label: t('profile.tab.liked'), testID: 'profile-tab-liked' },
+              { key: 'saved', label: t('profile.tab.saved'), testID: 'profile-tab-saved' },
+            ]}
+          />
+          {tab === 'posts' ? (
+            posts.length === 0 ? (
+              <Pressable onPress={() => router.navigate('/create')} accessibilityRole="button">
+                <Note icon="plus">{txs === null ? t('loading') : t('profile.noPosts')}</Note>
+              </Pressable>
+            ) : (
+              <Grid>
+                {posts.map((p, i) => (
+                  <PostThumb key={p.id} post={p} showStatus saved={bookmarks.ids.has(p.id)} testID={'thumb-posts-' + i} />
+                ))}
+              </Grid>
+            )
+          ) : tab === 'liked' ? (
+            likedPosts.length === 0 ? (
+              <Note icon="heart">{txs === null || (likedIds.length > 0 && byId.size === 0) ? t('loading') : t('profile.noLiked')}</Note>
+            ) : (
+              <Grid>
+                {likedPosts.map((p, i) => (
+                  <PostThumb key={p.id} post={p} saved={bookmarks.ids.has(p.id)} testID={'thumb-liked-' + i} />
+                ))}
+              </Grid>
+            )
+          ) : (
+            <>
+              <Note icon="lock">{t('profile.savedPrivate')}</Note>
+              {savedPosts.length === 0 ? (
+                <Note icon="bookmark">{bookmarks.loaded ? t('profile.noSaved') : t('loading')}</Note>
+              ) : (
+                <Grid>
+                  {savedPosts.map((p, i) => (
+                    <PostThumb key={p.id} post={p} saved testID={'thumb-saved-' + i} />
+                  ))}
+                </Grid>
+              )}
+            </>
+          )}
+        </View>
 
         <SectionTitle>{t('profile.reports')}</SectionTitle>
         {reports.length === 0 ? (

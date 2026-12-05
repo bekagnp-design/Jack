@@ -14,12 +14,15 @@ import { View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ToastHost } from '@/components/Toast';
+import { fixPwaLinks } from '@/lib/platform/pwa';
+import { BookmarksProvider } from '@/state/bookmarks';
 import { ChainProvider } from '@/state/chain';
 import { SettingsProvider, useSettings } from '@/state/settings';
 import { WalletProvider } from '@/state/wallet';
 import { colors } from '@/theme';
 
 SplashScreen.preventAutoHideAsync().catch(() => undefined);
+fixPwaLinks();
 
 const navTheme = {
   ...DarkTheme,
@@ -31,7 +34,9 @@ function Providers({ children }: { children: React.ReactNode }) {
   if (!loaded) return <View style={{ flex: 1, backgroundColor: colors.bg }} />;
   return (
     <ChainProvider>
-      <WalletProvider>{children}</WalletProvider>
+      <WalletProvider>
+        <BookmarksProvider>{children}</BookmarksProvider>
+      </WalletProvider>
     </ChainProvider>
   );
 }
@@ -68,6 +73,7 @@ export default function RootLayout() {
                 <Stack.Screen name="cases" options={{ animation: 'slide_from_right' }} />
                 <Stack.Screen name="settings" options={{ animation: 'slide_from_right' }} />
                 <Stack.Screen name="backup" options={{ animation: 'slide_from_right' }} />
+                <Stack.Screen name="post/[id]" options={{ animation: 'slide_from_bottom' }} />
               </Stack>
               <ToastHost />
             </Providers>

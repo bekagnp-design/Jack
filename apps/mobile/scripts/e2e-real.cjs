@@ -397,6 +397,15 @@ async function main() {
     await shot(D.page, 'demo-feed', 1500);
     await tid(D.page, 'btn-like').click();
     await sleep(1500);
+    // private bookmark: saved on the device only, listed under profile > saved
+    await tid(D.page, 'btn-save').click();
+    await D.page.waitForFunction(() => /შენახულია|Saved/.test(document.body.innerText), null, { timeout: 5000 });
+    await tid(D.page, 'tab-profile').click();
+    await tid(D.page, 'profile-tab-saved').click();
+    await tid(D.page, 'thumb-saved-0').waitFor({ timeout: 10000 });
+    await tid(D.page, 'profile-tab-liked').click();
+    await tid(D.page, 'thumb-liked-0').waitFor({ timeout: 15000 });
+    await shot(D.page, 'demo-profile-liked', 800);
     await tid(D.page, 'tab-rewards').click();
     await tid(D.page, 'epoch-countdown').waitFor();
     await shot(D.page, 'demo-rewards', 1500);

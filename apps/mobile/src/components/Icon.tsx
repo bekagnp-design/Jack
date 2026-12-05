@@ -33,10 +33,15 @@ export type IconName =
   | 'eye'
   | 'fingerprint'
   | 'layers'
-  | 'up';
+  | 'up'
+  | 'bookmark'
+  | 'share'
+  | 'grid';
 
-export function Icon({ name, size = 22, color = colors.text, stroke = 2 }: { name: IconName; size?: number; color?: string; stroke?: number }) {
+/** `filled` paints the closed shapes (heart, thumbs-down, bookmark) with the stroke color: the "on" state. */
+export function Icon({ name, size = 22, color = colors.text, stroke = 2, filled = false }: { name: IconName; size?: number; color?: string; stroke?: number; filled?: boolean }) {
   const p = { stroke: color, strokeWidth: stroke, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, fill: 'none' };
+  const f = filled ? { ...p, fill: color } : p;
   let body: React.ReactNode;
   switch (name) {
     case 'feed':
@@ -152,10 +157,37 @@ export function Icon({ name, size = 22, color = colors.text, stroke = 2 }: { nam
       body = <Polyline points="9 18 15 12 9 6" {...p} />;
       break;
     case 'heart':
-      body = <Path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8z" {...p} />;
+      body = <Path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8z" {...f} />;
       break;
     case 'down':
-      body = <Path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.7a2 2 0 0 0-2 1.7l-1.4 9a2 2 0 0 0 2 2.3zM17 2h2.7A2.3 2.3 0 0 1 22 4v7a2.3 2.3 0 0 1-2.3 2H17" {...p} />;
+      body = (
+        <>
+          <Path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.7a2 2 0 0 0-2 1.7l-1.4 9a2 2 0 0 0 2 2.3z" {...f} />
+          <Path d="M17 2h2.7A2.3 2.3 0 0 1 22 4v7a2.3 2.3 0 0 1-2.3 2H17" {...f} />
+        </>
+      );
+      break;
+    case 'bookmark':
+      body = <Path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" {...f} />;
+      break;
+    case 'share':
+      body = (
+        <>
+          <Path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7" {...p} />
+          <Polyline points="16 6 12 2 8 6" {...p} />
+          <Line x1="12" y1="2" x2="12" y2="15" {...p} />
+        </>
+      );
+      break;
+    case 'grid':
+      body = (
+        <>
+          <Rect x="3" y="3" width="7" height="7" rx="1.5" {...p} />
+          <Rect x="14" y="3" width="7" height="7" rx="1.5" {...p} />
+          <Rect x="3" y="14" width="7" height="7" rx="1.5" {...p} />
+          <Rect x="14" y="14" width="7" height="7" rx="1.5" {...p} />
+        </>
+      );
       break;
     case 'clock':
       body = (

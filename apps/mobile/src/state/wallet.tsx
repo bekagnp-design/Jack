@@ -44,7 +44,9 @@ interface WalletCtx {
   demoRegister(): Promise<boolean>;
   /** posts I voted on in this session (plus those found in my tx history) */
   voted: Set<string>;
-  markVoted(postId: string): void;
+  /** direction of my votes that I know of (this session + my tx history): 1 = like, -1 = dislike */
+  myVotes: ReadonlyMap<string, 1 | -1>;
+  markVoted(postId: string, dir?: 1 | -1): void;
   /** posts I reported in this session: dropped from my feed */
   hidden: Set<string>;
   hidePost(postId: string): void;
@@ -62,6 +64,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const [refreshTick, setRefreshTick] = useState(0);
   const [voted, setVoted] = useState<Set<string>>(() => new Set());
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
+  const [myVotes, setMyVotes] = useState<ReadonlyMap<string, 1 | -1>>(() => new Map());
   const keysRef = useRef<KeyPair | null>(null);
   const unlocking = useRef<Promise<KeyPair> | null>(null);
   const reRegistering = useRef(false);
@@ -155,13 +158,14 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     [backend, getKeys, info],
   );
 
-  const markVoted = useCallback((postId: string) => {
+  const markVoted = useCallback((postId: string, dir?: 1 | -1) => {
     setVoted((prev) => {
       if (prev.has(postId)) return prev;
       const n = new Set(prev);
       n.add(postId);
       return n;
     });
+    if (dir) setMyVotes((prev) => (prev.get(postId) === dir ? prev : new Map(prev).set(postId, dir)));
   }, []);
 
   const hidePost = useCallback((postId: string) => {
@@ -187,8 +191,10 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     backend.chain
       .call('ste_getAccountTxs', { address: pub.address, limit: 100 })
       .then((txs) => {
+        const votes = txs.flatMap((x) => (x.stx.tx.type === 'vote' && x.receipt.ok ? [[x.stx.tx.postId, x.stx.tx.dir] as const] : []));
         const ids = txs.flatMap((x) => (x.stx.tx.type === 'vote' ? [x.stx.tx.postId] : []));
         if (ids.length) setVoted((prev) => new Set([...prev, ...ids]));
+        if (votes.length) setMyVotes((prev) => new Map([...votes, ...prev]));
       })
       .catch(() => undefined);
   }, [backend, pub, ready]);
@@ -239,11 +245,12 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       refreshAccount: () => setRefreshTick((x) => x + 1),
       demoRegister,
       voted,
+      myVotes,
       markVoted,
       hidden,
       hidePost,
     }),
-    [loading, pub, account, unlocked, getKeys, lock, create, restore, wipe, markBackedUp, send, voted, markVoted, hidden, hidePost, demoRegister],
+    [loading, pub, account, unlocked, getKeys, lock, create, restore, wipe, markBackedUp, send, voted, myVotes, markVoted, hidden, hidePost, demoRegister],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

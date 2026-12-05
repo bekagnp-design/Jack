@@ -40,6 +40,15 @@ function trimDec(n: number): string {
   return n.toFixed(n >= 100 ? 0 : 1).replace(/\.0$/, '');
 }
 
+/** Short count for the post rail: 999, 1.2K, 12K, 3.4M (never negative, never NaN). */
+export function fmtCount(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  const v = Math.floor(n);
+  if (v < 1000) return String(v);
+  if (v < 1_000_000) return (v < 10_000 ? (Math.floor(v / 100) / 10).toFixed(1) : String(Math.floor(v / 1000))).replace(/\.0$/, '') + 'K';
+  return (v < 10_000_000 ? (Math.floor(v / 100_000) / 10).toFixed(1) : String(Math.floor(v / 1_000_000))).replace(/\.0$/, '') + 'M';
+}
+
 /** Integer with thousands separators. */
 export function fmtInt(n: number): string {
   if (!Number.isFinite(n)) return '—';

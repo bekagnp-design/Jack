@@ -2,13 +2,17 @@ import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 import Animated, { FadeIn, useAnimatedStyle, useSharedValue, withSequence, withTiming, Easing } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { BalancePill } from '@/components/BalancePill';
 import { Logo } from '@/components/Brand';
+import { HeartBurst } from '@/components/HeartBurst';
+import { InstallHint } from '@/components/InstallHint';
 import { Icon } from '@/components/Icon';
-import { SwipeDeck, type DeckHandle, type SwipeDir } from '@/components/SwipeDeck';
+import { PostRail, RAIL_GUTTER } from '@/components/PostRail';
+import { SwipeDeck, type DeckHandle, type RenderRail, type SwipeDir } from '@/components/SwipeDeck';
 import { toast } from '@/components/Toast';
 import { Button, Txt } from '@/components/ui';
 import type { PostJson } from '@/lib/chain/types';
@@ -23,6 +27,9 @@ import { useSettings } from '@/state/settings';
 import { useWallet } from '@/state/wallet';
 import { colors, MAX_WIDTH, radius, space } from '@/theme';
 
+/** height of the floating header row (below the safe-area top inset) */
+const HEADER_H = 54;
+
 function Burst({ id, dir, onDone }: { id: number; dir: 'like' | 'dislike'; onDone: (id: number) => void }) {
   const { t } = useSettings();
   const y = useSharedValue(0);
@@ -36,7 +43,7 @@ function Burst({ id, dir, onDone }: { id: number; dir: 'like' | 'dislike'; onDon
   const st = useAnimatedStyle(() => ({ opacity: o.value, transform: [{ translateY: y.value }, { scale: s.value }] }));
   const c = dir === 'like' ? colors.like : colors.dislike;
   return (
-    <Animated.View pointerEvents="none" style={[{ position: 'absolute', alignSelf: 'center', bottom: 120, alignItems: 'center' }, st]}>
+    <Animated.View pointerEvents="none" style={[{ position: 'absolute', left: 0, right: RAIL_GUTTER, bottom: 190, alignItems: 'center' }, st]}>
       <Txt v="numXl" color={colors.gold} style={{ textShadowColor: 'rgba(0,0,0,0.6)', textShadowRadius: 14 }}>
         +1
       </Txt>
@@ -44,37 +51,6 @@ function Burst({ id, dir, onDone }: { id: number; dir: 'like' | 'dislike'; onDon
         {t('pointOne')}
       </Txt>
     </Animated.View>
-  );
-}
-
-function RoundBtn({ icon, color, size = 64, onPress, label, testID, disabled }: { icon: 'x' | 'heart' | 'up'; color: string; size?: number; onPress: () => void; label: string; testID?: string; disabled?: boolean }) {
-  return (
-    <Pressable
-      testID={testID}
-      onPress={onPress}
-      disabled={disabled}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled: !!disabled }}
-      style={({ pressed }) => ({
-        opacity: disabled ? 0.35 : 1,
-        width: size,
-        height: size,
-        borderRadius: size / 2,
-        backgroundColor: colors.bgElevated,
-        borderWidth: 1.5,
-        borderColor: color + '66',
-        alignItems: 'center',
-        justifyContent: 'center',
-        transform: [{ scale: pressed ? 0.92 : 1 }],
-        shadowColor: color,
-        shadowOpacity: 0.25,
-        shadowRadius: 14,
-        shadowOffset: { width: 0, height: 4 },
-      })}
-    >
-      <Icon name={icon} size={size * 0.42} color={color} stroke={2.6} />
-    </Pressable>
   );
 }
 
@@ -87,6 +63,7 @@ export default function Feed() {
   const [queue, setQueue] = useState<PostJson[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [bursts, setBursts] = useState<{ id: number; dir: 'like' | 'dislike' }[]>([]);
+  const [hearts, setHearts] = useState<{ id: number; x: number; y: number }[]>([]);
   const seen = useRef(new Set<string>());
   const deck = useRef<DeckHandle>(null);
   const burstSeq = useRef(0);
@@ -125,6 +102,35 @@ export default function Feed() {
   }, [account, t]);
 
   const removeBurst = useCallback((id: number) => setBursts((b) => b.filter((x) => x.id !== id)), []);
+  const removeHeart = useCallback((id: number) => setHearts((h) => h.filter((x) => x.id !== id)), []);
+
+  // double-tap = like: a big heart where the finger was, then the card leaves to the right like a swipe
+  const onDoubleTap = useCallback(
+    (_post: PostJson, x: number, y: number) => {
+      if (!canVote()) return;
+      const id = ++burstSeq.current;
+      setHearts((h) => [...h.slice(-2), { id, x, y }]);
+      if (Platform.OS !== 'web') void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      setTimeout(() => deck.current?.fly('like'), 380);
+    },
+    [canVote],
+  );
+
+  const renderRail = useCallback<RenderRail>(
+    (post, interactive) => (
+      <PostRail
+        post={post}
+        myVote={null}
+        likes={post.likes}
+        dislikes={post.dislikes}
+        onLike={() => deck.current?.fly('like')}
+        onDislike={() => deck.current?.fly('dislike')}
+        onSkip={() => deck.current?.fly('skip')}
+        interactive={interactive}
+      />
+    ),
+    [],
+  );
 
   const onSwiped = useCallback(
     (dir: SwipeDir, post: PostJson) => {
@@ -140,7 +146,8 @@ export default function Feed() {
             toast(t('feed.voteFailed', { code: errorText(lang, r.code) }), 'error');
             return;
           }
-          // +1 only once the vote was actually accepted
+          // +1 (and "liked" in the profile) only once the vote was actually accepted
+          wallet.markVoted(post.id, dir === 'like' ? 1 : -1);
           const id = ++burstSeq.current;
           setBursts((b) => [...b.slice(-3), { id, dir }]);
         })
@@ -149,8 +156,9 @@ export default function Feed() {
     [wallet, t, lang],
   );
 
+  const headerH = insets.top + HEADER_H;
   const empty = (
-    <Animated.View entering={FadeIn} style={{ flex: 1, borderRadius: radius.xl, backgroundColor: colors.bgElevated, alignItems: 'center', justifyContent: 'center', padding: space.xl, gap: space.md, borderWidth: 1, borderColor: colors.lineSoft }}>
+    <Animated.View entering={FadeIn} style={{ flex: 1, marginTop: headerH + 4, marginHorizontal: 10, marginBottom: 10, borderRadius: radius.xl, backgroundColor: colors.bgElevated, alignItems: 'center', justifyContent: 'center', padding: space.xl, gap: space.md, borderWidth: 1, borderColor: colors.lineSoft }}>
       <View style={{ width: 76, height: 76, borderRadius: 38, backgroundColor: colors.goldSoft, alignItems: 'center', justifyContent: 'center' }}>
         <Icon name="check" size={36} color={colors.gold} stroke={2.4} />
       </View>
@@ -169,32 +177,38 @@ export default function Feed() {
   );
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.bg, paddingTop: insets.top }}>
-      <View style={{ width: '100%', maxWidth: MAX_WIDTH, alignSelf: 'center', flex: 1 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: space.lg, height: 54 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-            <Logo size={30} />
-            {clock ? (
-              <Pressable onPress={() => router.push('/rewards')} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.bgElevated, borderRadius: radius.pill, paddingHorizontal: 10, paddingVertical: 5, borderWidth: 1, borderColor: colors.lineSoft }}>
-                <Icon name="clock" size={14} color={colors.textDim} />
-                <Txt v="num" style={{ fontSize: 13 }} color={colors.textDim}>
-                  {t('rewards.epoch', { n: clock.epoch + 1 })} · {fmtCountdown(clock.msLeft)}
-                </Txt>
-              </Pressable>
-            ) : null}
+    <View style={{ flex: 1, backgroundColor: colors.bg }}>
+      <View style={{ width: '100%', maxWidth: MAX_WIDTH, alignSelf: 'center', flex: 1, overflow: 'hidden' }}>
+        {/* the post fills the whole screen; the header floats over it */}
+        <SwipeDeck ref={deck} posts={queue} onSwiped={onSwiped} canVote={canVote} empty={empty} onDoubleTap={onDoubleTap} insetTop={headerH} renderRail={renderRail} />
+        {hearts.map((h) => (
+          <HeartBurst key={h.id} id={h.id} x={h.x} y={h.y} onDone={removeHeart} />
+        ))}
+        {bursts.map((b) => (
+          <Burst key={b.id} id={b.id} dir={b.dir} onDone={removeBurst} />
+        ))}
+        <View pointerEvents="box-none" style={{ position: 'absolute', top: 0, left: 0, right: 0, paddingTop: insets.top }}>
+          <LinearGradient colors={['rgba(6,7,10,0.55)', 'rgba(6,7,10,0)']} pointerEvents="none" style={{ position: 'absolute', top: 0, left: 0, right: 0, height: headerH + 24 }} />
+          <View pointerEvents="box-none" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: space.md, height: HEADER_H, gap: 8 }}>
+            <View pointerEvents="box-none" style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 }}>
+              <Logo size={30} />
+              {clock ? (
+                <Pressable
+                  onPress={() => router.push('/rewards')}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('rewards.epoch', { n: clock.epoch + 1 }) + ' · ' + fmtCountdown(clock.msLeft)}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: 'rgba(14,15,19,0.55)', borderRadius: radius.pill, paddingHorizontal: 9, paddingVertical: 5, borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', flexShrink: 1 }}
+                >
+                  <Icon name="clock" size={13} color={colors.text} />
+                  <Txt v="num" style={{ fontSize: 12.5, lineHeight: 16 }} color={colors.text} numberOfLines={1}>
+                    {t('rewards.epoch', { n: clock.epoch + 1 })} · {fmtCountdown(clock.msLeft)}
+                  </Txt>
+                </Pressable>
+              ) : null}
+            </View>
+            <BalancePill />
           </View>
-          <BalancePill />
-        </View>
-        <View style={{ flex: 1, paddingHorizontal: 10, paddingTop: 4 }}>
-          <SwipeDeck ref={deck} posts={queue} onSwiped={onSwiped} canVote={canVote} empty={empty} />
-          {bursts.map((b) => (
-            <Burst key={b.id} id={b.id} dir={b.dir} onDone={removeBurst} />
-          ))}
-        </View>
-        <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 26, paddingVertical: 12 }}>
-          <RoundBtn icon="x" color={colors.dislike} onPress={() => deck.current?.fly('dislike')} label={t('feed.nope')} testID="btn-nope" disabled={queue.length === 0} />
-          <RoundBtn icon="up" color={colors.textDim} size={48} onPress={() => deck.current?.fly('skip')} label={t('a11y.skip')} testID="btn-skip" disabled={queue.length === 0} />
-          <RoundBtn icon="heart" color={colors.like} onPress={() => deck.current?.fly('like')} label={t('feed.like')} testID="btn-like" disabled={queue.length === 0} />
+          <InstallHint />
         </View>
       </View>
     </View>

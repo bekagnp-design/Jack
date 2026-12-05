@@ -305,14 +305,33 @@ export function Row({ label, value, valueColor, icon }: { label: string; value: 
   );
 }
 
-export function Segmented<K extends string>({ options, value, onChange }: { options: { key: K; label: string }[]; value: K; onChange: (k: K) => void }) {
+export function Segmented<K extends string>({
+  options,
+  value,
+  onChange,
+  role = 'button',
+}: {
+  options: { key: K; label: string; testID?: string }[];
+  value: K;
+  onChange: (k: K) => void;
+  /** 'tab' when the segments switch between panels */
+  role?: 'button' | 'tab';
+}) {
   return (
-    <View style={styles.segment}>
+    <View style={styles.segment} accessibilityRole={role === 'tab' ? 'tablist' : undefined}>
       {options.map((o) => {
         const on = o.key === value;
         return (
-          <Pressable key={o.key} onPress={() => onChange(o.key)} style={[styles.segmentItem, on && styles.segmentOn]} accessibilityRole="button" accessibilityState={{ selected: on }}>
-            <Txt v="bodyStrong" color={on ? '#16130A' : colors.textDim} style={{ fontSize: 14 }}>
+          <Pressable
+            key={o.key}
+            testID={o.testID}
+            onPress={() => onChange(o.key)}
+            style={[styles.segmentItem, on && styles.segmentOn]}
+            accessibilityRole={role}
+            accessibilityLabel={o.label}
+            accessibilityState={{ selected: on }}
+          >
+            <Txt v="bodyStrong" color={on ? '#16130A' : colors.textDim} style={{ fontSize: 14 }} numberOfLines={1}>
               {o.label}
             </Txt>
           </Pressable>

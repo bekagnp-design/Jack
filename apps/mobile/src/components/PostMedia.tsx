@@ -9,7 +9,14 @@ import { colors, space } from '@/theme';
 import { Icon } from './Icon';
 import { Txt } from './ui';
 
-export function CardArt({ doc, contentHash, compact }: { doc: CardDoc; contentHash: string; compact?: boolean }) {
+/** Room kept free around full-screen text (header on top, author block below, action rail on the right). */
+export interface MediaInset {
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export function CardArt({ doc, contentHash, compact, inset }: { doc: CardDoc; contentHash: string; compact?: boolean; inset?: MediaInset }) {
   const { lang } = useSettings();
   const [a, b, c] = paletteFor(contentHash, doc.palette);
   const text = (lang === 'en' ? doc.en || doc.ka : doc.ka || doc.en).trim();
@@ -18,7 +25,13 @@ export function CardArt({ doc, contentHash, compact }: { doc: CardDoc; contentHa
     <LinearGradient colors={[a, b, c]} locations={[0, 0.55, 1]} start={{ x: 0, y: 0 }} end={{ x: 0.8, y: 1 }} style={StyleSheet.absoluteFill}>
       <View style={[styles.orb, { top: -60, right: -50, backgroundColor: 'rgba(255,255,255,0.10)' }]} />
       <View style={[styles.orb, { bottom: 80, left: -90, width: 220, height: 220, backgroundColor: 'rgba(0,0,0,0.18)' }]} />
-      <View style={{ flex: 1, justifyContent: 'center', paddingHorizontal: compact ? space.sm : space.xl, paddingBottom: compact ? 0 : 90 }}>
+      <View
+        style={
+          compact
+            ? { flex: 1, justifyContent: 'center', paddingHorizontal: space.sm }
+            : { flex: 1, justifyContent: 'center', paddingLeft: space.xl, paddingRight: inset?.right ?? space.xl, paddingTop: inset?.top ?? 0, paddingBottom: inset?.bottom ?? 90 }
+        }
+      >
         {doc.emoji ? <Txt style={{ fontSize: compact ? 24 : 64, lineHeight: compact ? 30 : 78, marginBottom: compact ? 2 : space.md }}>{doc.emoji}</Txt> : null}
         <Txt
           v={compact ? 'bodyStrong' : long ? 'h2' : 'h1'}
@@ -50,7 +63,7 @@ function VideoMedia({ uri, active }: { uri: string; active: boolean }) {
 }
 
 /** Full-bleed media of a post, verified against its on-chain SHA-256 before display. */
-export function PostMedia({ contentHash, mediaType, active = true, compact }: { contentHash: string; mediaType: string; active?: boolean; compact?: boolean }) {
+export function PostMedia({ contentHash, mediaType, active = true, compact, inset }: { contentHash: string; mediaType: string; active?: boolean; compact?: boolean; inset?: MediaInset }) {
   const { t } = useSettings();
   const m = useMedia(contentHash, mediaType);
   if (!m) {
@@ -62,10 +75,16 @@ export function PostMedia({ contentHash, mediaType, active = true, compact }: { 
   }
   switch (m.kind) {
     case 'card':
-      return <CardArt doc={m.doc} contentHash={contentHash} compact={compact} />;
+      return <CardArt doc={m.doc} contentHash={contentHash} compact={compact} inset={inset} />;
     case 'text':
       return (
-        <View style={[StyleSheet.absoluteFill, { backgroundColor: '#1F2230', padding: space.xl, justifyContent: 'center' }]}>
+        <View
+          style={[
+            StyleSheet.absoluteFill,
+            { backgroundColor: '#1F2230', padding: compact ? space.sm : space.xl, justifyContent: 'center' },
+            !compact && inset ? { paddingTop: inset.top, paddingRight: inset.right, paddingBottom: inset.bottom } : null,
+          ]}
+        >
           <Txt v={compact ? 'small' : 'h2'} numberOfLines={compact ? 4 : 10}>
             {m.text}
           </Txt>

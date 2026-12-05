@@ -26,6 +26,13 @@ STE_WEB_BASE_URL=/other/path npm run export:pages
 node scripts/serve.mjs dist 8090 /Jack/app  # local check with the same base path (SPA fallback)
 ```
 
+Full screen on iPhone: Safari cannot hide its own bars for a normal page, so the export is also a home-screen web
+app. `public/index.html` (the HTML template of the `single` web output) adds `viewport-fit=cover`,
+`apple-mobile-web-app-capable`, `black-translucent` status bar, the manifest and `apple-touch-icon` links, and a
+`100dvh` root; everything in `public/` (manifest.webmanifest, icons from `node scripts/pwa-icons.cjs`) is copied to
+the export root, next to index.html. The links and the manifest's `start_url`/`scope` are relative, so they work
+under any base path (/Jack/app/). In Safari: Share → Add to Home Screen; the feed shows this hint once on iPhone.
+
 Whole system end to end (devnet + server + this app in REAL mode + explorer, then DEMO with no network):
 `scripts/e2e-real.cjs`, see docs/RUNBOOK.md §12.
 
@@ -39,9 +46,14 @@ Screenshots (Playwright, 390x844, walks every screen in DEMO mode through the re
   registrar; a clearly labelled *demo bypass* in DEMO mode) -> wallet created on the device -> register tx
   (registrar attestation) -> recovery phrase (24 words + 3-word quiz) -> optional encrypted backup. Restore from
   phrase or encrypted backup.
-- **Feed**: full-screen cards, gesture-handler + reanimated: right = like, left = dislike, up = next, LIKE/NOPE
-  stamps, signed `vote` tx per swipe, "+1 points" burst, balance pill (total STE + today's points), day countdown,
-  early-spotter chip (#N of the first 100 voters), SHA-256 verified chip (media hash checked against the chain).
+- **Feed**: the post fills the screen edge to edge (short-video style) under a transparent floating header
+  (logo, day countdown, balance pill). gesture-handler + reanimated: right = like, left = dislike, up = next,
+  double-tap = like (big heart), LIKE/NOPE stamps, signed `vote` tx per like/dislike, "+1 points" burst. Action rail
+  on the right: like / dislike with counts, save (private bookmark), share (Web Share API / native share sheet,
+  else copy link), report, next. Author, category, early-spotter chip (#N of the first 100 voters) and SHA-256
+  verified chip (media hash checked against the chain) sit bottom-left over a gradient.
+- **Bookmarks**: private, on this device only (AsyncStorage `ste.bookmarks.v1`, with a snapshot of the post): no
+  tx, no server, no public count. `src/lib/bookmarks.ts` (pure, tolerant of corrupt data) + `src/state/bookmarks.tsx`.
 - **Create**: text card (generated gradient, emoji, palette) or photo/video -> signed upload to the media server ->
   app re-hashes the bytes and checks the server's SHA-256 -> signed `post` tx with the hash. AI flag note.
 - **Rewards**: day countdown, live pot with the 45/40/15 split, my points today and the *estimated* STE value
@@ -49,7 +61,9 @@ Screenshots (Playwright, 390x844, walks every screen in DEMO mode through the re
   reward history per day, mined supply.
 - **Wallet**: total / available / vesting, send (validation, fee, review, biometric confirm on native, explicit
   confirm on web), receive (QR + copy/share), demo faucet, tx history.
-- **Profile**: stats, my posts (incl. hidden/removed, final rank), my reports, links to moderation and settings.
+- **Profile**: stats, tabs "my posts" (incl. hidden/removed, final rank) / "liked" (my like votes) / "saved"
+  (bookmarks) as thumbnail grids; a thumbnail opens the full-screen viewer `post/[id]` with the same rail. My
+  reports, links to moderation and settings.
 - **Report**: reason grid, optional details (off-chain), on-chain `report` tx. **Moderation**: open/closed cases,
   keep/remove `moderation_vote` with my weight, quorum, author-cannot-vote. **Settings**: language, backend
   (DEMO / real node + server URLs), security (show phrase, encrypted backup, lock, wipe), chain info, honesty notes.
@@ -95,9 +109,11 @@ src/lib/            pure logic (unit tested): chain/ (local + HTTP RPC, tx sende
                     media rules, heuristic), wallet/ (keystore, recovery), demo/ (network + bots), content/ (cards,
                     media verification), i18n/ (ka, en), format, rewards, sendForm, txView, qr, settings
 src/lib/platform/   native vs *.web.ts: secure storage, device auth, passkey, file reading, polyfills
-src/state/          React providers: settings, chain (backend + head), wallet
+src/state/          React providers: settings, chain (backend + head), wallet, bookmarks
 test/               vitest: demo network end-to-end, chain/RPC/signing, wallet crypto, pure lib
-scripts/            serve.mjs (static SPA server with base path), screenshots.cjs (Playwright walk-through)
+scripts/            serve.mjs (static SPA server with base path), screenshots.cjs (Playwright walk-through),
+                    pwa-icons.cjs (home-screen icons in public/)
+public/             web only: index.html template (PWA meta), manifest.webmanifest, icons
 ```
 
 ## Known gaps
@@ -109,3 +125,6 @@ scripts/            serve.mjs (static SPA server with base path), screenshots.cj
 - 4 in-app validators on Hermes (low-end phones) are untested for speed; the pump is CPU-bounded.
 - Video posts: verified by hash before display when the bytes are fetched; large videos are held in memory.
 - Web key storage is not hardware backed (test only).
+- Bookmarks are per device (not synced, not tied to the wallet); in DEMO a saved post from an earlier launch shows
+  its snapshot, its media may be gone (the in-app chain and media restart per launch).
+- A shared link opens the app's start page, not the post (posts of the DEMO chain exist on one device only).

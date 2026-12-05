@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Drives the web export in DEMO mode through every screen at 390x844 and saves PNGs.
+// Feed selectors: top-card, and the rail on it: btn-like, btn-nope, btn-save, btn-share, btn-report, btn-skip.
 //   node scripts/serve.mjs dist 8090 &   then   node scripts/screenshots.cjs http://127.0.0.1:8090 out-dir [ka|en]
 // Uses the globally installed playwright (require('playwright')).
 const { chromium } = require('playwright');
@@ -122,6 +123,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await sleep(1200);
     await tid('btn-like').click();
     await sleep(1500);
+    // double-tap = like (big heart)
+    const b2 = await tid('top-card').boundingBox();
+    await page.touchscreen.tap(b2.x + b2.width * 0.4, b2.y + b2.height * 0.45);
+    await sleep(80);
+    await page.touchscreen.tap(b2.x + b2.width * 0.4, b2.y + b2.height * 0.45);
+    await shot('feed-double-tap', { wait: 220 });
+    await sleep(1500);
+    // private bookmark (device only)
+    await tid('btn-save').click();
+    await shot('feed-saved', { wait: 350 });
+    await sleep(1500);
   });
   // everything below navigates inside the app (a reload would restart the in-app demo chain)
   const back = async () => {
@@ -187,6 +199,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await step('profile', async () => {
     await tid('tab-profile').click();
     await shot('profile', { wait: 2500 });
+    await tid('profile-tab-liked').click();
+    await scroll(450);
+    await shot('profile-liked', { wait: 1500 });
+    await tid('profile-tab-saved').click();
+    await shot('profile-saved', { wait: 1000 });
+    await tid('thumb-saved-0').click();
+    await tid('post-viewer').waitFor();
+    await shot('post-viewer', { wait: 1200 });
+    await back();
+    await tid('profile-tab-posts').click();
     await scroll(800);
     await shot('profile-more', { wait: 700 });
   });
@@ -207,7 +229,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await step('report', async () => {
     await tid('tab-feed').click();
     await tid('top-card').waitFor({ timeout: 30000 });
-    await page.locator('[aria-label="' + (lang === 'en' ? 'Report' : 'დაჩივლება') + '"]').last().click();
+    await tid('btn-report').click();
     await tid('report-send').waitFor();
     await tid('reason-spam').click();
     await shot('report');
