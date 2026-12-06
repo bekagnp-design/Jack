@@ -94,10 +94,20 @@ def breakdown(a: Arch, m: Model = Model()) -> dict:
             "terms_uJ": {k: v * 1e6 for k, v in e.items()}}
 
 
-RUBIN_TOK_PER_J = 14.0  # facility-level, batched (R1)
+RUBIN_TOK_PER_J = 14.0  # facility-level, batched, MLPerf OUTPUT tokens per joule (R1)
+# MLPerf Llama-3.1-8B mix: ~870 input + ~130 output tokens -> each output token costs ~6.6 processed
+# tokens (prefill + decode). breakdown() returns energy per PROCESSED token, so convert before comparing.
+PROCESSED_PER_OUTPUT = 6.6
+RUBIN_PROCESSED_TOK_PER_J = RUBIN_TOK_PER_J * PROCESSED_PER_OUTPUT
+
+
+def vs_rubin(r: dict) -> float:
+    """Gain over Rubin at equal accounting: processed tokens/J vs Rubin processed tokens/J."""
+    return r["tokens_per_J"] / RUBIN_PROCESSED_TOK_PER_J
 
 if __name__ == "__main__":
     import json, sys
     r = breakdown(Arch())
     print(json.dumps(r, indent=1))
-    print("x Rubin:", r["tokens_per_J"] / RUBIN_TOK_PER_J)
+    print("output tokens/J (MLPerf mix):", r["tokens_per_J"] / PROCESSED_PER_OUTPUT)
+    print("x Rubin:", vs_rubin(r))
