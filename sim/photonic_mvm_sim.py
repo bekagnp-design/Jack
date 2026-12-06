@@ -14,7 +14,12 @@ Knobs (all per run):
   tile       analog fan-in per detector (inputs summed optically before one ADC);
              0 means the whole row is summed in analog (one ADC per output)
   noise      additive Gaussian noise, as a fraction of the ADC full scale
-  photons    photons per detector at full scale (shot noise); 0 disables shot noise
+  photons    photons collected per detector readout when every input and weight of the tile is at
+             full scale (|x|=|w|=1): this is what the laser must supply, so it sets laser energy.
+             0 disables shot noise. Noise follows TOTAL optical power, not the net signed sum:
+  shot_mode  "intensity": differential (+/- rail) intensity encoding; photon count scales with
+             sum_i |x_i||w_i|, var = T * sum|x w| / photons (normalized units)
+             "homodyne": strong local oscillator, signal-independent, var = T^2 / photons
   hadamard   apply a block Hadamard rotation (size = tile) to inputs/weights first,
              which spreads activation outliers so low-bit DAC/ADC suffice
   fs_mode    "rms": ADC full scale = clip_k * RMS per detector; "max": clip_k * max |partial sum|
@@ -62,6 +67,8 @@ class PhotonicLinear(nn.Module):
             W = (W.view(self.out_f, self.nT, T) @ self.H.T).view(self.out_f, self.in_f)
         # weights: one scale per (output, tile) group -- a per-detector gain in hardware
         self.W = quant_sym(W.view(self.out_f, self.nT, self.T), cfg["w_bits"], dim=2).view(self.out_f, self.in_f)
+        # per (output, tile) weight scale: the optical domain sees |w| <= 1
+        self.sw = self.W.view(self.out_f, self.nT, self.T).abs().amax(2).clamp_min(1e-12)  # (out, nT)
         self.fs = None  # ADC full scale, calibrated on first call
 
     def forward(self, x):
@@ -88,8 +95,13 @@ class PhotonicLinear(nn.Module):
                     self.fs = c["clip_k"] * p.pow(2).mean(0, keepdim=True).sqrt() + 1e-12
             fs = self.fs
             if c["photons"] > 0:
-                std = fs * torch.sqrt(p.abs().minimum(fs) / fs / c["photons"])
-                p = p + std * torch.randn(p.shape, generator=self.gen)
+                T, sw = self.T, self.sw.unsqueeze(0)  # (1, out, nT)
+                if c.get("shot_mode", "intensity") == "homodyne":
+                    var_n = torch.full_like(p, T * T / c["photons"])
+                else:  # total optical power on both rails ~ sum |x||w|
+                    s_abs = torch.einsum("bnt,ont->bon", xt.abs(), Wt.abs()) / sw
+                    var_n = T * s_abs / c["photons"]
+                p = p + sw * var_n.sqrt() * torch.randn(p.shape, generator=self.gen)
             if c["noise"] > 0:
                 p = p + c["noise"] * fs * torch.randn(p.shape, generator=self.gen)
             if c["adc_bits"] > 0:
@@ -140,7 +152,7 @@ def main():
     text = "\n\n".join(pd.read_parquet(a.data)["text"].tolist())
     tok = AutoTokenizer.from_pretrained(a.model)
     ids = tok(text, return_tensors="pt").input_ids[:, : a.seq * a.chunks + 1]
-    base = dict(w_bits=0, dac_bits=0, adc_bits=0, tile=64, noise=0.0, photons=0, hadamard=False, clip_k=4.0, fs_mode="rms")
+    base = dict(w_bits=0, dac_bits=0, adc_bits=0, tile=64, noise=0.0, photons=0, shot_mode="intensity", hadamard=False, clip_k=4.0, fs_mode="rms")
     configs = json.load(open(a.configs))
     t0 = time.time()
     ref_model = AutoModelForCausalLM.from_pretrained(a.model, torch_dtype=torch.float32).eval()
